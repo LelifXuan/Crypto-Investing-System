@@ -449,8 +449,12 @@ def test_strategy_index_banner_distinguishes_pending_vs_ready_no_edge():
     # cache_state classification in index.js.
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
     ranked = (ROOT / "app/static/pages/strategy/renderScanRanked.js").read_text(encoding="utf-8")
-    # pending: data still warming — must NOT claim "no opportunities"
-    assert "数据仍在后台补齐" in ranked, "ranked empty state must keep the pending copy"
+    # pending: data still warming — must NOT claim "no opportunities".
+    # 2026-10-02 (UI3-STATE-003): pending copy moved into the structured
+    # empty panel, which states the auto-update semantics explicitly.
+    assert "数据准备中的单元完成后会自动更新" in ranked, (
+        "ranked empty state must keep the pending auto-update copy"
+    )
     # ready, no edge
     assert "当前没有通过完整交易门禁的机会" in ranked, (
         "ranked empty state must keep the no-edge copy"

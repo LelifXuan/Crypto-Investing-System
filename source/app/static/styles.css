@@ -11453,6 +11453,58 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   gap: 10px;
 }
 
+/* UI3-COPY-001 (2026-10-02): persistent scan status line above the matrix —
+   snapshot age + per-state cell counts + auto-update semantics, so a waiting
+   page answers "computing / waiting / failed" without fake progress. */
+.scan-status-line {
+  margin: 0 0 10px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-status-line[data-state="updating"] {
+  color: var(--ink);
+}
+
+/* UI3-STATE-003 (2026-10-02): structured ranked empty panel — the strict
+   gate means "no qualified opportunity" is a normal state, so the panel
+   states that the scan is alive, which gates held cells back, and what to
+   do next. Dashed card matches the established empty-state idiom. */
+.scan-ranked-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px;
+  border: 1px dashed rgba(89, 104, 113, 0.28);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+
+.scan-ranked-empty p {
+  margin: 0;
+}
+
+.scan-ranked-empty-title {
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.scan-ranked-empty span {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 8px;
+  border: 1px solid rgba(89, 104, 113, 0.18);
+  border-radius: 999px;
+  background: var(--neutral-chip-surface, #ece9e4);
+  color: var(--neutral-chip-ink, #59535f);
+  font-variant-numeric: tabular-nums;
+}
+
+
 .scan-ranked-card {
   padding: 14px 16px;
   transition: box-shadow var(--dur-hover), transform var(--dur-press);

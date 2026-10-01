@@ -51,14 +51,13 @@ function levelsLine(item) {
  * Render the ranked opportunity list (only items with direction, sorted by score).
  * @param {Array} ranked - ScanItem[] already sorted by score desc
  * @param {boolean} hasPending - whether any visible matrix cell is still warming
- * @param {object} meta - { scannedAt, servedAt } ISO strings for the scan age label
+ * @param {object} meta - { scannedAt, servedAt, cellSummary } — ISO strings for
+ *   the scan age label plus the summarizeMatrixCells() aggregate used by the
+ *   structured empty panel
  */
 export function renderScanRanked(ranked, hasPending = false, meta = {}) {
   if (!ranked.length) {
-    const emptyMsg = hasPending
-      ? "部分数据仍在后台补齐；当前没有通过完整交易门禁的机会。"
-      : "当前没有通过完整交易门禁的机会。";
-    return `<div class="data-state data-state-empty">${escapeHtml(emptyMsg)}</div>`;
+    return rankedEmptyState(hasPending, meta.cellSummary);
   }
 
   // A cached scan row can be hours old (scan TTL is 2h; the client also
@@ -114,6 +113,39 @@ function scanAgeLabel(scannedAt) {
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
   return rest ? `${hours} 小时 ${rest} 分钟前扫描` : `${hours} 小时前扫描`;
+}
+
+// UI3-STATE-003: "no opportunity" is the scan's normal state under a strict
+// gate — the empty panel must say the system is alive, why cells were held
+// back, and what to do next. It must never fabricate opportunities or relax
+// the gate to fill the column.
+function rankedEmptyState(hasPending, summary) {
+  const stats = summary && Number.isFinite(summary.total) && summary.total > 0 ? summary : null;
+  const statusParts = [];
+  if (stats) {
+    if (stats.computed) statusParts.push(`${stats.computed} 个单元已完成计算`);
+    if (stats.pending) statusParts.push(`${stats.pending} 个数据准备中`);
+    if (stats.stale) statusParts.push(`${stats.stale} 个快照更新中`);
+  }
+  const statusLine = statusParts.length
+    ? `<p>扫描服务已发布当前快照：${escapeHtml(statusParts.join("，"))}。</p>`
+    : "";
+  const reasonItems = (stats?.topReasons || [])
+    .map((reason) => `<span>${escapeHtml(reason.label)} ×${Number(reason.count)}</span>`)
+    .join("");
+  const reasonLine = reasonItems
+    ? `<p>本快照中最常见的未通过门槛：${reasonItems}</p>`
+    : "";
+  return `
+    <div class="scan-ranked-empty">
+      <p class="scan-ranked-empty-title">当前没有通过完整交易门禁的机会</p>
+      ${statusLine}
+      ${reasonLine}
+      <p>${hasPending
+        ? "数据准备中的单元完成后会自动更新；已计算的「无机会」单元仍可点开，查看该周期的方向评分与未通过门槛。"
+        : "已计算的「无机会」单元仍可点开，查看该周期的方向评分与未通过门槛；通过完整门禁的机会会自动进入本列表。"}</p>
+    </div>
+  `;
 }
 
 /**

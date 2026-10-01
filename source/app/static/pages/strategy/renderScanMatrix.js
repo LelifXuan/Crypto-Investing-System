@@ -134,6 +134,51 @@ const DIRECTION_ICON_PATH = {
 };
 const DIRECTION_ICON_BY_KEY = { LONG: DIRECTION_ICON_PATH.bullish, SHORT: DIRECTION_ICON_PATH.bearish };
 
+const RANKED_EMPTY_TOP_REASONS = 3;
+
+/**
+ * Aggregate matrix cell states for the ranked empty panel (UI3-STATE-003).
+ * Counts only what actually happened per published cell: computed / pending /
+ * stale, plus the most frequent gate reasons among computed-but-unqualified
+ * cells. Honest accounting — the summary never invents opportunities.
+ * @param {Array} matrix - ScanItem[] from /strategy/scan
+ * @returns {{total: number, computed: number, pending: number, stale: number,
+ *            topReasons: Array<{code: string, label: string, count: number}>}}
+ */
+export function summarizeMatrixCells(matrix) {
+  const cells = Array.isArray(matrix) ? matrix : [];
+  let computed = 0;
+  let pending = 0;
+  let stale = 0;
+  const reasonCounts = new Map();
+  for (const item of cells) {
+    const cacheState = String(item?.cache_state || "").toLowerCase();
+    if (DATA_PENDING_STATES.includes(cacheState)) {
+      pending += 1;
+      continue;
+    }
+    if (cacheState === DATA_STALE_STATE) {
+      stale += 1;
+      continue;
+    }
+    computed += 1;
+    if (item?.qualified === true) continue;
+    const reasons = Array.isArray(item?.qualification_reasons)
+      ? item.qualification_reasons
+      : [];
+    for (const reason of reasons) {
+      const code = String(reason || "").trim();
+      if (!code) continue;
+      reasonCounts.set(code, (reasonCounts.get(code) || 0) + 1);
+    }
+  }
+  const topReasons = [...reasonCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, RANKED_EMPTY_TOP_REASONS)
+    .map(([code, count]) => ({ code, label: GATE_REASON_LABELS[code] || code, count }));
+  return { total: cells.length, computed, pending, stale, topReasons };
+}
+
 /**
  * Render the instrument × timeframe opportunity matrix.
  * @param {Array} matrix - ScanItem[] from /strategy/scan

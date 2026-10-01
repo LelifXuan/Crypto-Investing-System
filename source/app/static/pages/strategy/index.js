@@ -6,7 +6,7 @@ import {
   errorState, loadingState,
 } from "../../core/dom.js";
 import { normalizeUnifiedStrategy } from "./adapter.js?v=trade-4h-v1";
-import { renderScanMatrix, bindScanMatrix } from "./renderScanMatrix.js?v=opportunity-matrix-v2";
+import { renderScanMatrix, bindScanMatrix, summarizeMatrixCells } from "./renderScanMatrix.js?v=opportunity-matrix-v2";
 import { renderScanRanked, bindScanRanked } from "./renderScanRanked.js";
 import { openDetailPanel } from "./renderDetailPanel.js";
 import { readOpportunityUrl, writeOpportunityUrl, isRestorableOpportunity } from "./opportunityUrl.js";
@@ -30,6 +30,42 @@ function hasInvalidExecutionLevels(item) {
   if (!Number.isFinite(stop)) return true;
   return item.direction === "LONG" ? stop >= Math.min(...zone)
     : item.direction === "SHORT" ? stop <= Math.max(...zone) : false;
+}
+
+// UI3-COPY-001: waiting must answer "computing, waiting, or failed?" with
+// real facts only — the published snapshot's age and per-state cell counts.
+// No progress bars, no percentages: the backend does not expose per-cell
+// task progress, so none is invented.
+function scanAgeMinutes(iso) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return null;
+  return Math.max(0, Math.round((Date.now() - ts) / 60000));
+}
+
+function scanAgeText(minutes) {
+  if (minutes === null) return "";
+  if (minutes < 1) return "1 分钟内";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟前` : `${hours} 小时前`;
+}
+
+function scanStatusLine(data, summary) {
+  const parts = [];
+  const age = scanAgeMinutes(data?.scanned_at);
+  const ageText = scanAgeText(age);
+  if (ageText) parts.push(`快照生成于 ${ageText}`);
+  if (summary?.pending) parts.push(`${summary.pending} 个单元数据准备中`);
+  if (summary?.stale) parts.push(`${summary.stale} 个单元快照更新中`);
+  if (!parts.length) return "";
+  const updating = data?.cache_meta?.source === "stale_revalidating";
+  const tail = updating ? "后台更新完成后自动替换" : "后台按节奏自动更新";
+  return `
+    <p class="scan-status-line" data-state="${updating ? "updating" : "steady"}">
+      ${escapeHtml(parts.join(" · "))} · ${escapeHtml(tail)}
+    </p>
+  `;
 }
 
 function renderScanShell() {
@@ -92,12 +128,15 @@ function renderScanResults(data) {
   const cellsPending = visibleMatrix.filter((item) =>
     ["missing", "warming", "error"].includes(item?.cache_state)
   ).length;
+  // UI3-STATE-003 / UI3-COPY-001: one aggregate feeds both the ranked empty
+  // panel and the persistent scan status line — counts stay consistent.
+  const cellSummary = summarizeMatrixCells(visibleMatrix);
   const matrixEl = document.getElementById("strategy-scan-matrix");
   if (matrixEl) {
     const staleNotice = data.cache_meta?.source === "stale_revalidating"
       ? '<div class="data-state data-state-stale">后台正在更新扫描；下方为上次快照，暂不作为交易信号。</div>'
       : "";
-    matrixEl.innerHTML = staleNotice + renderScanMatrix(visibleMatrix, appState.instruments, onSelectOpportunity);
+    matrixEl.innerHTML = scanStatusLine(data, cellSummary) + staleNotice + renderScanMatrix(visibleMatrix, appState.instruments, onSelectOpportunity);
     bindScanMatrix(onSelectOpportunity);
   }
 
@@ -108,9 +147,12 @@ function renderScanResults(data) {
     // 2026-09-23: pass the scan age through so a cached matrix built hours
     // ago is labelled as such — a ranked card must not read as a live
     // recommendation when the drawer behind it already moved on.
+    // 2026-10-02 (UI3-STATE-003): pass the cell aggregate so the ranked
+    // empty panel can show the scan is alive and which gates held cells back.
     rankedEl.innerHTML = renderScanRanked(ranked, cellsPending > 0, {
       scannedAt: data.scanned_at,
       servedAt: data.cache_meta?.served_at,
+      cellSummary,
     });
     bindScanRanked(onSelectOpportunity);
   }
@@ -151,7 +193,9 @@ function renderScanError(message) {
 // regular loading dots so the user knows the system is warming caches
 // (not stuck).
 function renderWarmingStatus(message) {
-  renderScanLoading(message || "等待后台发布扫描快照...");
+  // UI3-COPY-001: warming must say what the system is doing and that the
+  // wait is bounded — not a bare spinner.
+  renderScanLoading(message || "正在准备数据：等待后台发布扫描快照，完成后自动更新。");
 }
 
 function onSelectOpportunity(instrumentId, timeframe) {
