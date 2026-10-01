@@ -8313,6 +8313,61 @@ body[data-page="btc-derivatives"] [data-page-link="btc-derivatives"] {
   color: var(--muted);
 }
 
+/* UI3-PERF-001 (2026-10-02): cold-cache warming panel — names the three
+   evidence groups being rebuilt, states the wait is bounded, and reuses the
+   shared shimmer skeleton language (reduced-motion handled globally). */
+.btc-warming-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.btc-warming-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.btc-warming-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.btc-warming-stage {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px dashed rgba(89, 104, 113, 0.28);
+  border-radius: 10px;
+}
+
+.btc-warming-stage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.btc-warming-stage-head em {
+  font-style: normal;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.btc-warming-stage small {
+  color: var(--muted);
+}
+
+.btc-warming-stage .shimmer-bar {
+  width: 86%;
+}
+
+.btc-warming-stage .shimmer-bar:nth-of-type(2) {
+  width: 62%;
+}
+
 .btc-hero-actions {
   display: flex;
   align-items: flex-start;

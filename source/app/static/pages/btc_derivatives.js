@@ -297,7 +297,9 @@ function confidenceChip(value) {
 
 function heroMarketVerdict() {
   if (!dashboard) {
-    return "正在读取衍生品快照，等待期货、期权与保护成本证据。";
+    // UI3-PERF-001: warming copy must state what is being prepared and that
+    // the wait is bounded — silence reads as "the page is broken".
+    return "正在读取衍生品快照：等待期货、期权与保护成本三组证据；首次构建通常需要数秒，完成后自动展示。";
   }
   const blocks = dashboard?.joint_analysis?.inference_blocks || [];
   const block = (id) => blocks.find((item) => item.id === id) || {};
@@ -1811,6 +1813,42 @@ function revealInitialDashboard() {
   initialDashboardRevealPlayed = true;
 }
 
+// UI3-PERF-001 (2026-10-02): cold-cache warming shell. The hero alone left
+// ~1400px of unexplained silence for several seconds on a cold cache. The
+// shell names the three evidence groups the rebuild actually gathers, says
+// the wait is bounded, and uses the shared shimmer skeleton language —
+// no fake percentages, no fake completion.
+function renderWarmingShell(banner = "") {
+  const stages = [
+    { label: "期货与永续证据", hint: "价格/持仓状态 · 资金费率 · 基差" },
+    { label: "期权链证据", hint: "IV · 偏度 · 标准到期日墙位" },
+    { label: "保护成本", hint: "恒定期限 Put 成本与历史分位" },
+  ];
+  return `
+    <div class="btc-derivatives-page">
+      ${renderHero({ banner })}
+      <section class="card btc-warming-panel" role="status" aria-live="polite" aria-label="衍生品快照正在准备中">
+        <p class="eyebrow">WARMING</p>
+        <h2>正在重建衍生品快照</h2>
+        <p class="btc-warming-note">首次构建通常需要数秒；完成后自动展示，不需要手动刷新。</p>
+        <div class="btc-warming-stages">
+          ${stages.map((stage) => `
+            <div class="btc-warming-stage">
+              <div class="btc-warming-stage-head">
+                <strong>${escapeHtml(stage.label)}</strong>
+                <em>准备中</em>
+              </div>
+              <small>${escapeHtml(stage.hint)}</small>
+              <span class="shimmer-bar"></span>
+              <span class="shimmer-bar"></span>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
 function updateFiltersFromControls(form) {
   workbenchUrl?.clearContext();
   const values = new FormData(form);
@@ -1967,7 +2005,7 @@ async function loadDashboard({ refresh = false } = {}) {
     if (controller.signal.aborted || requestController !== controller) throw new DOMException("Page request superseded", "AbortError");
   };
   if (!dashboard) {
-    setRoot(`<div class="btc-derivatives-page">${renderHero({ banner: statusBanner("正在读取衍生品快照", "loading") })}</div>`);
+    setRoot(renderWarmingShell(statusBanner("正在读取衍生品快照", "loading")));
   }
   let nextDashboard = dashboard;
   if (refresh) {
@@ -1991,8 +2029,7 @@ async function loadDashboard({ refresh = false } = {}) {
     // to avoid loops; subsequent user clicks on the refresh button still work.
     if (nextDashboard?.snapshot_state === "data_insufficient" && !autoRefreshAttempted) {
       autoRefreshAttempted = true;
-      const banner = statusBanner("首次加载自动拉取衍生品实时数据", "info");
-      setRoot(`<div class="btc-derivatives-page">${renderHero({ banner })}</div>`, { pageTransition: true });
+      setRoot(renderWarmingShell(statusBanner("首次加载自动拉取衍生品实时数据", "info")), { pageTransition: true });
       try {
         const receipt = await api.refreshBtcDerivativesDashboard(
           dashboardQuery(),

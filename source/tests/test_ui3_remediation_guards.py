@@ -9,6 +9,7 @@ Sections:
 - UI3-HIER-001: monitoring summary hierarchy (conclusion vs placeholder)
 - UI3-DEN-001: monitoring collapsed macro groups become compact bars
 - UI3-SEM-001: analysis hero values carry explicit unit tags
+- UI3-PERF-001: derivatives warming shell has stage semantics
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ RENDER_RANKED = (ROOT / "app/static/pages/strategy/renderScanRanked.js").read_te
 RENDER_MATRIX = (ROOT / "app/static/pages/strategy/renderScanMatrix.js").read_text(encoding="utf-8")
 MONITORING = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8")
 ANALYSIS = (ROOT / "app/static/pages/analysis.js").read_text(encoding="utf-8")
+BTC_DERIVATIVES = (ROOT / "app/static/pages/btc_derivatives.js").read_text(encoding="utf-8")
 DOM = (ROOT / "app/static/core/dom.js").read_text(encoding="utf-8")
 STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 
@@ -171,3 +173,32 @@ def test_sem001_all_signal_cards_carry_unit_tags() -> None:
 
 def test_sem001_unit_tag_css_defined() -> None:
     assert ".signal-unit {" in STYLES
+
+
+# ---------------------------------------------------------------------------
+# UI3-PERF-001: 衍生品 warming 状态语义
+# ---------------------------------------------------------------------------
+
+def test_perf001_warming_shell_with_stage_semantics() -> None:
+    """冷缓存 warming 必须渲染阶段面板而非仅 hero 卡。"""
+    assert "function renderWarmingShell" in BTC_DERIVATIVES
+    assert "btc-warming-panel" in BTC_DERIVATIVES
+    assert "btc-warming-stage" in BTC_DERIVATIVES
+    # 三组真实证据组件必须被点名
+    assert "期货与永续证据" in BTC_DERIVATIVES
+    assert "期权链证据" in BTC_DERIVATIVES
+    assert "保护成本" in BTC_DERIVATIVES
+    # 等待必须有界且自动完成，不许只挂无限 spinner
+    assert "首次构建通常需要数秒；完成后自动展示" in BTC_DERIVATIVES
+    # 两条 warming 路径都必须走 warming 壳
+    assert BTC_DERIVATIVES.count("setRoot(renderWarmingShell(") >= 2
+    hero_only_shell = 'renderHero({ banner: statusBanner("正在读取衍生品快照", "loading") })'
+    assert hero_only_shell not in BTC_DERIVATIVES, (
+        "hero-only warming shell must not come back"
+    )
+
+
+def test_perf001_warming_shell_css_defined() -> None:
+    assert ".btc-warming-panel {" in STYLES
+    assert ".btc-warming-stage {" in STYLES
+    assert ".btc-warming-stage .shimmer-bar" in STYLES
