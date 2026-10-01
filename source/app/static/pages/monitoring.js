@@ -987,10 +987,12 @@ function renderTerminalSummary(data) {
       const evidence = moduleEvidence[key];
       // UI3-HIER-001: 占位态（数据不足/待确认）降权，让有结论的模块格在
       // 3 秒扫视内可辨。占位判定与后端语义一致：impact=unknown 或状态文本
-      // 是显式占位词，都不是分析结论。
+      // 是显式占位词，都不是分析结论。基础类名与修饰符用空格拼接，保证
+      // css_audit 的 class 扫描器能识别字面量。
       const stateText = readableText(item.state, "待确认");
       const isPlaceholder = item.impact === "unknown"
         || ["数据不足", "待确认", "状态待确认"].includes(stateText);
+      const placeholderClass = isPlaceholder ? "is-placeholder" : "";
       const id = workbenchId("monitoring", "terminal", key);
       const relatedIds = key === "macro"
         ? ["monitoring:macro", ...getMacroLayers(getMacroPayload(data)).map((layer) => workbenchId("monitoring", "layer", layer.layer_key || layer.key || layer.label))]
@@ -1008,7 +1010,7 @@ function renderTerminalSummary(data) {
         relatedIds,
       };
       return `
-        <article class="terminal-summary-vote${isPlaceholder ? " is-placeholder" : ""}" ${inspectionAttrs(inspection)}>
+        <article class="terminal-summary-vote ${placeholderClass}" ${inspectionAttrs(inspection)}>
           <div class="terminal-summary-vote-head">
             <span>${escapeHtml(moduleLabels[key] || key)}</span>
             <small class="terminal-summary-vote-score">${escapeHtml(score)}</small>
