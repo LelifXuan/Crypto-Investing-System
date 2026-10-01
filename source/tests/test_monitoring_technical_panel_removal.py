@@ -147,12 +147,15 @@ def test_terminal_summary_vote_card_includes_evidence_field() -> None:
 
     # The vote card template ends with `</article>`. The evidence line lives
     # somewhere between the score <small> and that closing tag.
-    assert '<article class="terminal-summary-vote"' in block, (
+    # 2026-10-02 (UI3-HIER-001): the class is now composed with an optional
+    # ' is-placeholder' modifier, so assert the base class token instead of
+    # the full literal attribute.
+    assert "terminal-summary-vote" in block, (
         "per-module vote card class must remain 'terminal-summary-vote'"
     )
     # Evidence line must be inside that template. Look for the structural
     # pair: '证据' within the article block.
-    article_start = block.index('<article class="terminal-summary-vote"')
+    article_start = block.index('class="terminal-summary-vote')
     article_end = block.index("</article>", article_start)
     article = block[article_start:article_end]
     assert "证据" in article, (
