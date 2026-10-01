@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from app.core.paths import app_paths
@@ -98,7 +99,9 @@ async def indicators_page(request: Request):
 
 @web_router.get("/alerts-page")
 async def alerts_page(request: Request):
-    return render_page(request, PAGE_TITLES["ai-strategy"], "ai-strategy")
+    # UI3-NAV-001: alert-center 独立页面已在 V2.3 退役（信号/风险/决策并入 AI 策略页）。
+    # 旧链接显式重定向到替代面，而不是在同一 URL 下渲染一个身份不符的页面。
+    return RedirectResponse(url="/strategy-page", status_code=307)
 
 
 @web_router.get("/knowledge-page")

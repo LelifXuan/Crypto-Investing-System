@@ -1,4 +1,8 @@
-﻿import { api } from "../core/api.js";
+﻿// RETIRED (UI3-NAV-001, 2026-10-02): alert-center 独立页面已在 V2.3 退役。
+// 本模块不再注册于 main.js pageModules，也没有任何路由挂载；信号/风险/决策
+// 已并入 pages/strategy.js（风险门禁）。保留源码仅供 cleanup-audit 复核，
+// 删除需走 docs/architecture/cleanup-audit.md 流程。
+import { api } from "../core/api.js";
 import { scheduleIdlePrecompute } from "../core/precompute.js";
 import { appState } from "../core/state.js";
 import {

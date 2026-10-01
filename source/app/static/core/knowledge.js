@@ -1,9 +1,9 @@
-export const knowledgeCatalogVersion = "v1.10-cleanup";
+export const knowledgeCatalogVersion = "v1.11-nav-sync"; // UI3-NAV-001: alert-center 引用收敛到 ai-strategy
 
 export const knowledgePageFilters = [
   { key: "market-analysis", label: "技术指标" },
   { key: "market-structure", label: "形态结构" },
-  { key: "alert-center", label: "告警中心" },
+  { key: "ai-strategy", label: "AI 策略" },
   { key: "monitoring-overview", label: "监控总览" },
   { key: "macro-calendar", label: "宏观日历" },
   { key: "market-events", label: "市场事件" },
@@ -61,7 +61,7 @@ const technicalItems = [
     definition: "K 线不是行情本身，而是时间切片。收盘价代表该周期最终被市场接受的位置，影线代表曾经到达但没有稳定接受的位置，成交量说明该周期有多少换手参与。",
     how_to_use: "先确认周期，再看连续 K 线是否抬高或压低，突破是否由收盘确认，长影线是否被快速收回。形态结构页里的突破、假突破、扫流动性都不能只用单根影线判断。",
     risk_note: "单根长影线经常只是扫止损或薄盘口冲击，不能直接等同于趋势反转。",
-    page_refs: ["market-analysis", "market-structure", "alert-center"],
+    page_refs: ["market-analysis", "market-structure", "ai-strategy"],
     related_terms: ["Timeframe / 周期", "Breakout / 突破"],
     tags: ["price", "core"],
   }),
@@ -79,7 +79,7 @@ const technicalItems = [
       "周期放大减少止损：1h 入场 0.5% 止损可以，放到 4h 同位置则要 1-1.5% 止损，ATR 自动放大 2-3 倍。",
     ],
     risk_note: "低周期信号必须经高周期过滤。直接用 15m 信号开 50x 合约，但 1d/4h 都没有任何结构确认，是最常见的爆仓路径。",
-    page_refs: ["market-analysis", "market-structure", "alert-center"],
+    page_refs: ["market-analysis", "market-structure", "ai-strategy"],
     related_terms: ["EMA 指数移动平均线 / Exponential Moving Average", "ATR 平均真实波幅", "Risk-Reward Ratio / 风险收益比"],
     tags: ["timeframe"],
   }),
@@ -112,7 +112,7 @@ const technicalItems = [
     ],
     risk_note: "EMA 滞后于价格。强趋势末端常出现价格远离均线但短 EMA 仍向上，不能把多头排列直接当成低风险入场。",
     example: "技术指标页中 EMA30 > EMA60 > EMA120，价格回踩 EMA30 后收回，同时 RSI 守在 50 上方，比单纯看到价格在均线上方更接近多头延续证据。",
-    page_refs: ["market-analysis", "monitoring-overview", "alert-center"],
+    page_refs: ["market-analysis", "monitoring-overview", "ai-strategy"],
     related_terms: ["Vegas 通道 / Vegas Channel", "ADX 平均趋向指数"],
     tags: ["trend", "core"],
   }),
@@ -152,7 +152,7 @@ const technicalItems = [
     ],
     risk_note: "滚动 VWAP 不是日内锚定 VWAP。高波动或成交量异常时，VWAP 会被单段放量明显拉动，应与 EMA、Volume、CVD 或结构突破一起确认。",
     example: "技术指标页中 BTC 收盘价站上 VWAP50，VWAP50 也在 VWAP100 上方，同时 OBV 不再下滑，说明回踩成本区后重新承接，比单纯站上普通均线更有成本确认意义。",
-    page_refs: ["market-analysis", "monitoring-overview", "alert-center"],
+    page_refs: ["market-analysis", "monitoring-overview", "ai-strategy"],
     related_terms: ["Volume Surge Ratio / 成交量放大倍数", "EMA 指数移动平均线 / Exponential Moving Average", "OBV 能量潮"],
     tags: ["volume", "cost", "core"],
   }),
@@ -170,7 +170,7 @@ const technicalItems = [
       "价格新高而 RSI 不新高，视为上行动能减弱；价格新低而 RSI 不新低，视为下行动能减弱。",
     ],
     risk_note: "强趋势里逆着 RSI 高低位抄顶摸底，通常比顺势等待回踩更危险。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     related_terms: ["Divergence 背离", "MACD"],
     tags: ["momentum", "core"],
   }),
@@ -186,7 +186,7 @@ const technicalItems = [
       "MACD 线与 Signal 线金叉/死叉属于滞后确认，不能单独作为第一触发。",
     ],
     risk_note: "MACD 在横盘区间会反复交叉，容易产生噪音。横盘里更看重区间边界和成交量确认。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["momentum", "core"],
     useful_when: [
       "Histogram 由负转正 + 0 轴上方柱开始抬升：动能从空头修复到多头占优，4h 收盘站上 EMA20 → 顺势做多。",
@@ -234,7 +234,7 @@ const technicalItems = [
       "带宽从低位快速抬升：波动释放开始，结合突破方向判断多空。",
       "高带宽后继续追单：滑点和假突破风险升高。",
     ],
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["volatility"],
   }),
   term("atr", "ATR 平均真实波幅", {
@@ -243,7 +243,7 @@ const technicalItems = [
     summary: "ATR 衡量真实波动幅度，用于止损距离和仓位缩放。",
     formula: "TR = max(H-L, |H-C_prev|, |L-C_prev|)，ATR 是 TR 的 Wilder 平滑。",
     how_to_use: "ATR 升高时，同样百分比仓位承担的实际价格风险更大。止损距离、试探仓和杠杆倍数都应该随 ATR 调整。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["volatility"],
   }),
   term("natr", "NATR 标准化波幅 / Normalized ATR", {
@@ -257,7 +257,7 @@ const technicalItems = [
       "NATR 中位：正常交易环境。",
       "NATR 高位：风险扩大，仓位和杠杆应下降。",
     ],
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["volatility"],
   }),
   term("adx", "ADX 平均趋向指数", {
@@ -275,7 +275,7 @@ const technicalItems = [
     summary: "KDJ 用价格在近期高低区间中的位置衡量短线动量。",
     how_to_use: "J 值上穿 K/D 常表示短线反弹动量增强；J 值极端高并回落，说明短线过热降温。它更适合执行层确认，不适合作为高周期方向依据。",
     risk_note: "震荡中 KDJ 很敏感，趋势中又容易长期钝化，必须配合结构位置。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["momentum"],
     useful_when: [
       "J 值上穿 K/D：短线反弹动量增强，但仅适合 1h 入场触发，不能直接当 1d 方向依据。",
@@ -287,7 +287,7 @@ const technicalItems = [
     family: "momentum",
     summary: "CCI 衡量价格偏离典型价格均值的程度。",
     how_to_use: "CCI 上穿 100 说明价格进入强势偏离区，下破 -100 说明弱势偏离。趋势中可用来确认加速，震荡中更适合等待极端后的回归。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["momentum"],
     useful_when: [
       "CCI 上穿 +100 + 4h 收盘站上 4h EMA20：顺势动能确认，突破入场可提高至 1:2 风险收益比。",
@@ -310,7 +310,7 @@ const technicalItems = [
       "价格横盘而 OBV 抬升：可能存在吸收或提前累积。",
     ],
     risk_note: "交易所成交量口径可能变化，OBV 更适合做同一标的同一数据源内的相对判断。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["volume"],
   }),
   term("volume_surge_ratio", "Volume Surge Ratio / 成交量放大倍数", {
@@ -319,7 +319,7 @@ const technicalItems = [
     summary: "成交量放大倍数比较当前成交量和近期均量。",
     formula: "Volume Surge Ratio = 当前成交量 / 近期平均成交量。",
     how_to_use: "突破伴随放量更可信；高位放量但价格推进变慢，可能是派发或换手加剧。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["volume"],
   }),
   term("divergence", "Divergence 背离", {
@@ -335,7 +335,7 @@ const technicalItems = [
       "确认条件：价格重新跌回或收回关键结构位，而不是只看指标拐头。",
     ],
     risk_note: "背离可以持续很久。强趋势里早期背离经常只是动能放缓，不等于趋势立即反转。",
-    page_refs: ["alert-center", "market-analysis"],
+    page_refs: ["ai-strategy", "market-analysis"],
     tags: ["alert", "risk"],
     useful_when: [
       "顶背离（价格新高 + RSI/MACD/OBV 不新高）+ 1h 收盘跌破 1h BOS 起点 → 顺势做空，止损最近 HH 1×ATR。",
@@ -348,7 +348,7 @@ const technicalItems = [
     family: "structure",
     summary: "有效突破要求收盘离开关键区间，并得到后续行为确认。",
     how_to_use: "至少要求一次收盘突破，再看回踩是否守住，最后看成交量、CVD 或 OI 是否确认。只有 high/low 插针不算高质量突破。",
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     tags: ["structure"],
   }),
 ];
@@ -414,7 +414,7 @@ const structureItems = [
       "单根 K 线突破就当 BOS：插针突破后 1 根 K 线就收回 → 假突破。必须等收盘确认 + 至少 1 根 K 线回踩不破。",
       "CHOCH 误判：低位反弹突破前期结构 + 1d 主趋势仍是空头 → 这是反弹不是 CHOCH，做多要等 1d 主趋势确认或降低杠杆。",
     ],
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     related_terms: ["Market Structure / 市场结构", "Retest / 回踩确认", "Breakout / 突破", "Timeframe / 周期"],
     tags: ["structure", "core"],
   }),
@@ -441,7 +441,7 @@ const structureItems = [
       "突破后没等回踩就追：突破瞬间追单风险大，等 1-2 根 K 线回踩不破再进胜率显著提高。",
       "回踩过深视为反转：BTC 1d 突破后回踩 > 786 突破幅度 = 突破失败概率 > 60%，应主动止损。",
     ],
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     related_terms: ["Breakout / 突破", "Support / Resistance / 支撑与阻力", "BOS / Break of Structure 与 CHOCH / Change of Character"],
     tags: ["structure"],
   }),
@@ -460,7 +460,7 @@ const structureItems = [
       "单根影线扫低就猜反转：长下影线单独出现不构成扫低反转，需要 1-2 根 K 线收盘确认收回。",
       "扫低后立即追多：若没有后续 4h 收盘确认 + 4h OBV 抬升，扫低可能继续延伸。",
     ],
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     related_terms: ["Support / Resistance / 支撑与阻力", "Breakout / 突破", "Market Structure / 市场结构"],
     tags: ["structure", "risk"],
   }),
@@ -497,7 +497,7 @@ const structureItems = [
       "短时间窗口 POC 跳动大：1h POC 受单根 K 线影响大，1d 或 1w POC 更稳定。不要用 1h POC 做核心止损位。",
       "流动性差时 POC 失真：BTC 周末或小币种 POC 跳动大，1d POC 也只能用 1-2 天。",
     ],
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     related_terms: ["Support / Resistance / 支撑与阻力", "Breakout / 突破", "Retest / 回踩确认"],
     tags: ["profile"],
   }),
@@ -517,7 +517,7 @@ const structureItems = [
       "把过渡市当趋势市：HH/HL 看似连续，但 HL 抬高幅度递减 + ADX 反而下行 → 实际是动量耗尽，趋势随时反转。",
       "把区间突破当趋势起涨：未伴随成交量放大的突破常见于假突破，6 根 K 线内回到区间应认错出场。",
     ],
-    page_refs: ["market-structure", "alert-center", "monitoring-overview"],
+    page_refs: ["market-structure", "ai-strategy", "monitoring-overview"],
     related_terms: ["ADX 平均趋向指数", "Market Structure / 市场结构", "BOS / Break of Structure 与 CHOCH / Change of Character"],
     tags: ["structure"],
   }),
@@ -540,7 +540,7 @@ const alertItems = [
       "把方向偏多当入场理由：方向只是第一道过滤，剩下四道过滤（置信 / 执行 / 风险 / 触发）任何一道不通过都不能开仓。",
       "状态置信 = high 但入场触发未完成：常见于 EMA 多头排列 + ADX 25 但价格还没回踩 4h EMA20 → 等触发，不应该 \"我看到方向了所以先进半仓\"。",
     ],
-    page_refs: ["alert-center", "risk", "monitoring-overview"],
+    page_refs: ["ai-strategy", "risk", "monitoring-overview"],
     related_terms: ["Confidence Label / 置信标签", "Execution Label / 执行标签", "Risk Label / 风险标签", "Entry Trigger / 入场触发"],
     tags: ["decision", "core"],
   }),
@@ -551,7 +551,7 @@ const alertItems = [
     summary: "用价格位置、量能和微观结构推断吸筹、派发或普通换手。",
     definition: "这里的筹码结构不是链上持仓，也不是交易所真实账户分布，而是把成交密集区、价值区位置、OBV/CVD、OI、资金费率、深度和滑点合成，用来判断卖压是否被吸收、上方是否在派发，或只是区间换手。",
     how_to_use: "缺少 CVD、OI、深度、滑点或资金费率时，只能作为观察信号，不能当成完整确认。吸筹确认需要价格承接、主动买盘改善、杠杆没有异常拥挤和执行环境可用。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["chip", "core"],
     useful_when: [
       "筹码结构 = accumulation_confirmed + 价格回踩不破 + 1h OBV 抬升：低吸确认，4h 顺势做多。",
@@ -569,7 +569,7 @@ const alertItems = [
     family: "decision",
     summary: "证据质量说明结论是代理判断、部分确认还是完整确认。",
     how_to_use: "证据不足时适合观察，部分确认时适合小仓验证，完整确认后才进入正常仓位评估。",
-    page_refs: ["alert-center", "risk"],
+    page_refs: ["ai-strategy", "risk"],
     tags: ["decision"],
     useful_when: [
       "proxy_only：CVD / OI / 资金费率 / 链上数据全部缺失，筹码结构基于 K 线代理。结论是方向参考，不是入场依据。",
@@ -587,7 +587,7 @@ const alertItems = [
     summary: "证据质量评分衡量数据新鲜度、证据覆盖和信号一致性，不代表预测胜率或盈利概率。",
     how_to_use: "证据质量较高但交易触发未完成时，仍应等待；证据质量较高但盘口执行差时，合约仓位仍应为 0。",
     risk_note: "该评分是启发式证据质量分（0-100），不是校准概率；系统当前不输出成功概率（p_success）。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["decision"],
   }),
   term("execution_label", "Execution Label / 执行标签", {
@@ -595,7 +595,7 @@ const alertItems = [
     family: "decision",
     summary: "执行标签说明盘口、滑点和波动是否支持成交，不等于已经触发入场。",
     how_to_use: "盘口执行质量良好只是说明成本可控；交易触发状态仍需独立确认。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["decision"],
   }),
   term("risk_label", "Risk Label / 风险标签", {
@@ -603,7 +603,7 @@ const alertItems = [
     family: "decision",
     summary: "风险标签优先级高于方向许可。",
     how_to_use: "risk_off、observe_only、wait_confirmation 会压制合约仓位，即使方向偏多也不能绕过。",
-    page_refs: ["alert-center", "risk"],
+    page_refs: ["ai-strategy", "risk"],
     tags: ["decision"],
   }),
   term("entry_trigger", "Entry Trigger / 入场触发", {
@@ -622,7 +622,7 @@ const alertItems = [
       "突破后没回踩就追：突破后立刻追单风险大，等 1-2 根 K 线回踩不破再进。",
       "1h 周期触发但 1d 偏空：1h 反弹再好看也只是反弹，触发完整也不应升级为多单。",
     ],
-    page_refs: ["alert-center", "risk"],
+    page_refs: ["ai-strategy", "risk"],
     related_terms: ["Retest / 回踩确认", "Breakout / 突破", "Market Structure / 市场结构"],
     tags: ["execution"],
   }),
@@ -631,14 +631,14 @@ const alertItems = [
     family: "execution",
     summary: "仅观察表示信号有信息价值，但不允许新增风险敞口。",
     how_to_use: "用于数据缺失、证据 proxy、方向冲突或风险门控未通过的场景。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["execution"],
   }),
   term("wait_confirmation", "Wait Confirmation / 等待确认", {
     family: "execution",
     summary: "等待确认表示方向或状态有苗头，但触发条件还没完成。",
     how_to_use: "可以列出确认条件，但不应把它渲染成“正常参与”。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["execution"],
   }),
   term("funding_rate", "Funding Rate / 资金费率", {
@@ -648,7 +648,7 @@ const alertItems = [
     definition: "正费率通常表示多头为持仓付费，负费率表示空头付费。它更像杠杆情绪和拥挤度指标，不是单独方向信号。",
     how_to_use: "高正费率叠加价格上涨和 OI 上升，说明多头拥挤但趋势可能仍强；高正费率但价格无法继续上涨，容易出现多头去杠杆。高负费率且价格不再下跌，可能出现空头回补。",
     risk_note: "强趋势中高资金费率可以持续很久，不能只因费率高就逆势做空。",
-    page_refs: ["alert-center", "monitoring-overview"],
+    page_refs: ["ai-strategy", "monitoring-overview"],
     tags: ["derivatives"],
   }),
   term("basis_rate", "Basis Rate / 基差率", {
@@ -657,7 +657,7 @@ const alertItems = [
     summary: "基差衡量合约价格相对现货或指数价格的升贴水。",
     how_to_use: "正基差扩大常见于杠杆多头拥挤，负基差扩大常见于恐慌或空头拥挤。基差 Z-Score 用来判断当前偏离是否异常。",
     risk_note: "基差变化不直接告诉你哪个方向拥挤到极致，绝对值小（接近 0）也可能只是流动性差。永远把基差和资金费率、OI 联合看，不要单独用来决定加减仓。",
-    page_refs: ["alert-center", "monitoring-overview"],
+    page_refs: ["ai-strategy", "monitoring-overview"],
     tags: ["derivatives"],
   }),
   term("mark_price", "Mark Price / 标记价", {
@@ -666,7 +666,7 @@ const alertItems = [
     summary: "标记价是合约风控参考价，影响未实现盈亏和强平风险。",
     how_to_use: "成交价相对标记价偏离过大，说明短期成交可能被流动性冲击扭曲，市价单和杠杆都应降级。",
     risk_note: "标记价由交易所聚合计算，不同交易所规则不同（资金费率、指数成分、现货篮子）。跨交易所对比时务必先确认标记价口径一致；做对冲时以本交易所的标记价为强平依据。",
-    page_refs: ["market-analysis", "alert-center"],
+    page_refs: ["market-analysis", "ai-strategy"],
     tags: ["derivatives"],
   }),
   term("index_price", "Index Price / 指数价", {
@@ -674,7 +674,7 @@ const alertItems = [
     family: "derivatives",
     summary: "指数价聚合多个市场，用作合约公允价格锚。",
     how_to_use: "最新成交价、标记价和指数价三者分离时，优先把执行风险提高，而不是把偏离直接当方向信号。",
-    page_refs: ["alert-center", "monitoring-overview"],
+    page_refs: ["ai-strategy", "monitoring-overview"],
     tags: ["derivatives"],
   }),
   term("price_deviation", "Price Deviation / 价格偏离", {
@@ -683,7 +683,7 @@ const alertItems = [
     summary: "价格偏离衡量最新成交价相对标记价或指数价的偏离程度。",
     how_to_use: "偏离过大时，短线成交质量下降，追价和止损滑点风险上升。",
     risk_note: "偏离在极端行情（插针 / 流动性冲击）下会瞬间扩张并快速修复；不要把一次插针造成的偏离当长期趋势；市价单和止损单应优先用标记价 / 指数价做基准。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["derivatives"],
   }),
   term("open_interest", "OI / Open Interest / 未平仓量", {
@@ -692,7 +692,7 @@ const alertItems = [
     summary: "OI 是未平仓合约存量，用来区分新仓推动和平仓释放。",
     how_to_use: "价格上涨且 OI 上升，说明新仓参与增加；价格上涨且 OI 下降，可能是空头回补。价格下跌且 OI 上升，可能是新空或多头被套加剧。",
     risk_note: "OI 本身不告诉多空方向，必须结合价格、CVD 和资金费率。",
-    page_refs: ["alert-center", "monitoring-overview"],
+    page_refs: ["ai-strategy", "monitoring-overview"],
     related_terms: ["open-interest", "funding-rate", "basis-rate"],
     tags: ["microstructure"],
   }),
@@ -701,7 +701,7 @@ const alertItems = [
     family: "microstructure",
     summary: "CVD 累计主动买入与主动卖出成交差。",
     how_to_use: "价格上涨且 CVD 同步上升，说明主动买盘确认；价格上涨但 CVD 横盘或下降，突破质量下降。价格横盘但 CVD 持续上升，可能是吸收卖压。",
-    page_refs: ["alert-center"],
+    page_refs: ["ai-strategy"],
     tags: ["microstructure"],
   }),
   term("depth_slippage_spread", "Depth / Slippage / Spread / 深度、滑点与价差", {
@@ -712,7 +712,7 @@ const alertItems = [
     how_to_use: "10bps 深度代表近端流动性，适合判断小单是否容易成交；50/100bps 深度代表更大冲击下的承接能力。spread 扩大说明立即成交成本升高；买入滑点高说明上方卖盘薄，追多成本高；卖出滑点高说明下方买盘薄，止损可能踩踏。",
     thresholds: ["10bps 深度下降：近端成交质量变差", "50/100bps 深度下降：大单冲击风险升高", "spread 扩大：市价成交成本升高", "单边滑点升高：对应方向追价风险升高"],
     risk_note: "盘口是瞬时快照，新闻和大单期间撤单很快。深度好不代表能承接所有市价冲击。",
-    page_refs: ["alert-center", "risk"],
+    page_refs: ["ai-strategy", "risk"],
     tags: ["liquidity", "microstructure"],
   }),
   term("stop_loss", "Stop Loss / 止损", {
@@ -730,7 +730,7 @@ const alertItems = [
       "把止损当目标：\"反正有止损，仓位大点\" → 1 次扫损亏掉正常 5 次盈利。",
       "没有时间止损的死扛：方向判断错误后 3 天硬扛浮亏 10%，单笔风险放大到原本计划的 3-5 倍。",
     ],
-    page_refs: ["risk", "alert-center"],
+    page_refs: ["risk", "ai-strategy"],
     related_terms: ["ATR 平均真实波幅", "Position Sizing / 仓位 sizing", "Risk-Reward Ratio / 风险收益比", "Liquidation / Liquidation Distance / 强平距离"],
     tags: ["risk"],
   }),
@@ -761,7 +761,7 @@ const alertItems = [
     summary: "仓位 sizing 把信号强度转成实际资金风险。",
     how_to_use: "仓位上限应同时考虑状态置信、交易触发、盘口执行、波动、强平距离和单笔风险。方向再强，也不能绕过风险门控。",
     risk_note: "杠杆不是确定性放大器。BTC 单日波动经常超过 5%，50x 合约意味着 1% 行情 ≈ 50% 账户波动；高杠杆只在低波动 + 强确认 + 紧止损下短暂使用，不能作为常态。",
-    page_refs: ["alert-center", "risk"],
+    page_refs: ["ai-strategy", "risk"],
     tags: ["risk"],
   }),
   term("liquidation_distance", "Liquidation / Liquidation Distance / 强平距离", {
@@ -780,7 +780,7 @@ const alertItems = [
       "跨所强平价不显示：Gate.io / Binance / Bybit 强平价算法不同，跨所对冲时需要分别核对。",
       "资金费率结算放大风险：8 小时一次的结算瞬间（funding 0.1%）吃 0.3% / 天，强平距离 5% + 高 funding → 3 天自然亏损 1%，实际安全空间被压缩。",
     ],
-    page_refs: ["risk", "alert-center"],
+    page_refs: ["risk", "ai-strategy"],
     related_terms: ["Funding Rate / 资金费率", "ATR 平均真实波幅", "Position Sizing / 仓位 sizing", "Stop Loss / 止损"],
     tags: ["risk"],
   }),
@@ -789,7 +789,7 @@ const alertItems = [
     family: "risk",
     summary: "失效位是交易假设被证明错误的位置。",
     how_to_use: "若价格重新回到区间中部，或关键 HL/LH 被收盘破坏，原方向假设应降级或失效。",
-    page_refs: ["market-structure", "alert-center"],
+    page_refs: ["market-structure", "ai-strategy"],
     tags: ["risk"],
   }),
   term("risk_reward_ratio", "Risk-Reward Ratio / 风险收益比", {
@@ -1032,7 +1032,7 @@ const macroItems = [
       "BTC 跟美股同跌 1-2 天 ≠ 长期 Risk-Off：流动性事件（季度末、ETF 资金调仓）也会短期同步，需看 5 天以上趋势才确认。",
       "Risk-Off 期间追多加密：BTC 流动性强但仍是高 beta 资产，纳指跌 5% 期间 BTC 平均跌 8-12%，杠杆追多常见 -30% 回撤。",
     ],
-    page_refs: ["monitoring-overview", "market-events", "alert-center"],
+    page_refs: ["monitoring-overview", "market-events", "ai-strategy"],
     related_terms: ["DXY / US Dollar Index / 美元指数", "US10Y / 美国10年期国债收益率", "VIX / 波动率指数", "HY OAS / 高收益债利差"],
     tags: ["macro", "risk"],
   }),
@@ -1242,7 +1242,7 @@ const dataQualityItems = [
   term("onchain_data_availability", "On-chain Data Availability / 链上数据可用性", {
     family: "onchain",
     summary: "链上数据不可用时，筹码结构只能依赖市场和微观结构 proxy。",
-    page_refs: ["monitoring-overview", "alert-center"],
+    page_refs: ["monitoring-overview", "ai-strategy"],
     tags: ["onchain", "quality"],
   }),
   term("stale_while_revalidate", "Stale-While-Revalidate / 先读旧再后台刷新", {
@@ -2289,7 +2289,7 @@ const pageGuidesItems = [
       "总览页是交易前筛选器，不替代技术指标页、结构页或风险页的完整复核。",
       "stale 或 seed 来源可以展示背景，但不应当单独触发交易。",
     ],
-    related_pages: ["ai-strategy", "market-analysis", "market-structure", "alert-center"],
+    related_pages: ["ai-strategy", "market-analysis", "market-structure"],
     page_refs: ["monitoring-overview", "knowledge-base"],
     tags: ["guide", "monitoring", "dashboard"],
   }),
@@ -2317,7 +2317,7 @@ const pageGuidesItems = [
       "策略建议是证据聚合，不是自动下单指令。",
       "当数据质量低、结构未确认或波动率异常时，应优先降低仓位或等待。",
     ],
-    related_pages: ["monitoring-overview", "market-analysis", "market-structure", "alert-center"],
+    related_pages: ["monitoring-overview", "market-analysis", "market-structure", "ai-strategy"],
     page_refs: ["ai-strategy", "knowledge-base"],
     tags: ["guide", "strategy", "risk"],
   }),
@@ -2399,7 +2399,7 @@ function defaultUsefulWhen(item) {
       `价格快速扫过关键位后，用 ${name} 区分真实结构改变和短暂流动性清扫。`,
     ];
   }
-  if (pages.has("alert-center") || family.includes("risk") || family.includes("execution")) {
+  if (pages.has("ai-strategy") || family.includes("risk") || family.includes("execution")) {
     return [
       `策略页给出候选交易后，用 ${name} 检查告警、仓位、止损和盈亏比是否满足执行门槛。`,
       `BTC 波动突然放大时，用 ${name} 判断是否需要缩小仓位、推迟入场或改为观察。`,
@@ -2461,7 +2461,7 @@ function defaultExample(item) {
   if (pages.has("market-structure") || family.includes("structure") || family.includes("level")) {
     return `例如 BTC 扫过 4h 前低后快速收回，${name} 帮助判断这是流动性清扫还是结构跌破。若随后重新站回成交密集区，空头追击需要降权。`;
   }
-  if (pages.has("alert-center") || family.includes("risk") || family.includes("execution")) {
+  if (pages.has("ai-strategy") || family.includes("risk") || family.includes("execution")) {
     return `例如 AI 策略给出多头候选，但 ${name} 显示止损距离过大或告警未确认。此时应等待更近的回踩触发，或把仓位降到计划风险以内。`;
   }
   if (family.includes("volume")) {

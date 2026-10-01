@@ -15,14 +15,27 @@ def test_main_navigation_no_longer_exposes_alert_center_page() -> None:
     assert "pages/alerts.js" not in main
 
 
-def test_alerts_page_is_routed_to_ai_strategy() -> None:
+def test_alert_route_page_consistency() -> None:
+    """UI3-NAV-001: /alerts-page 不得渲染身份不符的页面。
+
+    alert-center 独立页面已在 V2.3 退役（信号/风险/决策并入 AI 策略页）。
+    旧链接必须显式 307 重定向到 /strategy-page——路由存在但渲染错页、
+    或 title/page_id 指向 ai-strategy 的假身份挂载都视为回归。
+    """
     router = (ROOT / "app/web/router.py").read_text(encoding="utf-8")
 
-    assert "alerts_page" in router
-    assert 'PAGE_TITLES["ai-strategy"]' in router
-    assert '"ai-strategy"' in router.split("async def alerts_page", 1)[1].split(
-        "async def", 1
+    alerts_block = router.split("@web_router.get(\"/alerts-page\")", 1)[1].split(
+        "@web_router.get", 1
     )[0]
+    assert "RedirectResponse" in alerts_block, (
+        "/alerts-page must be an explicit RedirectResponse to the replacement "
+        "surface, not a render_page call with a mismatched page identity."
+    )
+    assert 'url="/strategy-page"' in alerts_block
+    assert "render_page" not in alerts_block, (
+        "/alerts-page must not silently mount the ai-strategy page under a "
+        "mismatched URL (route = page_id = title = render module contract)."
+    )
 
 
 def test_strategy_page_no_longer_renders_divergence_risk_card() -> None:

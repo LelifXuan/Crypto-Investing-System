@@ -651,7 +651,7 @@ def test_portfolio_type_term_in_derivatives_section() -> None:
 KNOWLEDGE_PAGE_LABEL = {
     "market-analysis": "市场分析",
     "market-structure": "形态结构",
-    "alert-center": "告警中心",
+    "ai-strategy": "AI 策略",
     "monitoring-overview": "监控总览",
     "macro-calendar": "宏观日历",
     "market-events": "市场事件",
@@ -972,7 +972,7 @@ def test_guide_related_pages_reference_existing_pages():
     valid_pages = {
         "monitoring-overview", "ai-strategy", "btc-derivatives",
         "market-analysis", "market-structure", "market-events", "macro-calendar",
-        "alert-center", "knowledge-base", "ashare-etf", "gold-allocation",
+        "knowledge-base", "ashare-etf", "gold-allocation",
     }
     sections = _load_knowledge_sections()
     guides = next(s for s in sections if s["id"] == "page-guides")["items"]

@@ -85,7 +85,8 @@ REAL_CONTENT_SELECTORS = {
     "market-structure": [".structure-page"],
     "market-events": [".events-feed-shell", ".events-feed-card", "#market-events-root"],
     "macro-calendar": [".macro-calendar-card", ".macro-calendar-head"],
-    # alert-center was removed; /alerts-page now routes to ai-strategy (see app/web/router.py).
+    # UI3-NAV-001: alert-center 页面已退役; /alerts-page 现在 307 重定向到 /strategy-page
+    # (见 app/web/router.py)，因此此处的真实内容选择器就是 AI 策略页的挂载标记。
     "alert-center": [".strategy-scan-page", ".strategy-v2-toolbar"],
     "knowledge-base": [".knowledge-hero", ".knowledge-sections"],
     "ashare-etf": ["#etf-overview", "#etf-equity-curve"],

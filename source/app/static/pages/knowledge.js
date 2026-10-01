@@ -353,7 +353,7 @@ function renderGuideCard(item) {
 const KNOWLEDGE_PAGE_LABEL = {
   "market-analysis": "市场分析",
   "market-structure": "形态结构",
-  "alert-center": "告警中心",
+  "ai-strategy": "AI 策略",
   "monitoring-overview": "监控总览",
   "macro-calendar": "宏观日历",
   "market-events": "市场事件",
@@ -365,7 +365,7 @@ const KNOWLEDGE_PAGE_LABEL = {
 const KNOWLEDGE_PAGE_NOTE = {
   "market-analysis": "技术指标页",
   "market-structure": "摆动 / 突破 / 回踩",
-  "alert-center": "信号 / 风险 / 决策",
+  "ai-strategy": "信号 / 风险 / 决策",
   "monitoring-overview": "终端摘要 / 宏观 + 技术汇总",
   "macro-calendar": "宏观日历与观察项",
   "market-events": "新闻 / 事件流",
