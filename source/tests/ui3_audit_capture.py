@@ -5,12 +5,13 @@ supplementary viewports for key pages, drawer interaction, cold-start state,
 and the three decision journeys. Writes audit-artifacts/<...>.png + metrics.json.
 """
 import json
+import os
 import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8003"
+BASE = os.getenv("BASE_URL", "http://127.0.0.1:8003").rstrip("/")
 OUT = Path(__file__).resolve().parents[2] / "audit-artifacts"
 OUT.mkdir(exist_ok=True)
 ROUTES = {

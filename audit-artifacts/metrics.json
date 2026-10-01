@@ -9,10 +9,10 @@
   "cards": 68,
   "chipTotal": 56,
   "chipTones": {
-   "chip-neutral": 25,
+   "chip-neutral": 24,
    "chip-bullish-soft": 2,
-   "chip-bearish": 10,
-   "chip-bullish": 18
+   "chip-bullish": 19,
+   "chip-bearish": 10
   },
   "fontSizes": {
    "13px": 1,
@@ -23,12 +23,12 @@
    "28px": 4,
    "66.4px": 1,
    "36px": 1,
-   "14px": 11,
+   "14px": 17,
    "17px": 7,
    "15px": 54,
-   "16px": 53
+   "16px": 47
   },
-  "pageHeight": 1842,
+  "pageHeight": 1556,
   "horizontalOverflow": false,
   "viewport": "2560x1440",
   "healthChips": [
@@ -37,7 +37,7 @@
   ],
   "skeletonCount": 0,
   "page": "monitoring-overview",
-  "loadSeconds": 4.7,
+  "loadSeconds": 4.6,
   "consoleErrors": []
  },
  "market-analysis@2560x1440": {
@@ -59,7 +59,7 @@
    "15px": 9,
    "18px": 1
   },
-  "pageHeight": 3242,
+  "pageHeight": 3337,
   "horizontalOverflow": false,
   "viewport": "2560x1440",
   "healthChips": [
@@ -68,7 +68,7 @@
   ],
   "skeletonCount": 0,
   "page": "market-analysis",
-  "loadSeconds": 4.8,
+  "loadSeconds": 4.7,
   "consoleErrors": []
  },
  "market-structure@2560x1440": {
@@ -79,8 +79,8 @@
   "chipTotal": 5,
   "chipTones": {
    "chip-info": 1,
-   "chip-neutral": 2,
-   "chip-bullish": 2
+   "chip-neutral": 1,
+   "chip-bullish": 3
   },
   "fontSizes": {
    "13px": 1,
@@ -99,7 +99,7 @@
   ],
   "skeletonCount": 0,
   "page": "market-structure",
-  "loadSeconds": 4.7,
+  "loadSeconds": 4.6,
   "consoleErrors": []
  },
  "market-events@2560x1440": {
@@ -202,7 +202,7 @@
    "40px": 1,
    "18px": 12,
    "16px": 150,
-   "12px": 198,
+   "12px": 203,
    "28px": 1
   },
   "pageHeight": 1440,
@@ -255,17 +255,20 @@
   "title": "BTC 衍生品市场 | Market Research Terminal",
   "h1": "BTC 衍生品市场",
   "h1FontSize": "20px",
-  "cards": 1,
-  "chipTotal": 0,
+  "cards": 11,
+  "chipTotal": 8,
   "chipTones": {},
   "fontSizes": {
-   "13px": 1,
+   "13px": 9,
    "10px": 4,
    "20px": 1,
-   "40px": 1,
-   "18px": 2
+   "28px": 13,
+   "14px": 13,
+   "16px": 12,
+   "18px": 3,
+   "15px": 2
   },
-  "pageHeight": 1440,
+  "pageHeight": 4918,
   "horizontalOverflow": false,
   "viewport": "2560x1440",
   "healthChips": [
@@ -274,7 +277,7 @@
   ],
   "skeletonCount": 0,
   "page": "btc-derivatives",
-  "loadSeconds": 4.6,
+  "loadSeconds": 5.3,
   "consoleErrors": []
  },
  "ai-strategy@2560x1440": {
@@ -302,7 +305,7 @@
   ],
   "skeletonCount": 0,
   "page": "ai-strategy",
-  "loadSeconds": 5.9,
+  "loadSeconds": 4.6,
   "consoleErrors": []
  },
  "gold-allocation@2560x1440": {
@@ -335,100 +338,6 @@
   "loadSeconds": 4.6,
   "consoleErrors": []
  },
- "monitoring-overview@1920x1080": {
-  "title": "监控总览 | Market Research Terminal",
-  "h1": "监控总览",
-  "h1FontSize": "20px",
-  "cards": 68,
-  "chipTotal": 56,
-  "chipTones": {
-   "chip-neutral": 25,
-   "chip-bullish-soft": 2,
-   "chip-bearish": 10,
-   "chip-bullish": 18
-  },
-  "fontSizes": {
-   "13px": 1,
-   "10px": 4,
-   "20px": 1,
-   "18px": 3,
-   "22px": 4,
-   "28px": 4,
-   "66.4px": 1,
-   "36px": 1,
-   "14px": 11,
-   "17px": 7,
-   "15px": 54,
-   "16px": 53
-  },
-  "pageHeight": 1812,
-  "horizontalOverflow": false,
-  "viewport": "1920x1080",
-  "healthChips": [
-   "服务正常",
-   "数据状态未知"
-  ],
-  "skeletonCount": 0,
-  "page": "monitoring-overview"
- },
- "market-structure@1920x1080": {
-  "title": "形态结构 | Market Research Terminal",
-  "h1": "形态结构",
-  "h1FontSize": "20px",
-  "cards": 3,
-  "chipTotal": 5,
-  "chipTones": {
-   "chip-info": 1,
-   "chip-neutral": 2,
-   "chip-bullish": 2
-  },
-  "fontSizes": {
-   "13px": 1,
-   "10px": 4,
-   "20px": 2,
-   "28px": 1,
-   "15px": 4,
-   "18px": 4
-  },
-  "pageHeight": 1193,
-  "horizontalOverflow": false,
-  "viewport": "1920x1080",
-  "healthChips": [
-   "服务正常",
-   "数据状态未知"
-  ],
-  "skeletonCount": 0,
-  "page": "market-structure"
- },
- "market-analysis@1920x1080": {
-  "title": "技术指标 | Market Research Terminal",
-  "h1": "技术指标",
-  "h1FontSize": "20px",
-  "cards": 29,
-  "chipTotal": 10,
-  "chipTones": {
-   "chip-neutral": 1
-  },
-  "fontSizes": {
-   "13px": 1,
-   "10px": 4,
-   "20px": 3,
-   "40px": 1,
-   "14px": 5,
-   "28px": 7,
-   "15px": 9,
-   "18px": 1
-  },
-  "pageHeight": 2942,
-  "horizontalOverflow": false,
-  "viewport": "1920x1080",
-  "healthChips": [
-   "服务正常",
-   "数据状态未知"
-  ],
-  "skeletonCount": 0,
-  "page": "market-analysis"
- },
  "btc-derivatives@1920x1080": {
   "title": "BTC 衍生品市场 | Market Research Terminal",
   "h1": "BTC 衍生品市场",
@@ -446,7 +355,7 @@
    "18px": 3,
    "15px": 2
   },
-  "pageHeight": 4161,
+  "pageHeight": 4506,
   "horizontalOverflow": false,
   "viewport": "1920x1080",
   "healthChips": [
@@ -482,6 +391,42 @@
   "skeletonCount": 0,
   "page": "ai-strategy"
  },
+ "monitoring-overview@1920x1080": {
+  "title": "监控总览 | Market Research Terminal",
+  "h1": "监控总览",
+  "h1FontSize": "20px",
+  "cards": 68,
+  "chipTotal": 56,
+  "chipTones": {
+   "chip-neutral": 24,
+   "chip-bullish-soft": 2,
+   "chip-bullish": 19,
+   "chip-bearish": 10
+  },
+  "fontSizes": {
+   "13px": 1,
+   "10px": 4,
+   "20px": 1,
+   "18px": 3,
+   "22px": 4,
+   "28px": 4,
+   "66.4px": 1,
+   "36px": 1,
+   "14px": 17,
+   "17px": 7,
+   "15px": 54,
+   "16px": 47
+  },
+  "pageHeight": 1539,
+  "horizontalOverflow": false,
+  "viewport": "1920x1080",
+  "healthChips": [
+   "服务正常",
+   "数据状态未知"
+  ],
+  "skeletonCount": 0,
+  "page": "monitoring-overview"
+ },
  "gold-allocation@1920x1080": {
   "title": "黄金配置 | Market Research Terminal",
   "h1": "黄金配置",
@@ -510,72 +455,7 @@
   "skeletonCount": 0,
   "page": "gold-allocation"
  },
- "monitoring-overview@1440x900": {
-  "title": "监控总览 | Market Research Terminal",
-  "h1": "监控总览",
-  "h1FontSize": "20px",
-  "cards": 68,
-  "chipTotal": 56,
-  "chipTones": {
-   "chip-neutral": 24,
-   "chip-bullish-soft": 2,
-   "chip-bullish": 19,
-   "chip-bearish": 10
-  },
-  "fontSizes": {
-   "13px": 1,
-   "10px": 4,
-   "20px": 1,
-   "18px": 3,
-   "22px": 4,
-   "24.48px": 4,
-   "66.4px": 1,
-   "31.68px": 1,
-   "14px": 11,
-   "17px": 7,
-   "15px": 54,
-   "16px": 53
-  },
-  "pageHeight": 1690,
-  "horizontalOverflow": false,
-  "viewport": "1440x900",
-  "healthChips": [
-   "服务正常",
-   "数据状态未知"
-  ],
-  "skeletonCount": 0,
-  "page": "monitoring-overview"
- },
- "market-structure@1440x900": {
-  "title": "形态结构 | Market Research Terminal",
-  "h1": "形态结构",
-  "h1FontSize": "20px",
-  "cards": 3,
-  "chipTotal": 5,
-  "chipTones": {
-   "chip-info": 1,
-   "chip-neutral": 2,
-   "chip-bullish": 2
-  },
-  "fontSizes": {
-   "13px": 1,
-   "10px": 4,
-   "20px": 2,
-   "24.48px": 1,
-   "15px": 4,
-   "18px": 4
-  },
-  "pageHeight": 1221,
-  "horizontalOverflow": false,
-  "viewport": "1440x900",
-  "healthChips": [
-   "服务正常",
-   "数据状态未知"
-  ],
-  "skeletonCount": 0,
-  "page": "market-structure"
- },
- "market-analysis@1440x900": {
+ "market-analysis@1920x1080": {
   "title": "技术指标 | Market Research Terminal",
   "h1": "技术指标",
   "h1FontSize": "20px",
@@ -588,21 +468,50 @@
    "13px": 1,
    "10px": 4,
    "20px": 3,
-   "37.44px": 1,
+   "40px": 1,
    "14px": 5,
-   "24.48px": 7,
+   "28px": 7,
    "15px": 9,
    "18px": 1
   },
-  "pageHeight": 2791,
+  "pageHeight": 3037,
   "horizontalOverflow": false,
-  "viewport": "1440x900",
+  "viewport": "1920x1080",
   "healthChips": [
    "服务正常",
    "数据状态未知"
   ],
   "skeletonCount": 0,
   "page": "market-analysis"
+ },
+ "market-structure@1920x1080": {
+  "title": "形态结构 | Market Research Terminal",
+  "h1": "形态结构",
+  "h1FontSize": "20px",
+  "cards": 3,
+  "chipTotal": 5,
+  "chipTones": {
+   "chip-info": 1,
+   "chip-neutral": 1,
+   "chip-bullish": 3
+  },
+  "fontSizes": {
+   "13px": 1,
+   "10px": 4,
+   "20px": 2,
+   "28px": 1,
+   "15px": 4,
+   "18px": 4
+  },
+  "pageHeight": 1193,
+  "horizontalOverflow": false,
+  "viewport": "1920x1080",
+  "healthChips": [
+   "服务正常",
+   "数据状态未知"
+  ],
+  "skeletonCount": 0,
+  "page": "market-structure"
  },
  "btc-derivatives@1440x900": {
   "title": "BTC 衍生品市场 | Market Research Terminal",
@@ -621,7 +530,7 @@
    "18px": 3,
    "15px": 2
   },
-  "pageHeight": 3937,
+  "pageHeight": 4247,
   "horizontalOverflow": false,
   "viewport": "1440x900",
   "healthChips": [
@@ -647,7 +556,7 @@
    "15.2px": 15,
    "18px": 2
   },
-  "pageHeight": 972,
+  "pageHeight": 944,
   "horizontalOverflow": false,
   "viewport": "1440x900",
   "healthChips": [
@@ -656,6 +565,42 @@
   ],
   "skeletonCount": 0,
   "page": "ai-strategy"
+ },
+ "monitoring-overview@1440x900": {
+  "title": "监控总览 | Market Research Terminal",
+  "h1": "监控总览",
+  "h1FontSize": "20px",
+  "cards": 68,
+  "chipTotal": 56,
+  "chipTones": {
+   "chip-neutral": 24,
+   "chip-bullish-soft": 2,
+   "chip-bullish": 19,
+   "chip-bearish": 10
+  },
+  "fontSizes": {
+   "13px": 1,
+   "10px": 4,
+   "20px": 1,
+   "18px": 3,
+   "22px": 4,
+   "24.48px": 4,
+   "66.4px": 1,
+   "31.68px": 1,
+   "14px": 17,
+   "17px": 7,
+   "15px": 54,
+   "16px": 47
+  },
+  "pageHeight": 1499,
+  "horizontalOverflow": false,
+  "viewport": "1440x900",
+  "healthChips": [
+   "服务正常",
+   "数据状态未知"
+  ],
+  "skeletonCount": 0,
+  "page": "monitoring-overview"
  },
  "gold-allocation@1440x900": {
   "title": "黄金配置 | Market Research Terminal",
@@ -685,15 +630,73 @@
   "skeletonCount": 0,
   "page": "gold-allocation"
  },
+ "market-analysis@1440x900": {
+  "title": "技术指标 | Market Research Terminal",
+  "h1": "技术指标",
+  "h1FontSize": "20px",
+  "cards": 29,
+  "chipTotal": 10,
+  "chipTones": {
+   "chip-neutral": 1
+  },
+  "fontSizes": {
+   "13px": 1,
+   "10px": 4,
+   "20px": 3,
+   "37.44px": 1,
+   "14px": 5,
+   "24.48px": 7,
+   "15px": 9,
+   "18px": 1
+  },
+  "pageHeight": 2942,
+  "horizontalOverflow": false,
+  "viewport": "1440x900",
+  "healthChips": [
+   "服务正常",
+   "数据状态未知"
+  ],
+  "skeletonCount": 0,
+  "page": "market-analysis"
+ },
+ "market-structure@1440x900": {
+  "title": "形态结构 | Market Research Terminal",
+  "h1": "形态结构",
+  "h1FontSize": "20px",
+  "cards": 3,
+  "chipTotal": 5,
+  "chipTones": {
+   "chip-info": 1,
+   "chip-neutral": 1,
+   "chip-bullish": 3
+  },
+  "fontSizes": {
+   "13px": 1,
+   "10px": 4,
+   "20px": 2,
+   "24.48px": 1,
+   "15px": 4,
+   "18px": 4
+  },
+  "pageHeight": 1221,
+  "horizontalOverflow": false,
+  "viewport": "1440x900",
+  "healthChips": [
+   "服务正常",
+   "数据状态未知"
+  ],
+  "skeletonCount": 0,
+  "page": "market-structure"
+ },
  "strategy-drawer": {
   "found": false,
   "reason": "no matrix cell found"
  },
  "journeys": {
-  "A1_monitoring_url": "http://127.0.0.1:8003/monitoring-page",
-  "A2_strategy_url": "http://127.0.0.1:8003/strategy-page",
+  "A1_monitoring_url": "http://127.0.0.1:8002/monitoring-page",
+  "A2_strategy_url": "http://127.0.0.1:8002/strategy-page",
   "A2_selection_kept": "AI 策略",
-  "B_after_escape_url": "http://127.0.0.1:8003/strategy-page",
+  "B_after_escape_url": "http://127.0.0.1:8002/strategy-page",
   "C_monitoring_direction_text": [
    "温和偏暖"
   ]

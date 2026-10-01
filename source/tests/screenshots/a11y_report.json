@@ -53,8 +53,7 @@
       "low_contrast_samples": 0,
       "heading_levels": [
         1,
-        2,
-        3
+        2
       ],
       "aria_elements": 21,
       "verdict": "PASS"
@@ -152,7 +151,7 @@
         2,
         2
       ],
-      "aria_elements": 34,
+      "aria_elements": 35,
       "verdict": "PASS"
     },
     {
