@@ -792,8 +792,15 @@ function renderTopbar(data, macro) {
   const indicators = getMacroIndicators(macro);
   const visible = indicators.filter(validMacroIndicator);
   const technical = getTechnicalItems(data);
-  const missing = Math.max(indicators.length - visible.length, 0);
-  const technicalCount = numeric(data?.technical_indicator_count) ?? technical.length;
+  // UI3-STATE-001: 数据缺失 ≠ 事实计数为零。payload 未到达时计数/分值显示 DASH，
+  // 只有对应 payload 真实渲染后才允许输出「0 项」，避免把未接入读成已完成分析。
+  const technicalCountRaw = data?.technical_indicator_count;
+  const hasTechnicalData =
+    (technicalCountRaw !== null && technicalCountRaw !== undefined && technicalCountRaw !== "")
+    || technical.length > 0;
+  const technicalCount = numeric(technicalCountRaw) ?? technical.length;
+  const hasMacroData = Boolean(macro);
+  const missing = hasMacroData ? Math.max(indicators.length - visible.length, 0) : null;
   const macroCoverage = macroCompleteness(macro);
   const confidence = macroConfidence(macro);
   const confidenceTone =
@@ -821,7 +828,7 @@ function renderTopbar(data, macro) {
         <div class="monitoring-metric-rail" aria-label="监控摘要指标">
           <article class="monitoring-topbar-item score">
             <span>宏观总分</span>
-            <strong>${escapeHtml(formatNumber(macroScore(macro), 0))}</strong>
+            <strong>${hasMacroData ? escapeHtml(formatNumber(macroScore(macro), 0)) : DASH}</strong>
           </article>
           <article class="monitoring-topbar-item monitoring-confidence-item">
             <span>数据置信度</span>
@@ -829,15 +836,15 @@ function renderTopbar(data, macro) {
           </article>
           <article class="monitoring-topbar-item" title="可评分宏观指标中已完成评分的占比；不足 100% 意味着部分指标缺失或过期，决策置信度会相应降低（展示型指标不计入分母）">
             <span>宏观数据覆盖</span>
-            <strong>${escapeHtml(formatNumber(macroCoverage, 0))}%</strong>
+            <strong>${hasMacroData ? `${escapeHtml(formatNumber(macroCoverage, 0))}%` : DASH}</strong>
           </article>
-          <article class="monitoring-topbar-item">
+          <article class="monitoring-topbar-item" title="${hasTechnicalData ? "本快照内可展示的技术指标数量" : "技术指标观测尚未接入，无法计数"}">
             <span>技术指标</span>
-            <strong>${technicalCount} 项</strong>
+            <strong>${hasTechnicalData ? `${technicalCount} 项` : DASH}</strong>
           </article>
-          <article class="monitoring-topbar-item">
+          <article class="monitoring-topbar-item" title="${hasMacroData ? "宏观指标中待补齐数据的数量" : "宏观指标尚未接入，无法计数"}">
             <span>宏观待补</span>
-            <strong>${missing} 项</strong>
+            <strong>${missing === null ? DASH : `${missing} 项`}</strong>
           </article>
         </div>
       </div>

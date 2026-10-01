@@ -8,6 +8,19 @@ from app.services.range_regime import classify_range
 VALID_DATA_STATES = {"ok", "live", "stale", "partial"}
 HIGH_QUALITY_STATES = {"ok", "live", "stale"}
 
+# UI3-STATE-001: price_oi_state 的全部可解释取值（见 futures_metrics.price_oi_regime）。
+# 任何不在此集合的取值（含 "data_insufficient" / 空 / 未知）都意味着期货杠杆数据缺失，
+# 期货分支必须输出 DATA_INSUFFICIENT，不得落入"已分析后的中性结论"。
+FUTURES_PRICE_OI_STATES = {
+    "flat",
+    "flat_oi_up",
+    "flat_oi_down",
+    "price_up_oi_up",
+    "price_up_oi_down",
+    "price_down_oi_up",
+    "price_down_oi_down",
+}
+
 SIGNAL_TRANSLATIONS: dict[str, dict[str, str]] = {
     "price_up_oi_up": {
         "label": "价格上涨且持仓增加",
@@ -414,7 +427,14 @@ def build_market_state(
     futures_conclusion = "杠杆资金暂未形成清晰方向"
     futures_implication = "价格、持仓、资金费率与基差尚未形成同向共振，方向敞口不宜上调。"
     futures_tone = "neutral"
-    if price_oi_state == "price_up_oi_up":
+    # UI3-STATE-001: 对齐期权分支的 DATA_INSUFFICIENT 守卫——缺失数据不是中性结论。
+    if str(price_oi_state or "") not in FUTURES_PRICE_OI_STATES:
+        futures_conclusion = "期货杠杆数据不足"
+        futures_implication = str(
+            "价格与持仓变化尚无法可靠计算，不能将缺失数据解释为方向中性。"
+        )
+        futures_tone = "data_insufficient"
+    elif price_oi_state == "price_up_oi_up":
         futures_conclusion = "杠杆资金偏多，但多头已有拥挤"
         futures_implication = "趋势延续证据存在；若资金费率继续偏热，追多性价比下降。"
         futures_tone = "mixed"
