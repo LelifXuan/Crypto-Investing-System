@@ -168,7 +168,7 @@ def test_analysis_cards_are_read_only_and_sidebar_is_absent(width):
         assert "inspect=" not in page.url and "keep=" not in page.url
         state["rsi"] = 71
         page.locator("#analysis-refresh").click()
-        expect(rsi.locator(".signal-value")).to_have_text("71")
+        expect(rsi.locator(".signal-number")).to_have_text("71")
         page.keyboard.press("Control+k")
         expect(page.get_by_role("option")).to_have_count(4)
         page.keyboard.press("Escape")

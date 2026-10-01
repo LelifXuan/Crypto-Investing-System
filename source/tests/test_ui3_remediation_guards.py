@@ -8,6 +8,7 @@ Sections:
 - UI3-COPY-001: strategy waiting states carry progress semantics
 - UI3-HIER-001: monitoring summary hierarchy (conclusion vs placeholder)
 - UI3-DEN-001: monitoring collapsed macro groups become compact bars
+- UI3-SEM-001: analysis hero values carry explicit unit tags
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ STRATEGY_INDEX = (ROOT / "app/static/pages/strategy/index.js").read_text(encodin
 RENDER_RANKED = (ROOT / "app/static/pages/strategy/renderScanRanked.js").read_text(encoding="utf-8")
 RENDER_MATRIX = (ROOT / "app/static/pages/strategy/renderScanMatrix.js").read_text(encoding="utf-8")
 MONITORING = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8")
+ANALYSIS = (ROOT / "app/static/pages/analysis.js").read_text(encoding="utf-8")
+DOM = (ROOT / "app/static/core/dom.js").read_text(encoding="utf-8")
 STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 
 
@@ -138,3 +141,33 @@ def test_den001_collapsed_groups_are_compact_bars() -> None:
     assert ".macro-indicator-group.is-collapsed .eyebrow" in STYLES
     assert ".macro-indicator-group.is-collapsed .section-head > div" in STYLES
     assert ".macro-group-count" in STYLES
+
+
+# ---------------------------------------------------------------------------
+# UI3-SEM-001: 分析页 hero 量纲区分
+# ---------------------------------------------------------------------------
+
+def test_sem001_magnitude_formatter_shared() -> None:
+    """dom.js 必须提供亿/万量级格式化（OBV 类原始量专用）。"""
+    assert "export function formatMagnitude" in DOM
+    assert "1e8" in DOM and "亿" in DOM and "万" in DOM
+
+
+def test_sem001_all_signal_cards_carry_unit_tags() -> None:
+    """9 张信号卡的 hero 必须带显式量纲标注。"""
+    assert ANALYSIS.count("unit: ") >= 9, (
+        "every analysis signal card must declare its 量纲 (unit tag)"
+    )
+    # 价格/分数/原始量三类量纲必须可区分
+    assert "价格 · USDT" in ANALYSIS
+    assert "0–100 水平分" in ANALYSIS
+    assert "累计量能" in ANALYSIS
+    # OBV 不再输出 14 位原始整数
+    assert 'formatMagnitude(analysis.obvValues.at(-1))' in ANALYSIS
+    # 渲染模板必须包含 unit 槽位
+    assert 'class="signal-unit"' in ANALYSIS
+    assert '[".signal-unit", item.unit || ""]' in ANALYSIS
+
+
+def test_sem001_unit_tag_css_defined() -> None:
+    assert ".signal-unit {" in STYLES

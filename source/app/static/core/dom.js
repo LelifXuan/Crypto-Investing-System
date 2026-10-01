@@ -222,6 +222,20 @@ export function formatSigned(value, digits = 2) {
   return `${num > 0 ? "+" : ""}${formatNumber(num, digits)}`;
 }
 
+// UI3-SEM-001: raw magnitudes like OBV (-27,241,566,433) are unreadable in a
+// hero slot. Chinese-magnitude formatting (亿/万) keeps the sign and one
+// decimal — same convention as the chart-side U2 integer branch, but for
+// text surfaces.
+export function formatMagnitude(value, digits = 1) {
+  if (value === null || value === undefined || value === "") return "-";
+  const num = Number(value);
+  if (!Number.isFinite(num)) return "-";
+  const abs = Math.abs(num);
+  if (abs >= 1e8) return `${(num / 1e8).toFixed(digits)} 亿`;
+  if (abs >= 1e4) return `${(num / 1e4).toFixed(digits)} 万`;
+  return num.toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
+
 export function formatPercent(value, digits = 2) {
   if (value === null || value === undefined || value === "") return "-";
   const num = Number(value);

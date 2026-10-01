@@ -2220,6 +2220,18 @@ select {
   letter-spacing: -0.04em;
 }
 
+/* UI3-SEM-001 (2026-10-02): explicit 量纲 tag next to the hero number so a
+   price level, a bounded score and a raw cumulative quantity are visually
+   distinct without reading the caption. */
+.signal-unit {
+  margin-left: 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .signal-label {
   display: block;
   margin-bottom: 10px;

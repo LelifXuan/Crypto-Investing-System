@@ -7,6 +7,7 @@ let errorState;
 let escapeHtml;
 let formatDateTime;
 let formatChartTime;
+let formatMagnitude;
 let formatNumber;
 let impactChip;
 let knowledgeTooltip;
@@ -61,6 +62,7 @@ async function ensureDeps() {
     escapeHtml,
     formatChartTime,
     formatDateTime,
+    formatMagnitude,
     formatNumber,
     impactChip,
     knowledgeTooltip,
@@ -1502,16 +1504,20 @@ async function publishAnalysisBundle(bundle, token) {
     document.getElementById("analysis-mark-close").textContent = formatNumber(close);
     document.getElementById("analysis-mark-aux").textContent = latestCandle ? `${formatNumber(latestCandle.low)} - ${formatNumber(latestCandle.high)}` : "-";
 
+    // UI3-SEM-001: every hero value carries an explicit unit tag (量纲) so a
+    // price level, a bounded score and a raw cumulative quantity are never
+    // read as the same kind of number. OBV gets magnitude formatting instead
+    // of a 14-digit raw integer.
     const cards = [
-      { key: "ema-trend", eyebrow: "TREND", title: "趋势信号", value: formatNumber(analysis.ema30.at(-1)), label: "EMA 30", desc: trendText, tone: signalTone(trendText), toneLabel: signalLabel(trendText) },
-      { key: "adx", eyebrow: "TREND", title: "趋势强度", value: `${formatNumber(adxValue, 1)} / ${formatNumber(plusDiValue, 1)} / ${formatNumber(minusDiValue, 1)}`, label: "ADX / +DI / -DI", desc: adxText, tone: signalTone(adxText), toneLabel: signalLabel(adxText) },
-      { key: "macd", eyebrow: "MOMENTUM", title: "MACD 柱状值", value: formatNumber(analysis.macdValues.hist.at(-1)), label: "MACD", desc: macdText, tone: signalTone(macdText), toneLabel: signalLabel(macdText) },
-      { key: "rsi", eyebrow: "MOMENTUM", title: "动量信号", value: formatNumber(analysis.rsiValues.at(-1)), label: "RSI", desc: rsiText, tone: signalTone(rsiText), toneLabel: signalLabel(rsiText) },
-      { key: "volatility", eyebrow: "VOLATILITY", title: "波动信号", value: `${formatNumber(bollWidth)} / ${formatNumber(analysis.atrValues.at(-1))}`, label: "BOLL 宽度 / ATR", desc: volText, tone: signalTone(volText), toneLabel: signalLabel(volText) },
-      { key: "vwap", eyebrow: "VOLUME", title: "VWAP 成本", value: `${formatNumber(vwap50)} / ${formatNumber(vwap100)}`, label: "VWAP 50 / 100", desc: vwapText, tone: signalTone(vwapText), toneLabel: signalLabel(vwapText) },
-      { key: "obv", eyebrow: "VOLUME", title: "OBV 量能", value: formatNumber(analysis.obvValues.at(-1), 0), label: "OBV", desc: obvText, tone: signalTone(obvText), toneLabel: signalLabel(obvText) },
-      { key: "kdj", eyebrow: "MOMENTUM", title: "KDJ 动能", value: `${formatNumber(kValue, 1)} / ${formatNumber(dValue, 1)} / ${formatNumber(jValue, 1)}`, label: "K / D / J", desc: kdjText, tone: signalTone(kdjText), toneLabel: signalLabel(kdjText) },
-      { key: "cci", eyebrow: "MOMENTUM", title: "CCI 偏离", value: formatNumber(cciValue, 1), label: "CCI 20", desc: cciText, tone: signalTone(cciText), toneLabel: signalLabel(cciText) },
+      { key: "ema-trend", eyebrow: "TREND", title: "趋势信号", value: formatNumber(analysis.ema30.at(-1)), unit: "价格 · USDT", label: "EMA 30", desc: trendText, tone: signalTone(trendText), toneLabel: signalLabel(trendText) },
+      { key: "adx", eyebrow: "TREND", title: "趋势强度", value: `${formatNumber(adxValue, 1)} / ${formatNumber(plusDiValue, 1)} / ${formatNumber(minusDiValue, 1)}`, unit: "0–100 强度分", label: "ADX / +DI / -DI", desc: adxText, tone: signalTone(adxText), toneLabel: signalLabel(adxText) },
+      { key: "macd", eyebrow: "MOMENTUM", title: "MACD 柱状值", value: formatNumber(analysis.macdValues.hist.at(-1)), unit: "价差 · USDT", label: "MACD", desc: macdText, tone: signalTone(macdText), toneLabel: signalLabel(macdText) },
+      { key: "rsi", eyebrow: "MOMENTUM", title: "动量信号", value: formatNumber(analysis.rsiValues.at(-1)), unit: "0–100 水平分", label: "RSI", desc: rsiText, tone: signalTone(rsiText), toneLabel: signalLabel(rsiText) },
+      { key: "volatility", eyebrow: "VOLATILITY", title: "波动信号", value: `${formatNumber(bollWidthPct, 2)}% / ${formatNumber(analysis.atrValues.at(-1))}`, unit: "宽度 % / ATR USDT", label: "BOLL 宽度 / ATR", desc: volText, tone: signalTone(volText), toneLabel: signalLabel(volText) },
+      { key: "vwap", eyebrow: "VOLUME", title: "VWAP 成本", value: `${formatNumber(vwap50)} / ${formatNumber(vwap100)}`, unit: "价格 · USDT", label: "VWAP 50 / 100", desc: vwapText, tone: signalTone(vwapText), toneLabel: signalLabel(vwapText) },
+      { key: "obv", eyebrow: "VOLUME", title: "OBV 量能", value: formatMagnitude(analysis.obvValues.at(-1)), unit: "累计量能", label: "OBV", desc: obvText, tone: signalTone(obvText), toneLabel: signalLabel(obvText) },
+      { key: "kdj", eyebrow: "MOMENTUM", title: "KDJ 动能", value: `${formatNumber(kValue, 1)} / ${formatNumber(dValue, 1)} / ${formatNumber(jValue, 1)}`, unit: "0–100 水平分", label: "K / D / J", desc: kdjText, tone: signalTone(kdjText), toneLabel: signalLabel(kdjText) },
+      { key: "cci", eyebrow: "MOMENTUM", title: "CCI 偏离", value: formatNumber(cciValue, 1), unit: "偏离分 · 无固定区间", label: "CCI 20", desc: cciText, tone: signalTone(cciText), toneLabel: signalLabel(cciText) },
     ];
     updateAnalysisCards(cards);
 
@@ -1858,10 +1864,13 @@ function updateAnalysisCards(cards) {
     if (!card) {
       card = document.createElement("article"); card.className = "card signal-card";
       card.dataset.workbenchId = id;
-      card.innerHTML = '<p class="eyebrow"></p><div class="card-head-inline"><strong></strong><span data-signal-tone></span></div><p class="signal-value"></p><small class="signal-label"></small><p class="signal-copy"></p>';
+      // UI3-SEM-001: .signal-unit annotates the hero value's 量纲 (price
+      // level / bounded score / cumulative quantity) — missing unit means
+      // the card template lost its semantic tag.
+      card.innerHTML = '<p class="eyebrow"></p><div class="card-head-inline"><strong></strong><span data-signal-tone></span></div><p class="signal-value"><span class="signal-number"></span><span class="signal-unit"></span></p><small class="signal-label"></small><p class="signal-copy"></p>';
       container.append(card);
     }
-    for (const [selector, value] of [[".eyebrow", item.eyebrow], ["strong", item.title], [".signal-value", item.value], [".signal-label", item.label], [".signal-copy", item.desc]]) {
+    for (const [selector, value] of [[".eyebrow", item.eyebrow], ["strong", item.title], [".signal-number", item.value], [".signal-unit", item.unit || ""], [".signal-label", item.label], [".signal-copy", item.desc]]) {
       const element = card.querySelector(selector); if (element.textContent !== value) element.textContent = value;
     }
     const tone = card.querySelector("[data-signal-tone]");
