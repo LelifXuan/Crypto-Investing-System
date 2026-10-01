@@ -826,23 +826,23 @@ function renderTopbar(data, macro) {
           <strong>${escapeHtml(data?.status === "missing" ? "后台准备中" : "监控快照可用")}</strong>
         </article>
         <div class="monitoring-metric-rail" aria-label="监控摘要指标">
-          <article class="monitoring-topbar-item score">
+          <article class="monitoring-topbar-item score" data-tier="conclusion">
             <span>宏观总分</span>
             <strong>${hasMacroData ? escapeHtml(formatNumber(macroScore(macro), 0)) : DASH}</strong>
           </article>
-          <article class="monitoring-topbar-item monitoring-confidence-item">
+          <article class="monitoring-topbar-item monitoring-confidence-item" data-tier="conclusion">
             <span>数据置信度</span>
             <span class="monitoring-confidence-chip" data-confidence-tone="${confidenceTone}">${escapeHtml(confidence)}</span>
           </article>
-          <article class="monitoring-topbar-item" title="可评分宏观指标中已完成评分的占比；不足 100% 意味着部分指标缺失或过期，决策置信度会相应降低（展示型指标不计入分母）">
+          <article class="monitoring-topbar-item" data-tier="coverage" title="可评分宏观指标中已完成评分的占比；不足 100% 意味着部分指标缺失或过期，决策置信度会相应降低（展示型指标不计入分母）">
             <span>宏观数据覆盖</span>
             <strong>${hasMacroData ? `${escapeHtml(formatNumber(macroCoverage, 0))}%` : DASH}</strong>
           </article>
-          <article class="monitoring-topbar-item" title="${hasTechnicalData ? "本快照内可展示的技术指标数量" : "技术指标观测尚未接入，无法计数"}">
+          <article class="monitoring-topbar-item" data-tier="coverage" title="${hasTechnicalData ? "本快照内可展示的技术指标数量" : "技术指标观测尚未接入，无法计数"}">
             <span>技术指标</span>
             <strong>${hasTechnicalData ? `${technicalCount} 项` : DASH}</strong>
           </article>
-          <article class="monitoring-topbar-item" title="${hasMacroData ? "宏观指标中待补齐数据的数量" : "宏观指标尚未接入，无法计数"}">
+          <article class="monitoring-topbar-item" data-tier="coverage" title="${hasMacroData ? "宏观指标中待补齐数据的数量" : "宏观指标尚未接入，无法计数"}">
             <span>宏观待补</span>
             <strong>${missing === null ? DASH : `${missing} 项`}</strong>
           </article>
@@ -985,6 +985,12 @@ function renderTerminalSummary(data) {
       const meta = signalMeta(item.impact || item.state);
       const score = numeric(item.score) !== null ? formatNumber(item.score, 0) : DASH;
       const evidence = moduleEvidence[key];
+      // UI3-HIER-001: 占位态（数据不足/待确认）降权，让有结论的模块格在
+      // 3 秒扫视内可辨。占位判定与后端语义一致：impact=unknown 或状态文本
+      // 是显式占位词，都不是分析结论。
+      const stateText = readableText(item.state, "待确认");
+      const isPlaceholder = item.impact === "unknown"
+        || ["数据不足", "待确认", "状态待确认"].includes(stateText);
       const id = workbenchId("monitoring", "terminal", key);
       const relatedIds = key === "macro"
         ? ["monitoring:macro", ...getMacroLayers(getMacroPayload(data)).map((layer) => workbenchId("monitoring", "layer", layer.layer_key || layer.key || layer.label))]
@@ -1002,12 +1008,12 @@ function renderTerminalSummary(data) {
         relatedIds,
       };
       return `
-        <article class="terminal-summary-vote" ${inspectionAttrs(inspection)}>
+        <article class="terminal-summary-vote${isPlaceholder ? " is-placeholder" : ""}" ${inspectionAttrs(inspection)}>
           <div class="terminal-summary-vote-head">
             <span>${escapeHtml(moduleLabels[key] || key)}</span>
             <small class="terminal-summary-vote-score">${escapeHtml(score)}</small>
           </div>
-          <strong>${escapeHtml(readableText(item.state, "待确认"))}</strong>
+          <strong>${escapeHtml(stateText)}</strong>
           ${chip(impactLabel(item.impact || item.state), meta.className)}
           ${evidence ? `<small class="terminal-summary-evidence">证据：${escapeHtml(evidence)}</small>` : ""}
         </article>
@@ -1189,6 +1195,7 @@ function renderMacroIndicatorGrid(macro, data) {
           <div>
             <p class="eyebrow">${escapeHtml(EYEBROW_LABELS[eyebrowKey] || "MACRO LAYER")}</p>
             <h3>${escapeHtml(label)}</h3>
+            <span class="macro-group-count">${escapeHtml(`${items.length} 项指标`)}</span>
           </div>
           ${renderDisclosureToggle({
             controls: `macro-group-body-${label}`,

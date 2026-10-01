@@ -6,6 +6,8 @@ established guard-test pattern (see test_ui_audit_p2_unreleased_fixes.py).
 Sections:
 - UI3-STATE-003: strategy ranked empty panel is structured, not dead white
 - UI3-COPY-001: strategy waiting states carry progress semantics
+- UI3-HIER-001: monitoring summary hierarchy (conclusion vs placeholder)
+- UI3-DEN-001: monitoring collapsed macro groups become compact bars
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STRATEGY_INDEX = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
 RENDER_RANKED = (ROOT / "app/static/pages/strategy/renderScanRanked.js").read_text(encoding="utf-8")
 RENDER_MATRIX = (ROOT / "app/static/pages/strategy/renderScanMatrix.js").read_text(encoding="utf-8")
+MONITORING = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8")
 STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 
 
@@ -96,3 +99,42 @@ def test_copy001_warming_copy_states_bounded_wait() -> None:
 
 def test_copy001_status_line_css_defined() -> None:
     assert ".scan-status-line {" in STYLES
+
+
+# ---------------------------------------------------------------------------
+# UI3-HIER-001: 监控摘要层级（结论升权 / 占位降权）
+# ---------------------------------------------------------------------------
+
+def test_hier001_topbar_kpi_tiers() -> None:
+    """topbar KPI 必须区分结论档与覆盖度档。"""
+    assert MONITORING.count('data-tier="conclusion"') == 2, (
+        "宏观总分与数据置信度必须标记为 conclusion 档"
+    )
+    assert MONITORING.count('data-tier="coverage"') == 3, (
+        "覆盖度/技术指标/宏观待补必须标记为 coverage 档"
+    )
+    assert '.monitoring-topbar-item[data-tier="coverage"] strong' in STYLES
+
+
+def test_hier001_placeholder_votes_demoted() -> None:
+    """终端摘要占位格必须降权：is-placeholder class + 后端一致的判定条件。"""
+    assert "is-placeholder" in MONITORING
+    # 判定与后端语义一致: impact=unknown 或显式占位状态文本
+    assert 'item.impact === "unknown"' in MONITORING
+    assert '"数据不足", "待确认", "状态待确认"' in MONITORING
+    assert ".terminal-summary-vote.is-placeholder" in STYLES
+    assert ".terminal-summary-vote.is-placeholder .status-chip" in STYLES
+
+
+# ---------------------------------------------------------------------------
+# UI3-DEN-001: 监控折叠组紧凑化
+# ---------------------------------------------------------------------------
+
+def test_den001_collapsed_groups_are_compact_bars() -> None:
+    """收起态宏观组必须是单行紧凑条：隐藏 eyebrow + 计数 chip + 紧凑 padding。"""
+    assert "macro-group-count" in MONITORING, (
+        "collapsed group bar must show the member count for zero-information rows"
+    )
+    assert ".macro-indicator-group.is-collapsed .eyebrow" in STYLES
+    assert ".macro-indicator-group.is-collapsed .section-head > div" in STYLES
+    assert ".macro-group-count" in STYLES

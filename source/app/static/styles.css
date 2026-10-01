@@ -6875,6 +6875,71 @@ body[data-page="monitoring-overview"] .monitoring-topbar[aria-busy="true"] .moni
   font-size: clamp(1.55rem, 1.7vw, 1.9rem);
 }
 
+/* UI3-HIER-001 (2026-10-02): KPI rail distinguishes "conclusion" KPIs
+   (macro score, confidence) from "coverage" KPIs (coverage %, indicator
+   counts). Coverage facts stay readable but stop competing with the
+   conclusion for first-glance attention. */
+.monitoring-topbar-item[data-tier="coverage"] strong {
+  font-size: clamp(0.95rem, 0.9vw, 1.1rem);
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.monitoring-topbar-item[data-tier="coverage"] > span {
+  font-weight: 700;
+}
+
+/* UI3-HIER-001 (2026-10-02): placeholder terminal-summary votes (数据不足 /
+   待确认) are demoted so the module cells that DO carry a conclusion stand
+   out within a 3-second scan. Placeholder ≠ neutral conclusion: dashed chip
+   border matches the system's insufficient-data language. */
+.terminal-summary-vote.is-placeholder {
+  opacity: 0.74;
+}
+
+.terminal-summary-vote.is-placeholder strong {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.terminal-summary-vote.is-placeholder .status-chip {
+  border-style: dashed;
+}
+
+/* UI3-DEN-001 (2026-10-02): collapsed macro groups become compact single
+   bars — title + member count + toggle — instead of repeating an
+   information-free 100px header block per group. */
+.macro-indicator-group.is-collapsed {
+  gap: 0;
+  padding-block: 10px;
+}
+
+.macro-indicator-group.is-collapsed .eyebrow {
+  display: none;
+}
+
+.macro-indicator-group.is-collapsed .section-head > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.macro-indicator-group.is-collapsed .section-head h3 {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.macro-group-count {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .monitoring-topbar .button.compact {
   align-self: center;
   min-height: 36px;
