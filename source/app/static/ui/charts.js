@@ -355,7 +355,7 @@ export function buildAdaptiveAxisOptions(profile = "generic", datasets = [], opt
     return {
       min: 0,
       max: max > 0 ? max * 1.08 : 1,
-      ticks: { value_format: "integer" },
+      ticks: { value_format: "compact" },
     };
   }
   if (profile === "centeredZero") {
@@ -401,6 +401,14 @@ export function formatChartValue(value, valueFormat = "raw") {
   if (valueFormat === "ratio") return numeric.toFixed(2);
   if (valueFormat === "zscore") return `${numeric >= 0 ? "+" : ""}${numeric.toFixed(2)}`;
   if (valueFormat === "integer") return numeric.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  // compact: 大数量级轴标签（成交量等）统一 万/亿 计数，避免
+  // 80,000,000.00 式原始长数字（UI3-SEM-001 量纲规范的轴侧延伸）。
+  if (valueFormat === "compact") {
+    const abs = Math.abs(numeric);
+    if (abs >= 1e8) return `${(numeric / 1e8).toFixed(1)}亿`;
+    if (abs >= 1e4) return `${(numeric / 1e4).toFixed(1)}万`;
+    return numeric.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  }
   return numeric.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
 }
 
@@ -1028,9 +1036,45 @@ export function destroyChart(key) {
 }
 
 export function destroyChartsForPage(prefix) {
+  clearChartBuildQueue();
   [...chartRegistry.keys()]
     .filter((key) => key.startsWith(prefix))
     .forEach((key) => destroyChart(key));
+}
+
+// PERF-R3 — 图表构建队列：一次同步创建多个 Chart.js 实例会形成 1–1.6s 长任务
+// （数据落地后整页卡死观感，实测 btc 1632ms / gold 420+366ms）。批量出图的页面
+// 把每个实例的构建塞进队列，每帧最多建一个，让事件循环保持呼吸；
+// destroyChartsForPage 会清空队列，未建的实例随页面卸载一并丢弃。
+const chartBuildQueue = [];
+let chartBuildTimer = null;
+
+export function scheduleChartBuild(build) {
+  chartBuildQueue.push(build);
+  if (chartBuildTimer !== null) return;
+  const step = () => {
+    chartBuildTimer = null;
+    const next = chartBuildQueue.shift();
+    if (next) {
+      try {
+        next();
+      } catch (error) {
+        console.error("chart:build:error", error);
+      }
+    }
+    if (chartBuildQueue.length) {
+      chartBuildTimer = window.setTimeout(step, 0);
+    }
+  };
+  chartBuildTimer = window.setTimeout(step, 0);
+}
+
+export function clearChartBuildQueue() {
+  chartBuildQueue.length = 0;
+  if (chartBuildTimer !== null) {
+    window.clearTimeout(chartBuildTimer);
+    chartBuildTimer = null;
+  }
 }
 
 /** Keep responsive Chart.js canvases in sync when a docked inspector changes

@@ -1,0 +1,142 @@
+{
+  "total_ms": 2785,
+  "top_scripts": [
+    {
+      "loc": "(inline):0",
+      "self_ms": 1998
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 373
+    },
+    {
+      "loc": "charts.js:411",
+      "self_ms": 289
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 64
+    },
+    {
+      "loc": "dom.js:211",
+      "self_ms": 14
+    },
+    {
+      "loc": "charts.js:333",
+      "self_ms": 3
+    },
+    {
+      "loc": "(inline):1",
+      "self_ms": 3
+    },
+    {
+      "loc": "charts.js:388",
+      "self_ms": 3
+    },
+    {
+      "loc": "dom.js:101",
+      "self_ms": 3
+    },
+    {
+      "loc": "charts.js:1008",
+      "self_ms": 2
+    },
+    {
+      "loc": "main.js?v=1790928365:182",
+      "self_ms": 2
+    },
+    {
+      "loc": "dom.js:128",
+      "self_ms": 2
+    },
+    {
+      "loc": "btc_derivatives.js?v=1790928365:495",
+      "self_ms": 2
+    },
+    {
+      "loc": "(inline):2",
+      "self_ms": 2
+    },
+    {
+      "loc": "btc_derivatives.js?v=1790928365:1719",
+      "self_ms": 2
+    }
+  ],
+  "top_functions": [
+    {
+      "fn": "(idle)",
+      "loc": "(inline):0",
+      "self_ms": 1556
+    },
+    {
+      "fn": "formatXAxisTick",
+      "loc": "charts.js:411",
+      "self_ms": 289
+    },
+    {
+      "fn": "(program)",
+      "loc": "(inline):0",
+      "self_ms": 225
+    },
+    {
+      "fn": "(garbage collector)",
+      "loc": "(inline):0",
+      "self_ms": 218
+    },
+    {
+      "fn": "(anonymous)",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 94
+    },
+    {
+      "fn": "get",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 37
+    },
+    {
+      "fn": "xe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 34
+    },
+    {
+      "fn": "o",
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 33
+    },
+    {
+      "fn": "ownKeys",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 32
+    },
+    {
+      "fn": "configure",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 28
+    },
+    {
+      "fn": "Ye",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 25
+    },
+    {
+      "fn": "qe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 17
+    },
+    {
+      "fn": "n",
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 17
+    },
+    {
+      "fn": "formatNumber",
+      "loc": "dom.js:211",
+      "self_ms": 14
+    },
+    {
+      "fn": "_resolveAnimations",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 7
+    }
+  ]
+}

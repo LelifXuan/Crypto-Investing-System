@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -343,7 +344,10 @@ class BtcDerivativesLiveService:
             self.collector.cache.read_history(),
         )
         try:
-            dashboard = self.dashboard_builder.build_dashboard(
+            # PERF-R1: 仪表盘构建是纯 CPU 重活（实测 ~1.6s 长任务的服务端对应段），
+            # 必须让出事件循环，否则构建期间全服务请求一起停摆。
+            dashboard = await asyncio.to_thread(
+                self.dashboard_builder.build_dashboard,
                 expiry=expiry,
                 expiry_mode=expiry_mode,
                 maturity_bucket=maturity_bucket,
@@ -432,7 +436,8 @@ class BtcDerivativesLiveService:
             captured_at=envelope.data_timestamp or datetime.now(timezone.utc),
             records=[point],
         )
-        return self.dashboard_builder.build_dashboard(
+        return await asyncio.to_thread(
+            self.dashboard_builder.build_dashboard,
             expiry=expiry,
             expiry_mode=expiry_mode,
             maturity_bucket=maturity_bucket,

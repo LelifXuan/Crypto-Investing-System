@@ -184,10 +184,10 @@ def apply_check_to_monitoring_summary(
         reason = trade.get("primary_reason") if isinstance(trade, Mapping) else {}
         reason_text = reason.get("message") if isinstance(reason, Mapping) else None
         symbol = str(check.get("instrument_id") or "BTC").split("-", 1)[0].upper()
-        result["headline"] = (
-            f"{symbol} {timeframe_label}判断{label}。"
-            f"{reason_text or '具体入场条件以统一策略为准。'}"
-        )
+        # UI3 摘要层级：headline 只承载结论短句；依据 / 阻断原因由
+        # strategy_implication 单独成行（前端渲染为降权注脚），避免两句话硬接
+        # 造成「结论 + 警告」混读。
+        result["headline"] = f"{symbol} {timeframe_label}判断{label}。"
         result["main_conflict"] = None
         result["strategy_implication"] = reason_text
     brief = dict(result.get("decision_brief") or {})

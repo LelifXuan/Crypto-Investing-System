@@ -427,7 +427,11 @@ async def get_gold_v3_allocation(
             ]
         except Exception:
             candles = []
-    tech = _compute_technical_indicators(candles) if len(candles) >= 21 else {}
+    tech = (
+        await asyncio.to_thread(_compute_technical_indicators, candles)
+        if len(candles) >= 21
+        else {}
+    )
     vol_z = market_state.get("volume_zscore")
 
     rsi_val = tech.get("rsi_14")
@@ -669,6 +673,24 @@ def _gold_source_manifest(
     ]
 
 
+def _build_xaut_market_view(candles_1d: list[object]) -> tuple[dict, dict]:
+    """XAUT 市场视图构建（纯 CPU：行情状态 + 技术指标）。
+
+    PERF-R1: 该计算在真实机器上达数百毫秒，必须经 asyncio.to_thread 调用，
+    禁止在 async handler 里直接执行——否则构建期间事件循环停摆，
+    同进程的 HTML / 静态资源 / 其他 API 全部被拖住。
+    """
+    market_state_1d = build_xaut_market_state_from_candles(candles_1d)
+    # _compute_technical_indicators expects float close/high/low; ORM
+    # Numeric(38,18) returns Decimal. normalize_candle converts to the same
+    # float shape the V3 endpoint feeds it (gold.py:380-386).
+    normalized = [
+        item for item in (normalize_candle(c) for c in candles_1d) if item
+    ]
+    tech = _compute_technical_indicators(normalized) if normalized else {}
+    return market_state_1d, tech
+
+
 @router.get("/workbench", response_model=GoldWorkbenchRead)
 async def get_gold_workbench(
     user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
@@ -712,14 +734,7 @@ async def get_gold_workbench(
         except Exception:
             candles_1d = []
 
-    market_state_1d = build_xaut_market_state_from_candles(candles_1d)
-    # _compute_technical_indicators expects float close/high/low; ORM
-    # Numeric(38,18) returns Decimal. normalize_candle converts to the same
-    # float shape the V3 endpoint feeds it (gold.py:380-386).
-    normalized = [
-        item for item in (normalize_candle(c) for c in candles_1d) if item
-    ]
-    tech = _compute_technical_indicators(normalized) if normalized else {}
+    market_state_1d, tech = await asyncio.to_thread(_build_xaut_market_view, candles_1d)
     price = market_state_1d.get("price")
     observed_at = market_state_1d.get("updated_at")
     quote_age_seconds = _gold_quote_age_seconds(market_state_1d)

@@ -1,0 +1,142 @@
+{
+  "total_ms": 3741,
+  "top_scripts": [
+    {
+      "loc": "(inline):0",
+      "self_ms": 3366
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 291
+    },
+    {
+      "loc": "dom.js?v=1790928365:296",
+      "self_ms": 24
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 15
+    },
+    {
+      "loc": "analysisWorkbench.js:108",
+      "self_ms": 5
+    },
+    {
+      "loc": "api.js:17",
+      "self_ms": 3
+    },
+    {
+      "loc": "(inline):6681",
+      "self_ms": 3
+    },
+    {
+      "loc": "analysis.js?v=1790928365:1414",
+      "self_ms": 3
+    },
+    {
+      "loc": "dom.js?v=1790928365:211",
+      "self_ms": 3
+    },
+    {
+      "loc": "(inline):6481",
+      "self_ms": 2
+    },
+    {
+      "loc": "knowledge.js:2358",
+      "self_ms": 2
+    },
+    {
+      "loc": "api.js:85",
+      "self_ms": 2
+    },
+    {
+      "loc": "main.js?v=1790928365:162",
+      "self_ms": 2
+    },
+    {
+      "loc": "analysis.js?v=1790928365:43",
+      "self_ms": 2
+    },
+    {
+      "loc": "shellHealth.js:64",
+      "self_ms": 2
+    }
+  ],
+  "top_functions": [
+    {
+      "fn": "(idle)",
+      "loc": "(inline):0",
+      "self_ms": 2834
+    },
+    {
+      "fn": "(program)",
+      "loc": "(inline):0",
+      "self_ms": 345
+    },
+    {
+      "fn": "(garbage collector)",
+      "loc": "(inline):0",
+      "self_ms": 180
+    },
+    {
+      "fn": "Xe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 135
+    },
+    {
+      "fn": "formatChartTime",
+      "loc": "dom.js?v=1790928365:296",
+      "self_ms": 24
+    },
+    {
+      "fn": "(anonymous)",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 23
+    },
+    {
+      "fn": "xe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 20
+    },
+    {
+      "fn": "configure",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 10
+    },
+    {
+      "fn": "Ye",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 7
+    },
+    {
+      "fn": "qe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 6
+    },
+    {
+      "fn": "_resolveAnimations",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 6
+    },
+    {
+      "fn": "get",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 6
+    },
+    {
+      "fn": "_e",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 6
+    },
+    {
+      "fn": "ownKeys",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 5
+    },
+    {
+      "fn": "o",
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 5
+    }
+  ]
+}

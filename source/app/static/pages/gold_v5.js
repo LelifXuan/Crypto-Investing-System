@@ -24,7 +24,7 @@ import {
   skeletonPhaseStyle,
 } from "../core/dom.js";
 import { waitForAbortableDelay, waitForPrecomputeTask } from "../core/precompute.js";
-import { barDataset, destroyChartsForPage, getSeriesColor, lineDataset, renderChart } from "../ui/charts.js";
+import { barDataset, destroyChartsForPage, getSeriesColor, lineDataset, renderChart, scheduleChartBuild } from "../ui/charts.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
 import { snapshotFreshnessDetail } from "../core/freshness.js";
 
@@ -341,6 +341,9 @@ function miniCard(label, value, kind = "raw") {
       display = `${formatNumber(num * 100, 2)}%`;
     } else if (kind === "integer") {
       display = formatNumber(num, 0);
+    } else if (kind === "decimal4") {
+      // UI3 量纲规范：非比率小数最多 4 位，禁止 0.014492753623188406 式长小数。
+      display = formatNumber(num, 4);
     } else {
       display = String(value);
     }
@@ -383,7 +386,7 @@ function renderContractRef(data) {
         ${miniCard("EMA20 距离", tech?.ema20_distance, "ratio")}
         ${miniCard("OI 4 周变化", deriv?.oi_change_4w, "ratio")}
         ${miniCard("资金费率", deriv?.funding_rate, "ratio")}
-        ${miniCard("COT 净投机", deriv?.cot_net_spec_percentile, "raw")}
+        ${miniCard("COT 净投机", deriv?.cot_net_spec_percentile, "decimal4")}
         ${miniCard("未平仓", deriv?.open_interest, "integer")}
       </div>
     </article>
@@ -829,12 +832,15 @@ async function renderGoldCharts(data, signal) {
   // renderChart signature: renderChart(key, canvas, config) — canvas must be
   // a real DOM element. analysis.js:1242-1256 follows the same pattern.
   const renderInto = (key, config) => {
-    const canvas = document.getElementById(`gold-canvas-${key}`);
-    if (!canvas) {
-      console.warn(`[gold_v5] canvas not found for ${key}`);
-      return;
-    }
-    renderChart(key, canvas, config);
+    // PERF-R3: 6 张图逐个入队构建（每帧最多一个），避免同步连建 400ms+ 长任务。
+    scheduleChartBuild(() => {
+      const canvas = document.getElementById(`gold-canvas-${key}`);
+      if (!canvas?.isConnected) {
+        console.warn(`[gold_v5] canvas not found for ${key}`);
+        return;
+      }
+      renderChart(key, canvas, config);
+    });
   };
 
   renderInto("price", {

@@ -1,0 +1,142 @@
+{
+  "total_ms": 3696,
+  "top_scripts": [
+    {
+      "loc": "(inline):0",
+      "self_ms": 3547
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 84
+    },
+    {
+      "loc": "dom.js:211",
+      "self_ms": 13
+    },
+    {
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 11
+    },
+    {
+      "loc": "dom.js:101",
+      "self_ms": 5
+    },
+    {
+      "loc": "(inline):6481",
+      "self_ms": 3
+    },
+    {
+      "loc": "ashare_etf.js?v=1790928365:583",
+      "self_ms": 3
+    },
+    {
+      "loc": "charts.js:899",
+      "self_ms": 3
+    },
+    {
+      "loc": "ashare_etf.js?v=1790928365:18",
+      "self_ms": 2
+    },
+    {
+      "loc": "ashare_etf.js?v=1790928365:1409",
+      "self_ms": 2
+    },
+    {
+      "loc": "charts.js:1069",
+      "self_ms": 2
+    },
+    {
+      "loc": "knowledge.js:2544",
+      "self_ms": 2
+    },
+    {
+      "loc": "(inline):5333",
+      "self_ms": 2
+    },
+    {
+      "loc": "(inline):296",
+      "self_ms": 2
+    },
+    {
+      "loc": "api.js:213",
+      "self_ms": 2
+    }
+  ],
+  "top_functions": [
+    {
+      "fn": "(idle)",
+      "loc": "(inline):0",
+      "self_ms": 3340
+    },
+    {
+      "fn": "(program)",
+      "loc": "(inline):0",
+      "self_ms": 200
+    },
+    {
+      "fn": "formatNumber",
+      "loc": "dom.js:211",
+      "self_ms": 13
+    },
+    {
+      "fn": "xe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 10
+    },
+    {
+      "fn": "(anonymous)",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 10
+    },
+    {
+      "fn": "qe",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 9
+    },
+    {
+      "fn": "ownKeys",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 6
+    },
+    {
+      "fn": "(garbage collector)",
+      "loc": "(inline):0",
+      "self_ms": 6
+    },
+    {
+      "fn": "revealStagger",
+      "loc": "dom.js:101",
+      "self_ms": 5
+    },
+    {
+      "fn": "ke",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 5
+    },
+    {
+      "fn": "Ce",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 4
+    },
+    {
+      "fn": "configure",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 4
+    },
+    {
+      "fn": "update",
+      "loc": "chart.umd.js?v=1790928365:13",
+      "self_ms": 4
+    },
+    {
+      "fn": "InjectedScript",
+      "loc": "(inline):6481",
+      "self_ms": 3
+    },
+    {
+      "fn": "(anonymous)",
+      "loc": "chart.umd.js?v=1790928365:7",
+      "self_ms": 3
+    }
+  ]
+}

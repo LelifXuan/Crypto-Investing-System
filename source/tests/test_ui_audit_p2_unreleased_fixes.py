@@ -99,11 +99,16 @@ def test_u1_event_watch_always_formats_next_check_time() -> None:
 
 
 # ---------------------------------------------------------------------------
-# U2: 黄金成交量轴整数格式化
+# U2: 黄金成交量轴量级格式化
 # ---------------------------------------------------------------------------
 
 def test_u2_volume_profile_uses_integer_format() -> None:
-    """buildAdaptiveAxisOptions must return integer value_format for the volume profile."""
+    """buildAdaptiveAxisOptions must format the volume axis through formatChartValue.
+
+    2026-10-02（设计手册 v3.6）：`"integer"`（80,000,000）升级为 `"compact"`
+    （8000.0万）——量级规范延伸到轴侧；守卫意图不变：轴标签禁止 raw 长数字，
+    必须走 formatChartValue 的格式化分支。
+    """
     # Match the volume branch body in buildAdaptiveAxisOptions
     match = re.search(
         r'if\s*\(profile\s*===\s*"volume"\)\s*\{(.*?)\}',
@@ -114,11 +119,13 @@ def test_u2_volume_profile_uses_integer_format() -> None:
     body = match.group(1)
     assert "value_format" in body, (
         "volume profile must set ticks.value_format to route through "
-        "formatChartValue's integer branch."
+        "formatChartValue's formatting branches."
     )
-    assert re.search(r'"integer"', body), (
-        'volume profile must set ticks.value_format to the literal "integer".'
+    assert re.search(r'"compact"', body), (
+        'volume profile must set ticks.value_format to the literal "compact"'
+        " (v3.6 量级轴标签)."
     )
+    assert '"raw"' not in body
 
 
 # ---------------------------------------------------------------------------

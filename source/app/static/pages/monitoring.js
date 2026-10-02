@@ -1061,6 +1061,12 @@ function renderTerminalSummary(data) {
   const guidance = pendingStrategy
     ? '<p class="terminal-summary-guidance">下一步：<a data-page-link="ai-strategy" href="/strategy-page">查看策略页扫描状态</a>。</p>'
     : "";
+  // UI3 摘要层级：依据 / 阻断原因单独成行（strategy_implication），
+  // 不再与结论硬接在同一句里；旧 LKG 快照没有该字段时保持原样。
+  const implication = readableText(summary.strategy_implication, "");
+  const implicationLine = implication
+    ? `<p class="terminal-summary-implication">${escapeHtml(implication)}</p>`
+    : "";
   return `
     <article class="terminal-summary-card">
       <div class="terminal-summary-head">
@@ -1075,6 +1081,7 @@ function renderTerminalSummary(data) {
         </div>
       </div>
       <p class="terminal-summary-headline">${escapeHtml(headline)}</p>
+      ${implicationLine}
       ${guidance}
       <div class="terminal-summary-votes">${moduleVotes}</div>
     </article>

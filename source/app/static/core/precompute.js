@@ -4,6 +4,25 @@ function abortError() {
   return new DOMException("The operation was aborted", "AbortError");
 }
 
+// PERF-R4: hint 风暴治理。冷启动时 schedulePageWarmup 的 5×4 网格曾背靠背
+// 连发 20 个 /precompute/hint（实测 0–14ms 一个），与真正的数据请求抢事件循环。
+// 两条规则：同一组合在 TTL 窗口内只发一次（会话级去重）；网格任务之间留间隔。
+const HINT_DEDUPE_TTL_MS = 60_000;
+const HINT_JOB_SPACING_MS = 250;
+const hintFiredAt = new Map();
+
+function shouldFireHint(key) {
+  const now = Date.now();
+  const last = hintFiredAt.get(key);
+  if (last !== undefined && now - last < HINT_DEDUPE_TTL_MS) return false;
+  hintFiredAt.set(key, now);
+  return true;
+}
+
+function hintKey(parts) {
+  return parts.map((part) => String(part ?? "")).join("|");
+}
+
 export function waitForAbortableDelay(ms, signal) {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise((resolve, reject) => {
@@ -58,8 +77,11 @@ export function scheduleIdlePrecompute(options = {}) {
   if (!page || !instrumentId || !timeframe) {
     return Promise.resolve();
   }
-  const run = () =>
-    api.precomputeHint({
+  const run = () => {
+    if (!shouldFireHint(hintKey([page, instrumentId, timeframe, viewWindow, reason]))) {
+      return Promise.resolve();
+    }
+    return api.precomputeHint({
       current_page: page,
       instrument_id: instrumentId,
       timeframe,
@@ -69,6 +91,7 @@ export function scheduleIdlePrecompute(options = {}) {
       reason,
       priority,
     }).catch(() => null);
+  };
   return new Promise((resolve) => {
     const invoke = () => {
       run().finally(() => resolve());
@@ -93,16 +116,23 @@ export function schedulePageWarmup({ page, instrumentId, timeframe, instruments 
   const jobs = [];
   important.forEach((targetInstrument, i) => {
     timeframes.forEach((targetTimeframe, j) => {
-      jobs.push(() => api.precomputeHint({
-        current_page: page,
-        instrument_id: targetInstrument,
-        timeframe: targetTimeframe,
-        view_window: "default",
-        visible: i === 0 && j === 0,
-        candidates: ["analysis", "structure", "alerts", "monitoring"],
-        reason,
-        priority: i === 0 ? 5 : 7,
-      }).catch(() => null));
+      jobs.push(async () => {
+        if (!shouldFireHint(hintKey([page, targetInstrument, targetTimeframe, "default", reason]))) {
+          return;
+        }
+        // 任务之间留间隔：warmup 是后台预热，不应在首屏窗口连发。
+        await waitForAbortableDelay(HINT_JOB_SPACING_MS);
+        await api.precomputeHint({
+          current_page: page,
+          instrument_id: targetInstrument,
+          timeframe: targetTimeframe,
+          view_window: "default",
+          visible: i === 0 && j === 0,
+          candidates: ["analysis", "structure", "alerts", "monitoring"],
+          reason,
+          priority: i === 0 ? 5 : 7,
+        }).catch(() => null);
+      });
     });
   });
   const run = () => jobs.reduce((chain, job) => chain.then(job), Promise.resolve());
@@ -154,8 +184,18 @@ export function scheduleAnalysisMatrixWarmup({
   const pairs = buildAnalysisWarmupPairs({ instruments, selectedInstrumentId, selectedTimeframe });
 
   const run = async () => {
+    let fired = 0;
     for (const pair of pairs) {
       if (signal?.aborted) return;
+      if (!shouldFireHint(hintKey(["analysis", pair.instrumentId, pair.timeframe, "default", reason]))) {
+        continue;
+      }
+      // 任务之间留间隔：矩阵预热是后台工作，不应与首屏数据请求抢事件循环。
+      if (fired > 0) {
+        await waitForAbortableDelay(HINT_JOB_SPACING_MS, signal).catch(() => null);
+        if (signal?.aborted) return;
+      }
+      fired += 1;
       try {
         await api.precomputeHint({
           current_page: "analysis",

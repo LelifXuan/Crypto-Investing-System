@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 2026-10-02 批次：UI3 审查收口 + 性能整改（应用版本仍为 `2.3.1`，未发布新交付包）
+
+### UI3 审查与收口
+
+- 逐控件实机交互审查（11 页 320 控件，2560×1600，Playwright hover+click）：修复 market-events 事件冻结/解冻按钮 `api.request` 死调用——该功能自实现起从未工作且失败被静默吞掉；改走 `requestJson` 并补可感知的瞬态错误提示与按钮复位，新增全 static JS 的 api facade 误用静态守卫。记录见 `docs/ui-audit/UI3_INTERACTION_AUDIT_REPORT.md`。
+- P3 Finding 收口（UI3-COPY-002 / UI3-JOUR-001 / UI3-DEN-002）：新鲜度措辞统一为 `core/freshness.js` 的 TTL→措辞映射（映射表入手册 §7.12，监控/策略/衍生品/黄金/A股 ETF/形态六面收敛，旧口径零回潮守卫）；监控全局摘要补「日线投影」周期徽标与等待态「查看策略页扫描状态」SPA 引导（结构化字段 `canonical_timeframe_label` / `pending_strategy` 下发）；衍生品期权情绪/保护成本快照点（≤3）降格为紧凑指标表并保留检查器入口，历史积累后自动升格回时序图。记录见 `docs/ui-audit/UI3_P3_CLOSURE_REPORT.md`。
+- 知识库 usage 示例中「告警中心」散文指称 4 处改为现行「AI 策略页」。
+
+### 性能整改（依据 `docs/ui-audit/PERF_UX_PROBE_REPORT.md` §7）
+
+- **PERF-R1 重型 CPU 让出事件循环**：ETF simulation 回放、黄金市场视图/技术指标计算、BTC 衍生品仪表盘构建改经 `asyncio.to_thread`。此前这些计算裸跑在事件循环上，页面加载触发任一重活时全服务（HTML/静态/其他 API）停摆 1–3s——独立直连探针实测 3192ms 静态请求尖峰。
+- **PERF-R3 图表分帧构建**：`ui/charts.js` 新增 `scheduleChartBuild` 队列（每帧 ≤1 个 Chart.js 实例，`destroyChartsForPage` 清队列），BTC 衍生品与黄金批量出图接入，技术指标图表批从 2 图/帧降到 1 图/帧；监控冷壳占位补等高 min-height（数据落地整块跳动 CLS 0.234 的整改）。
+- **PERF-R2 ETF simulation memo**：确定性回放结果按 payload 缓存 10 分钟，重复回放与模式切换不再重算。
+- **PERF-R4 hint 预热节流 + 模块单实例**：precompute hint 会话级去重（60s TTL）+ 任务间隔 250ms，冷启动 20 连发消失；共享 core/ui 模块统一无版本路径，消除带/不带 `?v=` 的双份下载与双份模块实例。
+- **视觉与语义**：黄金 COT 净投机 18 位小数收敛为 4 位、Volume 轴 `80,000,000.00` 改万/亿（`formatChartValue("compact")`，量级规范延伸到轴侧）；监控摘要 headline 与依据分层（依据/阻断原因降权为注脚行，不再与结论硬接）；AI 策略零机会常态下右栏空态收缩，消除约 1000px 死白卡片。
+- **设计手册 v3.6**：§7.9 量级格式化/图表分帧/快照点降格、§7.10 CLS 预算（<0.1）与首屏预热约束、§8 摘要层级、§16 审查与整改记录索引；README 与 FAQ 同步。
+
+- 验证门禁：维护范围 Ruff 0 错、`precommit_lint` 0 错、`node --check` / `compileall` 通过；回归守卫新增 `test_perf_remediation_guards.py` 5 项；全量 `pytest` **2308 passed、4 skipped、1 flaky 失败**（`test_knowledge_user_guides` guide-fab 家族按视图/页面变体轮转偶发，隔离多次复跑通过、机制探针 8/8 通过，完整诊断线索见 `docs/ui-audit/PERF_UX_REMEDIATION_REPORT.md` §3，**如实挂账不冒充 0 失败**）；隔离实例 Playwright `verify_pages` **11/11 冷启动、10/10 SPA 切换、0 pageerror**；`stress_test` 四页 **5 PASS / 0 FAIL**；perf 复测（同工具同参数）：gold 冷启动 9361→1529ms、技术指标长任务Σ 3195→284ms、监控 CLS 0.234→0.063、衍生品单长任务 1632→271ms。
+- 挂起项如实登记：knowledge.js 拆分懒加载、chart.umd 按需 import、CSS 关键路径拆分、切页预载、黄金操作 chip 区重设计、全站 <11px 小字治理、同进程 worker 计算 to_thread 化（P0b）——见 PERF_UX_PROBE_REPORT §7 与 PERF_UX_REMEDIATION_REPORT §5。
+
 ## V2.3.1（当前源码版本，2026-09-30）
 
 - 应用、API、Python 包、启动脚本、示例配置与 portable 清单统一更新至 `2.3.1` / `V2.3.1`；内部包继续原样内嵌本地 `source/.env`（其中 `APP_VERSION` 同步更新）。

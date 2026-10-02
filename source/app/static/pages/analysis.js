@@ -44,15 +44,17 @@ async function ensureDeps() {
   if (api && appState && renderChart) {
     return;
   }
-  const assetVersion = window.__ASSET_VERSION__ ? `?v=${encodeURIComponent(window.__ASSET_VERSION__)}` : "";
+  // PERF-R4: 共享 core/ui 模块一律走无版本路径——带 ?v= 与不带是两个 URL，
+  // 浏览器会双份下载+双份实例化（同一模块状态被劈成两份）。版本失效由
+  // 入口模块（main.js loadPageModule）承担，图内共享模块保持单一实例。
   const [apiModule, stateModule, domModule, chartModule, precomputeModule, rangeModule, dropdownModule, workbenchModule] = await Promise.all([
-    import(`../core/api.js${assetVersion}`),
-    import(`../core/state.js${assetVersion}`),
-    import(`../core/dom.js${assetVersion}`),
-    import(`../ui/charts.js${assetVersion}`),
-    import(`../core/precompute.js${assetVersion}`),
-    import(`../core/rangeState.js${assetVersion}`),
-    import(`../ui/dropdown.js${assetVersion}`),
+    import(`../core/api.js`),
+    import(`../core/state.js`),
+    import(`../core/dom.js`),
+    import(`../ui/charts.js`),
+    import(`../core/precompute.js`),
+    import(`../core/rangeState.js`),
+    import(`../ui/dropdown.js`),
     import('./analysisWorkbench.js'),
   ]);
   ({ api, invalidateCache } = apiModule);
@@ -1297,15 +1299,17 @@ function nextAnimationFrame() {
 }
 
 async function renderChartBatch(defs, token = activeRenderToken) {
-  for (let index = 0; index < defs.length; index += 2) {
+  // PERF-R3: 每帧只建一个图表实例（此前 2 个/帧仍形成 ~1.2s 长任务里的大段
+  // 同步块）；帧间让出主线程，图表网格在几帧内铺完而不冻结输入。
+  for (let index = 0; index < defs.length; index += 1) {
     if (!isRunActive(token)) return;
-    for (const [key, , config] of defs.slice(index, index + 2)) {
+    for (const [key, , config] of defs.slice(index, index + 1)) {
       const canvas = restoreAnalysisCanvas(`${key}-chart`);
       if (!canvas?.isConnected) continue;
       const prepared = workbench ? workbench.chartConfig(key, config) : config;
       if (prepared) renderChart(key, canvas, prepared);
     }
-    if (index + 2 < defs.length) await nextAnimationFrame();
+    if (index + 1 < defs.length) await nextAnimationFrame();
   }
 }
 

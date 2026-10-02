@@ -17,6 +17,7 @@ import {
   lineDataset,
   observeChartsForPage,
   renderChart,
+  scheduleChartBuild,
 } from "../ui/charts.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
 import { rangeStateLabel } from "../core/rangeState.js";
@@ -1834,20 +1835,24 @@ function renderSingleChart(chartId, riskView = null) {
 }
 
 function renderCharts() {
+  // PERF-R3: 每个图表实例的构建入队（每帧最多一个），避免多图同步创建
+  // 形成 1.6s 级长任务。页面重渲染前 destroyChartsForPage 会清空队列。
+  const tasks = [];
   Object.keys(allCharts()).forEach((chartId) => {
     if (chartId === "options_risk_premium_history") {
-      Object.keys(RISK_CHART_VIEWS).forEach((view) => renderSingleChart(chartId, view));
+      Object.keys(RISK_CHART_VIEWS).forEach((view) => tasks.push(() => renderSingleChart(chartId, view)));
       return;
     }
-    renderSingleChart(chartId);
+    tasks.push(() => renderSingleChart(chartId));
   });
   // 2026-07-23: the new aggregate_oi_90d chart is derived from
   // leverage_pressure_timeline (single dataset) and not in allCharts();
   // render it explicitly so it picks up the canvas we emitted in
   // renderAggregateOiChart().
   if (document.getElementById("btc-chart-aggregate_oi_90d")) {
-    renderAggregateOiSingleChart();
+    tasks.push(() => renderAggregateOiSingleChart());
   }
+  tasks.forEach((task) => scheduleChartBuild(task));
 }
 
 function revealInitialDashboard() {

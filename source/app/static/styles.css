@@ -6824,6 +6824,24 @@ body[data-page="monitoring-overview"] .monitoring-topbar[aria-busy="true"] .moni
   padding-block: 12px;
 }
 
+/* PERF-R3 / §7.10 骨架等高契约：冷壳占位必须接近最终内容高度。此前宏观格 /
+   摘要 / 治理栏三块在数据落地时整体位移（实测 CLS 0.234，首屏可见跳动）。 */
+body[data-page="monitoring-overview"] #monitoring-macro-panel .monitoring-cold-placeholder {
+  min-height: 420px;
+}
+
+body[data-page="monitoring-overview"] #monitoring-terminal-summary .monitoring-cold-placeholder {
+  min-height: 300px;
+}
+
+body[data-page="monitoring-overview"] .macro-indicator-group.is-cold {
+  min-height: 500px;
+}
+
+body[data-page="monitoring-overview"] .monitoring-cold-governance {
+  min-height: 96px;
+}
+
 .monitoring-cold-placeholder span {
   height: 12px;
   border-radius: 6px;
@@ -7276,6 +7294,15 @@ body[data-page="monitoring-overview"] .monitoring-topbar[aria-busy="true"] .moni
 .terminal-summary-timeframe {
   display: inline-flex;
   align-items: center;
+}
+
+/* UI3 摘要层级：依据 / 阻断原因降权为注脚行，与结论 headline 分层。 */
+.terminal-summary-implication {
+  margin: -2px 0 10px;
+  max-width: 1240px;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.7;
 }
 
 /* UI3-JOUR-001: 等待态引导行 —— 摘要不再以死胡同文案收尾，
@@ -11524,6 +11551,13 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+/* UI3-STATE-003 补遗：零合格机会是门禁常态，空态时右栏不再拉伸出
+   约 1000px 死白卡片——收缩到内容高度；有排名项时维持占满内部滚动。 */
+#strategy-scan-ranked-section:has(.scan-ranked-empty) {
+  flex: 0 1 auto;
+  align-self: flex-start;
 }
 
 #strategy-scan-ranked {

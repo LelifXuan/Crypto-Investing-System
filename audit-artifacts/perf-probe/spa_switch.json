@@ -1,0 +1,320 @@
+{
+  "transitions": [
+    {
+      "to": "monitoring-overview",
+      "click_to_content_ms": 1084,
+      "mut_content_ms": 636,
+      "longtasks_in_3s": [
+        {
+          "start": 2476,
+          "dur": 216,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 3236,
+          "dur": 90,
+          "attr": [
+            "window:"
+          ]
+        }
+      ],
+      "new_js_modules": [
+        {
+          "n": "governanceLedger.js",
+          "kb": 7.1,
+          "d": 837
+        },
+        {
+          "n": "renderEventWatch.js",
+          "kb": 1.8,
+          "d": 883
+        },
+        {
+          "n": "renderTimeframeFocus.js",
+          "kb": 3.3,
+          "d": 10
+        },
+        {
+          "n": "renderPeriodOpportunity.js",
+          "kb": 6.2,
+          "d": 768
+        },
+        {
+          "n": "adapter.js",
+          "kb": 21.7,
+          "d": 852
+        },
+        {
+          "n": "monitoring.js",
+          "kb": 70.1,
+          "d": 561
+        },
+        {
+          "n": "judgement.js",
+          "kb": 2.6,
+          "d": 10
+        },
+        {
+          "n": "disclosure.js",
+          "kb": 2.8,
+          "d": 14
+        },
+        {
+          "n": "workbenchUrlState.js",
+          "kb": 3.2,
+          "d": 13
+        },
+        {
+          "n": "workbenchState.js",
+          "kb": 4.1,
+          "d": 14
+        },
+        {
+          "n": "inspector.js",
+          "kb": 9.1,
+          "d": 14
+        },
+        {
+          "n": "semanticMotion.js",
+          "kb": 3.1,
+          "d": 14
+        },
+        {
+          "n": "inspectorResize.js",
+          "kb": 4.7,
+          "d": 27
+        }
+      ],
+      "new_api": [
+        "/api/v1/precompute/hint",
+        "/api/v1/monitoring/macro-overview",
+        "/api/v1/monitoring/dashboard",
+        "/api/v1/precompute/hint"
+      ]
+    },
+    {
+      "to": "market-structure",
+      "click_to_content_ms": 273,
+      "mut_content_ms": 170,
+      "longtasks_in_3s": [],
+      "new_js_modules": [
+        {
+          "n": "index.js",
+          "kb": 0.8,
+          "d": 5
+        },
+        {
+          "n": "structure.js",
+          "kb": 79.1,
+          "d": 5
+        }
+      ],
+      "new_api": []
+    },
+    {
+      "to": "market-events",
+      "click_to_content_ms": 877,
+      "mut_content_ms": 545,
+      "longtasks_in_3s": [],
+      "new_js_modules": [
+        {
+          "n": "market_events.js",
+          "kb": 31.3,
+          "d": 508
+        }
+      ],
+      "new_api": [
+        "/api/v1/structure/tab/bundle",
+        "/api/v1/marketevents",
+        "/api/v1/market-events/supply-event-calendar"
+      ]
+    },
+    {
+      "to": "macro-calendar",
+      "click_to_content_ms": 1374,
+      "mut_content_ms": 875,
+      "longtasks_in_3s": [],
+      "new_js_modules": [
+        {
+          "n": "macro_calendar.js",
+          "kb": 28.5,
+          "d": 850
+        }
+      ],
+      "new_api": [
+        "/api/v1/macro/calendar"
+      ]
+    },
+    {
+      "to": "knowledge-base",
+      "click_to_content_ms": 857,
+      "mut_content_ms": 510,
+      "longtasks_in_3s": [],
+      "new_js_modules": [
+        {
+          "n": "knowledge.js",
+          "kb": 31,
+          "d": 477
+        }
+      ],
+      "new_api": []
+    },
+    {
+      "to": "ashare-etf",
+      "click_to_content_ms": 826,
+      "mut_content_ms": 729,
+      "longtasks_in_3s": [
+        {
+          "start": 13077,
+          "dur": 520,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 13757,
+          "dur": 66,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 13907,
+          "dur": 51,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 13969,
+          "dur": 58,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 14045,
+          "dur": 186,
+          "attr": [
+            "window:"
+          ]
+        }
+      ],
+      "new_js_modules": [
+        {
+          "n": "ashare_etf.js",
+          "kb": 65.7,
+          "d": 703
+        }
+      ],
+      "new_api": [
+        "/api/v1/etf/quotes",
+        "/api/v1/ashare-etf/simulation",
+        "/api/v1/ashare-etf/rebalance/plan",
+        "/api/v1/ashare-etf/simulation"
+      ]
+    },
+    {
+      "to": "btc-derivatives",
+      "click_to_content_ms": 240,
+      "mut_content_ms": 163,
+      "longtasks_in_3s": [
+        {
+          "start": 16244,
+          "dur": 229,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 16488,
+          "dur": 383,
+          "attr": [
+            "window:"
+          ]
+        }
+      ],
+      "new_js_modules": [
+        {
+          "n": "btc_derivatives.js",
+          "kb": 94,
+          "d": 31
+        }
+      ],
+      "new_api": [
+        "/api/v1/btc-derivatives/dashboard"
+      ]
+    },
+    {
+      "to": "ai-strategy",
+      "click_to_content_ms": 353,
+      "mut_content_ms": 265,
+      "longtasks_in_3s": [],
+      "new_js_modules": [],
+      "new_api": [
+        "/api/v1/strategy/scan"
+      ]
+    },
+    {
+      "to": "gold-allocation",
+      "click_to_content_ms": 1447,
+      "mut_content_ms": 989,
+      "longtasks_in_3s": [
+        {
+          "start": 19981,
+          "dur": 202,
+          "attr": [
+            "window:"
+          ]
+        }
+      ],
+      "new_js_modules": [
+        {
+          "n": "gold_v5.js",
+          "kb": 41.9,
+          "d": 754
+        }
+      ],
+      "new_api": [
+        "/api/v1/gold/workbench",
+        "/api/v1/gold/workbench/charts/b0cb7370-867d-4563-8adc-cbcc72d8a5a5",
+        "/api/v1/gold/derivatives"
+      ]
+    },
+    {
+      "to": "market-analysis",
+      "click_to_content_ms": 477,
+      "mut_content_ms": 436,
+      "longtasks_in_3s": [
+        {
+          "start": 21602,
+          "dur": 58,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 21679,
+          "dur": 253,
+          "attr": [
+            "window:"
+          ]
+        },
+        {
+          "start": 21937,
+          "dur": 104,
+          "attr": [
+            "window:"
+          ]
+        }
+      ],
+      "new_js_modules": [],
+      "new_api": [
+        "/api/v1/analysis/bundle",
+        "/api/v1/precompute/hint"
+      ]
+    }
+  ]
+}

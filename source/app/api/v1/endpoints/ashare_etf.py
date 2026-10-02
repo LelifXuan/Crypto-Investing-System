@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import date, datetime, timezone
 from typing import Literal
 
@@ -234,7 +236,37 @@ async def _equity_curve(payload: EtfEquityCurveRequest) -> EtfEquityCurveRespons
     return EtfEquityCurveResponse.model_validate(result)
 
 
+# PERF-R2: simulation 是确定性回放（相同输入 → 相同输出）。页面会先用宽窗口
+# 做 discovery、再以 halos_listing_start 回放，模式切换也会重复请求；对相同
+# payload 做 10 分钟 memo，重复请求直接回缓存，不再重算。
+_SIM_CACHE: dict[str, tuple[float, EtfSimulationResponse]] = {}
+_SIM_CACHE_TTL_SECONDS = 600.0
+_SIM_CACHE_MAX = 32
+
+
+def _simulation_memo(payload: EtfSimulationRequest) -> EtfSimulationResponse | None:
+    key = payload.model_dump_json()
+    entry = _SIM_CACHE.get(key)
+    if entry is None:
+        return None
+    cached_at, response = entry
+    if time.monotonic() - cached_at > _SIM_CACHE_TTL_SECONDS:
+        _SIM_CACHE.pop(key, None)
+        return None
+    return response
+
+
+def _simulation_memo_put(payload: EtfSimulationRequest, response: EtfSimulationResponse) -> None:
+    key = payload.model_dump_json()
+    while len(_SIM_CACHE) >= _SIM_CACHE_MAX:
+        _SIM_CACHE.pop(next(iter(_SIM_CACHE)))
+    _SIM_CACHE[key] = (time.monotonic(), response)
+
+
 async def _simulation(payload: EtfSimulationRequest) -> EtfSimulationResponse:
+    memoized = _simulation_memo(payload)
+    if memoized is not None:
+        return memoized
     """Run the ETF 资金投入 strategy simulation (定稿 2026-08-06).
 
     Loads NAV for each of the 6 HALO symbols from the CACHED history
@@ -293,7 +325,10 @@ async def _simulation(payload: EtfSimulationRequest) -> EtfSimulationResponse:
         )
 
     try:
-        result = run_simulation(
+        # PERF-R1: 回放计算是纯 CPU 重活（实测 0.5–2s），必须让出事件循环，
+        # 否则模拟期间全服务的 HTML/静态/其他 API 一起停摆。
+        result = await asyncio.to_thread(
+            run_simulation,
             nav_by_code=nav_by_code,
             from_month=from_month,
             to_date=to_date,
@@ -307,7 +342,9 @@ async def _simulation(payload: EtfSimulationRequest) -> EtfSimulationResponse:
         actual_source = max(provider_counts, key=provider_counts.get)
         if actual_source:
             result["meta"]["data_source"] = actual_source
-    return EtfSimulationResponse.model_validate(result)
+    response = EtfSimulationResponse.model_validate(result)
+    _simulation_memo_put(payload, response)
+    return response
 
 
 @router.post("/simulation", response_model=EtfSimulationResponse)
