@@ -11,6 +11,7 @@ import {
 import { scheduleIdlePrecompute, waitForAbortableDelay, waitForPrecomputeTask } from "../core/precompute.js";
 import { judgementMeta } from "../core/judgement.js";
 import { rangeStateLabel, rangeStateTone } from "../core/rangeState.js";
+import { FRESHNESS_STATUS_TEXT } from "../core/freshness.js";
 import { mountPageGuide } from "../ui/pageGuideFab.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
@@ -209,9 +210,10 @@ const SOURCE_STATUS_META = {
   online: ["在线", "live"],
   ready: ["在线", "live"],
   fresh: ["在线", "live"],
-  stale: ["使用缓存", "stale"],
-  stale_cache: ["使用缓存", "stale"],
-  cached: ["使用缓存", "stale"],
+  // UI3-COPY-002: 缓存档措辞统一走 core/freshness.js，不再自造旧口径标签。
+  stale: [FRESHNESS_STATUS_TEXT.cached, "stale"],
+  stale_cache: [FRESHNESS_STATUS_TEXT.cached, "stale"],
+  cached: [FRESHNESS_STATUS_TEXT.cached, "stale"],
   no_data: ["无数据", "unavailable"],
   missing: ["后台准备中", "unavailable"],
   not_configured: ["未配置", "unavailable"],
@@ -1043,6 +1045,22 @@ function renderTerminalSummary(data) {
   const headline = readableText(summary.headline, "全局摘要正在等待关键输入。")
     .replace("追空质量取决于反弹失败或前低跌破确认。", "")
     .trim();
+  // UI3-JOUR-001: 结论的周期归属 + 等待态引导。结构化字段来自
+  // cross_page_consistency.apply_check_to_monitoring_summary；旧快照缺字段时
+  // 回退识别 regime/headline，保证 LKG 展示也不再是死胡同。
+  const timeframeKey = String(summary.canonical_timeframe || "");
+  const timeframeLabel = readableText(summary.canonical_timeframe_label, "")
+    || ({ "1d": "日线", "4h": "4H", "1w": "周线" })[timeframeKey]
+    || "";
+  const timeframeBadge = timeframeLabel
+    ? `<span class="terminal-summary-timeframe" title="全局方向结论所依据的周期投影">${chip(`${timeframeLabel}投影`, "chip-info")}</span>`
+    : "";
+  const pendingStrategy = summary.pending_strategy === true
+    || regime === "等待方向确认"
+    || headline.includes("尚未齐备");
+  const guidance = pendingStrategy
+    ? '<p class="terminal-summary-guidance">下一步：<a data-page-link="ai-strategy" href="/strategy-page">查看策略页扫描状态</a>。</p>'
+    : "";
   return `
     <article class="terminal-summary-card">
       <div class="terminal-summary-head">
@@ -1051,11 +1069,13 @@ function renderTerminalSummary(data) {
           <h2>全局市场摘要</h2>
         </div>
         <div class="terminal-summary-badges">
+          ${timeframeBadge}
           ${chip(regime, regimeMeta.className)}
           <span class="terminal-summary-confidence" title="置信度">${escapeHtml(confidence)}</span>
         </div>
       </div>
       <p class="terminal-summary-headline">${escapeHtml(headline)}</p>
+      ${guidance}
       <div class="terminal-summary-votes">${moduleVotes}</div>
     </article>
   `;

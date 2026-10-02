@@ -155,6 +155,13 @@ def apply_check_to_monitoring_summary(
     if isinstance(trade, Mapping) and ready:
         result["trade_decision"] = dict(trade)
     canonical = check.get("strategy_direction") if ready else None
+    # UI3-JOUR-001: 周期归属必须结构化下发，前端摘要格据此渲染周期徽标；
+    # pending / aligned 两个分支共享同一口径，避免只有结论态才标注周期。
+    timeframe_label = {"1d": "日线", "4h": "4H", "1w": "周线"}.get(
+        str(check.get("timeframe")), str(check.get("timeframe") or "当前周期")
+    )
+    result["canonical_timeframe"] = check.get("timeframe")
+    result["canonical_timeframe_label"] = timeframe_label
     if canonical not in {"LONG", "SHORT"}:
         result["range_state"] = "NONE"
         result["regime"] = "等待方向确认"
@@ -162,12 +169,10 @@ def apply_check_to_monitoring_summary(
         result["confidence"] = min(int(result.get("confidence") or 0), 50)
         result["headline"] = "关键周期的策略判断尚未齐备，等待后台更新后给出全局方向。"
         result["trade_decision"] = None
+        result["pending_strategy"] = True
     else:
         result["range_state"] = "NONE"
         result["bias"] = "偏多" if canonical == "LONG" else "偏空"
-        timeframe_label = {"1d": "日线", "4h": "4H", "1w": "周线"}.get(
-            str(check.get("timeframe")), str(check.get("timeframe") or "当前周期")
-        )
         result["regime"] = f"{timeframe_label}{'偏多' if canonical == 'LONG' else '偏空'}"
         try:
             result["confidence"] = round(

@@ -107,8 +107,8 @@
 
 ## 6. Remaining Findings（未关闭项）
 
-- **UI3-COPY-002 / UI3-JOUR-001 / UI3-DEN-002（P3）**: 按指令 §5「不主动扩大范围」未处理。COPY-002/JOUR-001 需手册增补与内容设计，DEN-002 涉及图表降格决策，留待下轮基于新 UI Audit。
-- 知识库 usage 示例文案中的「告警中心」散文指称（4 处）属内容改写，随 COPY-002/JOUR-001 一并处理；结构引用（filters/page_refs/related_pages）本轮已收敛。
+- **UI3-COPY-002 / UI3-JOUR-001 / UI3-DEN-002（P3）**: 本轮按指令 §5「不主动扩大范围」未处理。**已于 2026-10-02 全部关闭**，详见 `UI3_P3_CLOSURE_REPORT.md`（COPY-002 TTL→措辞映射入手册 §7.12、JOUR-001 周期徽标+策略页引导、DEN-002 快照点图降格/升格）。
+- 知识库 usage 示例文案中的「告警中心」散文指称（4 处）属内容改写，随 COPY-002/JOUR-001 一并处理（2026-10-02 完成）；结构引用（filters/page_refs/related_pages）本轮已收敛。
 
 ## 7. Deferred Items（如实挂起，未伪造）
 

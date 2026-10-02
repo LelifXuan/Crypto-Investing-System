@@ -11,6 +11,7 @@ import { renderScanRanked, bindScanRanked } from "./renderScanRanked.js";
 import { openDetailPanel } from "./renderDetailPanel.js";
 import { readOpportunityUrl, writeOpportunityUrl, isRestorableOpportunity } from "./opportunityUrl.js";
 import { mountPageGuide } from "../../ui/pageGuideFab.js";
+import { FRESHNESS_STATUS_TEXT } from "../../core/freshness.js";
 
 let mounted = false;
 let activeController = null;
@@ -134,7 +135,8 @@ function renderScanResults(data) {
   const matrixEl = document.getElementById("strategy-scan-matrix");
   if (matrixEl) {
     const staleNotice = data.cache_meta?.source === "stale_revalidating"
-      ? '<div class="data-state data-state-stale">后台正在更新扫描；下方为上次快照，暂不作为交易信号。</div>'
+      // UI3-COPY-002: 「旧快照」措辞与全站新鲜度口径一致（core/freshness.js）。
+      ? `<div class="data-state data-state-stale">后台正在更新扫描；下方为${FRESHNESS_STATUS_TEXT.expired}，暂不作为交易信号。</div>`
       : "";
     matrixEl.innerHTML = scanStatusLine(data, cellSummary) + staleNotice + renderScanMatrix(visibleMatrix, appState.instruments, onSelectOpportunity);
     bindScanMatrix(onSelectOpportunity);

@@ -26,6 +26,7 @@ import {
 import { waitForAbortableDelay, waitForPrecomputeTask } from "../core/precompute.js";
 import { barDataset, destroyChartsForPage, getSeriesColor, lineDataset, renderChart } from "../ui/charts.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
+import { snapshotFreshnessDetail } from "../core/freshness.js";
 
 const CHART_PREFIX = "gold-chart-";
 
@@ -416,7 +417,8 @@ function governanceSnapshotItem(observed) {
   return {
     label: "快照时间",
     value: ready ? observed : "等待快照",
-    detail: ready ? "UTC · 当前研究快照" : "尚未生成有效快照",
+    // UI3-COPY-002: 新旧程度统一走 core/freshness.js 的 TTL→措辞映射。
+    detail: ready ? snapshotFreshnessDetail(observed) : "尚未生成有效快照",
     state: ready ? "fresh" : "missing",
     slot: "snapshot",
   };

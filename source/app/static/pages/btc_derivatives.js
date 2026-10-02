@@ -12,6 +12,7 @@ import {
 import {
   barDataset,
   destroyChartsForPage,
+  formatChartValue,
   getSeriesColor,
   lineDataset,
   observeChartsForPage,
@@ -19,6 +20,7 @@ import {
 } from "../ui/charts.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
 import { rangeStateLabel } from "../core/rangeState.js";
+import { snapshotFreshnessDetail } from "../core/freshness.js";
 import { mountPageGuide } from "../ui/pageGuideFab.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
@@ -186,6 +188,11 @@ const RISK_CHART_VIEWS = Object.freeze({
     axes: new Set(["y_cost"]),
   },
 });
+
+// UI3-DEN-002: 期权情绪/保护成本过去只有单快照 2–3 个数据点，却占 ~400px 的
+// 时序图尺寸（大图小信息）。数据点不足以构成时序图时降格为紧凑指标表；
+// 后端积累历史（> 3 个点）后同一张卡自动升格回时序图，无需前端再改。
+const RISK_SNAPSHOT_POINT_LIMIT = 3;
 // 2026-07-25: the wall-migration chart (and the rest of the
 // dashboard) age every minute, but the page had no auto-refresh —
 // users would leave the tab open across a session and see stale
@@ -640,8 +647,13 @@ function chartCard(chartId, layout = {}, riskView = null) {
   const riskConfig = RISK_CHART_VIEWS[riskView];
   const title = riskConfig?.title || chart.title || chartId;
   const canvasSuffix = riskView ? `-${riskView}` : "";
+  const pointCount = Array.isArray(chart.labels) ? chart.labels.length : 0;
+  const snapshotStrip = riskView && hasData
+    && pointCount > 0 && pointCount <= RISK_SNAPSHOT_POINT_LIMIT
+    ? renderRiskSnapshotStrip(chartId, chart, riskView, pointCount)
+    : "";
   return `
-    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${hasData ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}" data-workbench-id="btc:chart:${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
+    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${snapshotStrip ? " is-snapshot" : ""}${hasData ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}" data-workbench-id="btc:chart:${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
       <div class="btc-chart-head">
         <div>
           <p class="eyebrow">图表</p>
@@ -652,10 +664,48 @@ function chartCard(chartId, layout = {}, riskView = null) {
           <p class="btc-chart-insight">${escapeHtml(hasData ? chartInsight(chartId, riskView) : "数据不足")}</p>
         </div>
       </div>
+      ${snapshotStrip || `
       <div class="chart-wrap btc-chart-wrap">
         ${hasData ? `<canvas id="btc-chart-${escapeHtml(chartId)}${escapeHtml(canvasSuffix)}" aria-label="${escapeHtml(title)}" tabindex="0"></canvas>` : `<div class="btc-chart-empty">${escapeHtml(chart.empty_reason || "暂无数据")}</div>`}
-      </div>
+      </div>`}
     </article>
+  `;
+}
+
+// UI3-DEN-002: 快照点降格视图。保持与图表完全同源的数据（labels × datasets），
+// 每行一个指标并保留 workbench 检查入口；点数超阈值后 chartCard 自动改回画布。
+function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
+  const labels = chart.labels || [];
+  const datasets = (chart.datasets || [])
+    .filter((dataset) => datasetVisibleInRiskView(dataset.label, riskView));
+  if (!datasets.length) return "";
+  const head = labels.map((label) => `<th>${escapeHtml(String(label))}</th>`).join("");
+  const rows = datasets.map((dataset) => {
+    const inspection = datasetInspection(chartId, chart, dataset);
+    const cells = labels.map((_, index) => {
+      const value = dataset.data?.[index];
+      const shown = value === null || value === undefined
+        ? "—"
+        : formatChartValue(value, dataset.value_format || dataset.unit || "raw");
+      return `<td>${escapeHtml(String(shown))}</td>`;
+    }).join("");
+    return `
+      <tr ${inspection ? inspectionAttrs(inspection) : ""}>
+        <td><strong>${escapeHtml(dataset.label)}</strong></td>
+        ${cells}
+      </tr>
+    `;
+  }).join("");
+  return `
+    <div class="btc-risk-snapshot">
+      <div class="btc-table-wrap">
+        <table class="btc-table btc-risk-snapshot-table">
+          <thead><tr><th>指标</th>${head}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <p class="btc-risk-snapshot-note">当前快照仅 ${escapeHtml(String(pointCount))} 个数据点，以指标表呈现；积累历史后自动升格为时序图。</p>
+    </div>
   `;
 }
 
@@ -1329,9 +1379,8 @@ function renderGovernanceGroup() {
   const snapReady = snapshotState === "live" || snapshotState === "healthy" || snapshotState === "ok";
   const snapshotItem = governanceProviderItem("快照时间", {
     value: snapshotAt ? formatDateTime(snapshotAt) : "等待快照",
-    detail: snapshotAt
-      ? `UTC · ${snapReady ? "当前研究快照" : "最近可用快照"}`
-      : "尚未生成有效快照",
+    // UI3-COPY-002: 新旧程度统一走 core/freshness.js 的 TTL→措辞映射。
+    detail: snapshotAt ? snapshotFreshnessDetail(snapshotAt) : "尚未生成有效快照",
     state: snapshotAt ? (snapReady ? "fresh" : "degraded") : "missing",
   }, { snapshot: true });
 

@@ -1,4 +1,8 @@
 ﻿import { findKnowledgeTerm } from "./knowledge.js";
+import {
+  EXPIRED_AFTER_SECONDS,
+  freshnessLabel,
+} from "./freshness.js";
 
 const IMPACT_META = {
   bullish: { label: "偏多", className: "impact-bullish", tooltipTone: "tone-bullish" },
@@ -610,12 +614,20 @@ export function tableEmptyRow(colspan, text = "暂无数据") {
 
 export function dataFreshnessHint(updatedAt, status, cacheStatus) {
   if (!updatedAt && !cacheStatus) return "";
-  const age = updatedAt ? Math.floor((Date.now() - new Date(updatedAt).getTime()) / 60000) : null;
+  const ageMs = updatedAt ? Date.now() - new Date(updatedAt).getTime() : NaN;
+  const ageSeconds = Number.isFinite(ageMs) && ageMs >= 0 ? ageMs / 1000 : null;
   let hint = "";
-  if (cacheStatus === "stale") hint = "缓存数据，可能滞后";
-  else if (cacheStatus === "live") hint = age !== null ? `${age} 分钟前更新` : "实时数据";
-  else if (status === "error") hint = "数据源暂不可用，使用缓存";
-  else hint = formatDateTime(updatedAt);
+  if (cacheStatus === "stale") {
+    // 源方已声明这是缓存数据；按 24h 边界区分 cached / expired 档措辞。
+    const state = ageSeconds !== null && ageSeconds > EXPIRED_AFTER_SECONDS ? "expired" : "cached";
+    hint = freshnessLabel({ state, ageSeconds });
+  } else if (cacheStatus === "live") {
+    hint = freshnessLabel({ state: "fresh", ageSeconds });
+  } else if (status === "error") {
+    hint = freshnessLabel({ state: "error" });
+  } else {
+    hint = formatDateTime(updatedAt);
+  }
   return `<span class="freshness-hint">${escapeHtml(hint)}</span>`;
 }
 

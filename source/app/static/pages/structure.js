@@ -12,6 +12,7 @@ import {
 import { api, invalidateCache } from "../core/api.js";
 import { appState, getInstrumentMeta, persistState } from "../core/state.js";
 import { rangeStateLabel } from "../core/rangeState.js";
+import { FRESHNESS_STATUS_TEXT } from "../core/freshness.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { getSeriesColor, getPatternFill } from "../ui/charts.js";
 
@@ -1439,7 +1440,7 @@ function renderFromBundle(bundle) {
         <article class="structure-summary-tile">
           <p class="eyebrow">缓存状态</p>
           <h3>${escapeHtml(bundle.cache_state === "missing" ? "缺少快照" : "暂无结构结果")}</h3>
-          <p class="structure-copy">${escapeHtml(bundle.status_message || "当前仅能展示缓存行情，请手动刷新结构快照。")}</p>
+          <p class="structure-copy">${escapeHtml(bundle.status_message || `当前仅能展示${FRESHNESS_STATUS_TEXT.cached}，请手动刷新结构快照。`)}</p>
         </article>
       `;
     }

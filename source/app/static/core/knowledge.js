@@ -532,7 +532,7 @@ const alertItems = [
     definition: "本系统把分析结论拆成五步：方向证据说明市场偏多或偏空；状态置信说明证据是否够完整；盘口执行质量说明能不能以合理成本成交；交易触发说明入场条件是否已经发生；风险与仓位门控决定是否允许现货或合约参与。",
     how_to_use: "看到偏多不等于能开多合约，看到状态置信高也不等于胜率高。只有方向、置信、执行、风险、证据质量和高周期一致性同时达标，合约仓位才允许非零。",
     useful_when: [
-      "看到 监控总览 说 \"方向偏多\"，下一步直接看 告警中心：若 signal_to_trade_pipeline 状态 = \"observe_only\" 或 \"wait_confirmation\" → 合约仓位 = 0，只观察。",
+      "看到 监控总览 说 \"方向偏多\"，下一步直接看 AI 策略页：若 signal_to_trade_pipeline 状态 = \"observe_only\" 或 \"wait_confirmation\" → 合约仓位 = 0，只观察。",
       "真正可入场的场景是：方向偏多 + 状态置信 ≥ medium + 执行质量 ≥ medium + 风险 = normal + 1d 主趋势一致 + 4h 入场触发完成。这 5 项任意一项不达标，仓位上限自动减半。",
       "状态置信 = low 时，最常见的三个原因（证据缺失 / 数据滞后 / 跨页面冲突）需要先在 监控总览 看 source_alignment 补齐再回来。",
     ],
@@ -556,11 +556,11 @@ const alertItems = [
     useful_when: [
       "筹码结构 = accumulation_confirmed + 价格回踩不破 + 1h OBV 抬升：低吸确认，4h 顺势做多。",
       "筹码结构 = distribution_confirmed + 价格突破前高但 1h OBV 不抬升：派发中，突破是陷阱，止损突破高点上方 1×ATR。",
-      "筹码结构 = low_confidence：仅作观察，不作入场依据，告警中心应显示 \"结构待刷新\"。",
+      "筹码结构 = low_confidence：仅作观察，不作入场依据，AI 策略页应显示 \"结构待刷新\"。",
       "筹码结构 = confirmed + 资金费率 0.1% + OI 周涨 > 5%：杠杆多头拥挤，突破有效但应降低杠杆。",
     ],
     risk_note: [
-      "把 low_confidence 当真实信号：链上 / OI / CVD 任一缺失时结论不完整，告警中心应明示 \"证据不足\"。",
+      "把 low_confidence 当真实信号：链上 / OI / CVD 任一缺失时结论不完整，AI 策略页应明示 \"证据不足\"。",
       "筹码结构与价格结构矛盾：价格 1d 突破但筹码 distribution_confirmed → 突破可能是高位派发。",
     ],
   }),
@@ -578,7 +578,7 @@ const alertItems = [
     ],
     risk_note: [
       "把 proxy_only 当 confirmed：缺少 CVD/OI/链上时，代理逻辑只能识别 K 线行为，不代表真实买卖盘结构。",
-      "告警中心已显示证据不足，但策略页仍按 confirmed 给出方向：两页状态不一致时优先以证据质量页为准。",
+      "AI 策略页的证据质量已显示证据不足，但策略详情仍按 confirmed 给出方向：两处状态不一致时优先以证据质量为准。",
     ],
   }),
   term("confidence_label", "Evidence Quality Score / 证据质量评分", {

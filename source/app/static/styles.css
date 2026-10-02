@@ -7273,6 +7273,33 @@ body[data-page="monitoring-overview"] .monitoring-topbar[aria-busy="true"] .moni
   letter-spacing: 0.005em;
 }
 
+.terminal-summary-timeframe {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* UI3-JOUR-001: 等待态引导行 —— 摘要不再以死胡同文案收尾，
+   提供到 AI 策略页扫描状态的 SPA 内跳转。 */
+.terminal-summary-guidance {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.7;
+}
+
+.terminal-summary-guidance a {
+  color: var(--accent-strong);
+  font-weight: 640;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  transition: color 160ms ease;
+}
+
+.terminal-summary-guidance a:hover,
+.terminal-summary-guidance a:focus-visible {
+  color: var(--accent);
+}
+
 .terminal-summary-votes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -9098,6 +9125,28 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   border: 1px dashed var(--border);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.28);
+}
+
+/* UI3-DEN-002: 快照点（≤3 个）不再占 ~400px 时序图高度，
+   降格为紧凑指标表；行内保留 workbench 检查入口。 */
+.btc-risk-snapshot {
+  margin-top: 12px;
+}
+
+.btc-risk-snapshot-table {
+  width: 100%;
+}
+
+.btc-risk-snapshot-table th,
+.btc-risk-snapshot-table td {
+  white-space: nowrap;
+}
+
+.btc-risk-snapshot-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .btc-section,

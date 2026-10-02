@@ -1,0 +1,20 @@
+{
+  "monitoring": {
+    "timeframe_badge": 1,
+    "badge_text": "日线投影",
+    "guidance_link": 0,
+    "headline": "BTC 日线判断偏多。当前盈亏比 1.02 低于执行门槛 1.50。",
+    "guidance_click_navigates_to_strategy": null
+  },
+  "btc_derivatives": {
+    "snapshot_cards": 0,
+    "snapshot_tables": 0,
+    "risk_canvases": 2,
+    "note": "",
+    "page_height": 4918
+  },
+  "ai_strategy": {
+    "stale_notice": "后台正在更新扫描；下方为旧快照，暂不作为交易信号。"
+  },
+  "pageerrors": []
+}

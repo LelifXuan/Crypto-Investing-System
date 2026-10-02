@@ -10,6 +10,7 @@ import {
 import { destroyChartsForPage, lineDataset, renderChart } from "../ui/charts.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { renderGovernanceLedger, defaultToneForState } from "../ui/governanceLedger.js";
+import { FRESHNESS_STATUS_TEXT, formatAge, snapshotFreshnessDetail } from "../core/freshness.js";
 
 // §Monet palette lock — read from CSS so the equity-curve chart and the
 // 0-axis baseline stay aligned with the rest of the site even if the
@@ -193,7 +194,8 @@ function modeLabel(mode = state.mode) {
 function sourceStatusLabel(payload) {
   if (!payload) return "读取中";
   if (payload.source_status === "ok" && payload.cache_status === "live") return "实时行情";
-  if (payload.cache_status === "stale") return "缓存行情";
+  // UI3-COPY-002: 缓存档措辞统一走 core/freshness.js。
+  if (payload.cache_status === "stale") return FRESHNESS_STATUS_TEXT.cached;
   if (payload.source_status === "partial") return "部分可用";
   if (payload.source_status === "error") return "行情暂不可用";
   return "行情可用";
@@ -283,19 +285,17 @@ function governanceSnapshotItem(snapshotAt) {
   return {
     label: "快照时间",
     value: observed,
-    detail: ready ? "UTC · 当前研究快照" : "尚未生成有效快照",
+    // UI3-COPY-002: 新旧程度统一走 core/freshness.js 的 TTL→措辞映射。
+    detail: ready ? snapshotFreshnessDetail(snapshotAt) : "尚未生成有效快照",
     state: ready ? "fresh" : "missing",
     slot: "snapshot",
   };
 }
 
 function formatAgeShort(seconds) {
-  const value = Number(seconds);
-  if (!Number.isFinite(value) || value < 0) return "更新时间未知";
-  if (value < 60) return `${Math.round(value)} 秒前`;
-  if (value < 3600) return `${Math.round(value / 60)} 分钟前`;
-  if (value < 86400) return `${Math.round(value / 3600)} 小时前`;
-  return `${Math.round(value / 86400)} 天前`;
+  // UI3-COPY-002: 相对时间措辞统一走 core/freshness.js 的 formatAge。
+  const age = formatAge(Number(seconds));
+  return age ? `${age}更新` : "更新时间未知";
 }
 
 // ---------------------------------------------------------------------------

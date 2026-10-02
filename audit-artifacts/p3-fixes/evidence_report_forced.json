@@ -1,0 +1,15 @@
+{
+  "monitoring_pending": {
+    "guidance_link": 1,
+    "guidance_text": "查看策略页扫描状态",
+    "guidance_click_navigates_to_strategy": true
+  },
+  "btc_snapshot_strip": {
+    "snapshot_tables": 2,
+    "snapshot_rows": 6,
+    "note": "当前快照仅 2 个数据点，以指标表呈现；积累历史后自动升格为时序图。",
+    "risk_canvases": 0,
+    "page_height": 4574
+  },
+  "pageerrors": []
+}
