@@ -77,3 +77,79 @@ def test_precompute_hint_bursts_are_deduped_and_spaced() -> None:
     assert "HINT_JOB_SPACING_MS" in PRECOMPUTE
     # 两处批量 warmup 都必须过节流
     assert PRECOMPUTE.count("shouldFireHint(") >= 3
+
+
+# ---------- P0b: worker / 后台 CPU 段让出事件循环 ----------
+
+COMPUTED = (ROOT / "app" / "services" / "computed_dataset_cache.py").read_text(
+    encoding="utf-8"
+)
+MARKET = (ROOT / "app" / "services" / "market_data_bundle.py").read_text(encoding="utf-8")
+MON_DASH = (ROOT / "app" / "services" / "monitoring_dashboard.py").read_text(
+    encoding="utf-8"
+)
+SNAP = (ROOT / "app" / "services" / "structure" / "snapshot_service.py").read_text(
+    encoding="utf-8"
+)
+WORKER = (ROOT / "app" / "workers" / "precompute_worker.py").read_text(encoding="utf-8")
+
+
+def test_worker_cpu_kernels_use_to_thread() -> None:
+    assert re.search(r"asyncio\.to_thread\(\s*self\._build_indicator_series", COMPUTED)
+    assert re.search(r"asyncio\.to_thread\(\s*jsonable_encoder", COMPUTED)
+    assert re.search(r"asyncio\.to_thread\(\s*self\._build_payload", MARKET)
+    assert (
+        len(re.findall(r"asyncio\.to_thread\(\s*self\._terminal_summary_payload", MON_DASH))
+        == 2
+    )
+    assert (
+        len(re.findall(r"asyncio\.to_thread\(\s*self\._build_bundle_from_candles", SNAP))
+        == 2
+    )
+    assert re.search(r"asyncio\.to_thread\(\s*dataclasses\.asdict", WORKER)
+
+
+# ---------- 资产瘦身：knowledge 正文懒加载 ----------
+
+KNOWLEDGE = (ROOT / "app" / "static" / "core" / "knowledge.js").read_text(encoding="utf-8")
+EXTENDED_PATH = ROOT / "app" / "static" / "core" / "knowledgeExtended.js"
+KNOWLEDGE_PAGE = (ROOT / "app" / "static" / "pages" / "knowledge.js").read_text(
+    encoding="utf-8"
+)
+MAIN = (ROOT / "app" / "static" / "main.js").read_text(encoding="utf-8")
+STYLES = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+EDITORIAL = (ROOT / "app" / "static" / "editorial.css").read_text(encoding="utf-8")
+GOLD_JS = (ROOT / "app" / "static" / "pages" / "gold_v5.js").read_text(encoding="utf-8")
+
+
+def test_knowledge_notes_split_is_lazy() -> None:
+    assert EXTENDED_PATH.is_file()
+    assert "knowledgeNotes" in EXTENDED_PATH.read_text(encoding="utf-8")
+    # 核心块只留检索/tooltip 短字段；正文长字段随扩展块懒加载
+    # 拆分前 210KB（UTF-8 字节）；核心只剩检索/tooltip 字段
+    assert len(KNOWLEDGE.encode("utf-8")) < 170_000
+    assert 'await import("../core/knowledgeExtended.js")' in KNOWLEDGE_PAGE
+    assert "mergedSections" in KNOWLEDGE_PAGE
+
+
+# ---------- P3: 切页空闲预载 ----------
+
+
+def test_idle_module_prefetch_exists() -> None:
+    assert "scheduleIdleModulePrefetch" in MAIN
+    assert "idlePrefetchScheduled" in MAIN
+
+
+# ---------- 设计项：gate 语义 + 小字下限 ----------
+
+
+def test_gold_gate_rows_show_gate_state_not_action_verbs() -> None:
+    assert "function gateLabelForStatus" in GOLD_JS
+    assert "gateLabelForStatus(chipCode)" in GOLD_JS
+
+
+def test_small_font_floor_is_enforced() -> None:
+    assert "font-size: max(11px" in STYLES
+    for name, css in (("styles.css", STYLES), ("editorial.css", EDITORIAL)):
+        for match in re.finditer(r"font-size: *([0-9.]+)px", css):
+            assert float(match.group(1)) >= 11, f"{name} 破坏小字下限: {match.group(0)}"

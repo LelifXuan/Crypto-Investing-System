@@ -1,453 +1,33 @@
 {
-  "btc-derivatives": {
+  "knowledge-base": {
     "nav": {
-      "ttfb": 50,
-      "dcl": 100,
-      "load": 211
+      "ttfb": 41,
+      "dcl": 171,
+      "load": 172
     },
     "paints": {
-      "first-paint": 224,
-      "first-contentful-paint": 224
+      "first-paint": 184,
+      "first-contentful-paint": 184
     },
-    "lcp": 336,
+    "lcp": 508,
     "lcpEl": "h2",
     "longtasks": [
       {
-        "start": 139,
-        "dur": 64,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1138,
-        "dur": 57,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1200,
-        "dur": 52,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1293,
-        "dur": 154,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1460,
-        "dur": 271,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1751,
-        "dur": 265,
-        "attr": [
-          "window:"
-        ]
-      }
-    ],
-    "shifts": [
-      {
-        "start": 219,
-        "value": 0,
-        "src": [
-          "div#app-shell-health.app-sidebar-foot"
-        ]
-      }
-    ],
-    "resources": [
-      {
-        "n": "/static/styles.css?v=1790934078",
-        "t": "link",
-        "start": 53,
-        "d": 10,
-        "kb": 281.5
-      },
-      {
-        "n": "/static/editorial.css?v=1790934078",
-        "t": "link",
-        "start": 53,
-        "d": 9,
-        "kb": 156.9
-      },
-      {
-        "n": "/static/main.js?v=1790934078",
-        "t": "script",
-        "start": 53,
-        "d": 9,
-        "kb": 24.3
-      },
-      {
-        "n": "/static/core/dom.js",
-        "t": "script",
-        "start": 69,
-        "d": 12,
-        "kb": 29.3
-      },
-      {
-        "n": "/static/core/commandRegistry.js",
-        "t": "script",
-        "start": 69,
-        "d": 15,
-        "kb": 4.6
-      },
-      {
-        "n": "/static/core/api.js",
-        "t": "script",
-        "start": 69,
-        "d": 15,
-        "kb": 25.6
-      },
-      {
-        "n": "/static/core/shellHealth.js",
-        "t": "script",
-        "start": 69,
-        "d": 17,
-        "kb": 4.2
-      },
-      {
-        "n": "/static/ui/commandPalette.js",
-        "t": "script",
-        "start": 69,
-        "d": 18,
-        "kb": 5.5
-      },
-      {
-        "n": "/static/ui/overlayCoordinator.js",
-        "t": "script",
-        "start": 69,
-        "d": 17,
-        "kb": 3.2
-      },
-      {
-        "n": "/static/core/knowledge.js",
-        "t": "script",
-        "start": 82,
-        "d": 9,
-        "kb": 205.9
-      },
-      {
-        "n": "/static/core/freshness.js",
-        "t": "script",
-        "start": 82,
-        "d": 9,
-        "kb": 3.7
-      },
-      {
-        "n": "/health",
-        "t": "fetch",
         "start": 97,
-        "d": 3,
-        "kb": 0.4
+        "dur": 66,
+        "attr": [
+          "window:"
+        ]
       },
       {
-        "n": "/static/vendor/chart.umd.js?v=1790934078",
-        "t": "script",
-        "start": 100,
-        "d": 29,
-        "kb": 202.1
+        "start": 291,
+        "dur": 118,
+        "attr": [
+          "window:"
+        ]
       },
       {
-        "n": "/static/pages/btc_derivatives.js?v=1790934078",
-        "t": "script",
-        "start": 209,
-        "d": 5,
-        "kb": 94
-      },
-      {
-        "n": "/static/ui/charts.js",
-        "t": "script",
-        "start": 216,
-        "d": 13,
-        "kb": 51.7
-      },
-      {
-        "n": "/static/ui/governanceLedger.js",
-        "t": "script",
-        "start": 216,
-        "d": 13,
-        "kb": 7.1
-      },
-      {
-        "n": "/static/core/rangeState.js",
-        "t": "script",
-        "start": 216,
-        "d": 13,
-        "kb": 0.9
-      },
-      {
-        "n": "/static/ui/pageGuideFab.js",
-        "t": "script",
-        "start": 216,
-        "d": 12,
-        "kb": 5.3
-      },
-      {
-        "n": "/static/ui/disclosure.js",
-        "t": "script",
-        "start": 216,
-        "d": 14,
-        "kb": 2.8
-      },
-      {
-        "n": "/static/ui/dropdown.js",
-        "t": "script",
-        "start": 216,
-        "d": 13,
-        "kb": 19.4
-      },
-      {
-        "n": "/static/core/workbenchState.js?v=operator-core-1",
-        "t": "script",
-        "start": 216,
-        "d": 22,
-        "kb": 4.1
-      },
-      {
-        "n": "/static/core/workbenchUrlState.js",
-        "t": "script",
-        "start": 216,
-        "d": 23,
-        "kb": 3.2
-      },
-      {
-        "n": "/static/ui/inspector.js?v=operator-core-1",
-        "t": "script",
-        "start": 217,
-        "d": 22,
-        "kb": 9.1
-      },
-      {
-        "n": "/static/ui/semanticMotion.js?v=operator-core-1",
-        "t": "script",
-        "start": 217,
-        "d": 22,
-        "kb": 3.1
-      },
-      {
-        "n": "/static/core/state.js",
-        "t": "script",
-        "start": 231,
-        "d": 9,
-        "kb": 3.8
-      },
-      {
-        "n": "/static/ui/inspectorResize.js",
-        "t": "script",
-        "start": 240,
-        "d": 3,
-        "kb": 4.7
-      },
-      {
-        "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
-        "t": "fetch",
-        "start": 246,
-        "d": 858,
-        "kb": 3883.5,
-        "end": 1104
-      },
-      {
-        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1790934078",
-        "t": "script",
-        "start": 247,
-        "d": 846,
-        "kb": 0.4
-      },
-      {
-        "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 1096,
-        "d": 5,
-        "kb": 23.8
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-        "t": "script",
-        "start": 1199,
-        "d": 9,
-        "kb": 21.7
-      },
-      {
-        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 1199,
-        "d": 10,
-        "kb": 10.4
-      },
-      {
-        "n": "/static/pages/strategy/renderScanRanked.js",
-        "t": "script",
-        "start": 1199,
-        "d": 11,
-        "kb": 8.8
-      },
-      {
-        "n": "/static/pages/strategy/renderDetailPanel.js",
-        "t": "script",
-        "start": 1199,
-        "d": 11,
-        "kb": 22.3
-      },
-      {
-        "n": "/static/pages/strategy/opportunityUrl.js",
-        "t": "script",
-        "start": 1200,
-        "d": 10,
-        "kb": 1.4
-      },
-      {
-        "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
-        "t": "script",
-        "start": 1272,
-        "d": 20,
-        "kb": 6.2
-      },
-      {
-        "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
-        "t": "script",
-        "start": 1272,
-        "d": 20,
-        "kb": 3.3
-      },
-      {
-        "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
-        "t": "script",
-        "start": 1272,
-        "d": 21,
-        "kb": 1.8
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-        "t": "script",
-        "start": 1750,
-        "d": 4,
-        "kb": 21.7
-      }
-    ],
-    "domNodes": 617,
-    "contentFirstSeen": null,
-    "clickT": null,
-    "goto_dcl_ms": 108,
-    "real_content_ms": 316,
-    "console_errors": [],
-    "pageerrors": [],
-    "chain": {
-      "calls": [
-        {
-          "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
-          "t": "fetch",
-          "start": 246,
-          "d": 858,
-          "kb": 3883.5,
-          "end": 1104
-        }
-      ],
-      "serial_chains": []
-    },
-    "sizes": {
-      "js_kb": 839.4,
-      "js_files": [
-        {
-          "n": "/static/core/knowledge.js",
-          "kb": 205.9,
-          "start": 82,
-          "d": 9
-        },
-        {
-          "n": "/static/vendor/chart.umd.js?v=1790934078",
-          "kb": 202.1,
-          "start": 100,
-          "d": 29
-        },
-        {
-          "n": "/static/pages/btc_derivatives.js?v=1790934078",
-          "kb": 94,
-          "start": 209,
-          "d": 5
-        },
-        {
-          "n": "/static/ui/charts.js",
-          "kb": 51.7,
-          "start": 216,
-          "d": 13
-        },
-        {
-          "n": "/static/core/dom.js",
-          "kb": 29.3,
-          "start": 69,
-          "d": 12
-        },
-        {
-          "n": "/static/core/api.js",
-          "kb": 25.6,
-          "start": 69,
-          "d": 15
-        },
-        {
-          "n": "/static/main.js?v=1790934078",
-          "kb": 24.3,
-          "start": 53,
-          "d": 9
-        },
-        {
-          "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
-          "kb": 23.8,
-          "start": 1096,
-          "d": 5
-        },
-        {
-          "n": "/static/pages/strategy/renderDetailPanel.js",
-          "kb": 22.3,
-          "start": 1199,
-          "d": 11
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-          "kb": 21.7,
-          "start": 1199,
-          "d": 9
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-          "kb": 21.7,
-          "start": 1750,
-          "d": 4
-        },
-        {
-          "n": "/static/ui/dropdown.js",
-          "kb": 19.4,
-          "start": 216,
-          "d": 13
-        }
-      ],
-      "css_kb": 438.4,
-      "total_requests": 38
-    }
-  },
-  "ai-strategy": {
-    "nav": {
-      "ttfb": 6,
-      "dcl": 114,
-      "load": 116
-    },
-    "paints": {
-      "first-paint": 120,
-      "first-contentful-paint": 120
-    },
-    "lcp": 248,
-    "lcpEl": "h2",
-    "longtasks": [
-      {
-        "start": 42,
+        "start": 410,
         "dur": 62,
         "attr": [
           "window:"
@@ -456,723 +36,433 @@
     ],
     "shifts": [
       {
-        "start": 131,
+        "start": 195,
         "value": 0,
         "src": [
           "div#app-shell-health.app-sidebar-foot"
-        ]
-      },
-      {
-        "start": 233,
-        "value": 0.052,
-        "src": [
-          "section#strategy-scan-ranked-section.card"
         ]
       }
     ],
     "resources": [
       {
-        "n": "/static/styles.css?v=1790934078",
+        "n": "/static/styles.css?v=1790946012",
         "t": "link",
-        "start": 9,
-        "d": 11,
-        "kb": 281.5
+        "start": 43,
+        "d": 14,
+        "kb": 281.7
       },
       {
-        "n": "/static/editorial.css?v=1790934078",
+        "n": "/static/editorial.css?v=1790946012",
         "t": "link",
-        "start": 10,
-        "d": 10,
-        "kb": 156.9
+        "start": 44,
+        "d": 14,
+        "kb": 152.2
       },
       {
-        "n": "/static/main.js?v=1790934078",
+        "n": "/static/main.js?v=1790946012",
         "t": "script",
-        "start": 10,
-        "d": 7,
-        "kb": 24.3
+        "start": 44,
+        "d": 11,
+        "kb": 24.9
       },
       {
         "n": "/static/core/dom.js",
         "t": "script",
-        "start": 27,
-        "d": 10,
+        "start": 64,
+        "d": 14,
         "kb": 29.3
       },
       {
         "n": "/static/core/commandRegistry.js",
         "t": "script",
-        "start": 27,
-        "d": 13,
-        "kb": 4.6
-      },
-      {
-        "n": "/static/core/shellHealth.js",
-        "t": "script",
-        "start": 27,
+        "start": 64,
         "d": 16,
-        "kb": 4.2
+        "kb": 4.6
       },
       {
         "n": "/static/core/api.js",
         "t": "script",
-        "start": 27,
-        "d": 16,
+        "start": 64,
+        "d": 14,
         "kb": 25.6
-      },
-      {
-        "n": "/static/ui/overlayCoordinator.js",
-        "t": "script",
-        "start": 27,
-        "d": 16,
-        "kb": 3.2
       },
       {
         "n": "/static/ui/commandPalette.js",
         "t": "script",
-        "start": 27,
-        "d": 16,
+        "start": 64,
+        "d": 15,
         "kb": 5.5
       },
       {
-        "n": "/static/core/knowledge.js",
+        "n": "/static/core/shellHealth.js",
         "t": "script",
-        "start": 39,
-        "d": 9,
-        "kb": 205.9
+        "start": 64,
+        "d": 15,
+        "kb": 4.2
+      },
+      {
+        "n": "/static/ui/overlayCoordinator.js",
+        "t": "script",
+        "start": 64,
+        "d": 15,
+        "kb": 3.2
       },
       {
         "n": "/static/core/freshness.js",
         "t": "script",
-        "start": 39,
-        "d": 7,
+        "start": 78,
+        "d": 19,
         "kb": 3.7
+      },
+      {
+        "n": "/static/core/knowledge.js",
+        "t": "script",
+        "start": 78,
+        "d": 37,
+        "kb": 136.9
       },
       {
         "n": "/health",
         "t": "fetch",
-        "start": 110,
-        "d": 5,
+        "start": 168,
+        "d": 4,
         "kb": 0.4
       },
       {
-        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1790934078",
+        "n": "/static/pages/knowledge.js?v=1790946012",
         "t": "script",
-        "start": 114,
-        "d": 4,
+        "start": 171,
+        "d": 14,
+        "kb": 31.5
+      },
+      {
+        "n": "/static/ui/dropdown.js",
+        "t": "script",
+        "start": 192,
+        "d": 32,
+        "kb": 19.4
+      },
+      {
+        "n": "/static/ui/disclosure.js",
+        "t": "script",
+        "start": 193,
+        "d": 31,
+        "kb": 2.8
+      },
+      {
+        "n": "/static/core/knowledgeExtended.js",
+        "t": "script",
+        "start": 225,
+        "d": 63,
+        "kb": 161.1
+      },
+      {
+        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1790946012",
+        "t": "script",
+        "start": 479,
+        "d": 19,
         "kb": 0.4
+      },
+      {
+        "n": "/static/pages/analysis.js?v=1790946012",
+        "t": "script",
+        "start": 480,
+        "d": 21,
+        "kb": 87.1
+      },
+      {
+        "n": "/static/pages/monitoring.js?v=1790946012",
+        "t": "script",
+        "start": 484,
+        "d": 15,
+        "kb": 70.1
       },
       {
         "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
         "t": "script",
-        "start": 121,
-        "d": 4,
+        "start": 502,
+        "d": 20,
         "kb": 23.8
       },
       {
-        "n": "/static/core/state.js",
+        "n": "/static/core/judgement.js",
         "t": "script",
-        "start": 132,
-        "d": 30,
-        "kb": 3.8
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-        "t": "script",
-        "start": 132,
-        "d": 30,
-        "kb": 21.7
-      },
-      {
-        "n": "/static/pages/strategy/renderScanRanked.js",
-        "t": "script",
-        "start": 132,
-        "d": 29,
-        "kb": 8.8
-      },
-      {
-        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 132,
-        "d": 29,
-        "kb": 10.4
-      },
-      {
-        "n": "/static/pages/strategy/opportunityUrl.js",
-        "t": "script",
-        "start": 132,
-        "d": 29,
-        "kb": 1.4
-      },
-      {
-        "n": "/static/pages/strategy/renderDetailPanel.js",
-        "t": "script",
-        "start": 132,
-        "d": 29,
-        "kb": 22.3
-      },
-      {
-        "n": "/static/ui/pageGuideFab.js",
-        "t": "script",
-        "start": 132,
-        "d": 36,
-        "kb": 5.3
-      },
-      {
-        "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
-        "t": "script",
-        "start": 164,
-        "d": 10,
-        "kb": 1.8
-      },
-      {
-        "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
-        "t": "script",
-        "start": 164,
-        "d": 10,
-        "kb": 3.3
-      },
-      {
-        "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
-        "t": "script",
-        "start": 164,
-        "d": 11,
-        "kb": 6.2
-      },
-      {
-        "n": "/static/ui/governanceLedger.js",
-        "t": "script",
-        "start": 164,
-        "d": 11,
-        "kb": 7.1
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-        "t": "script",
-        "start": 174,
-        "d": 4,
-        "kb": 21.7
-      },
-      {
-        "n": "/api/v1/strategy/scan",
-        "t": "fetch",
-        "start": 182,
-        "d": 27,
-        "kb": 22.5,
-        "end": 209
-      }
-    ],
-    "domNodes": 256,
-    "contentFirstSeen": null,
-    "clickT": null,
-    "goto_dcl_ms": 117,
-    "real_content_ms": 240,
-    "console_errors": [],
-    "pageerrors": [],
-    "chain": {
-      "calls": [
-        {
-          "n": "/api/v1/strategy/scan",
-          "t": "fetch",
-          "start": 182,
-          "d": 27,
-          "kb": 22.5,
-          "end": 209
-        }
-      ],
-      "serial_chains": []
-    },
-    "sizes": {
-      "js_kb": 444.3,
-      "js_files": [
-        {
-          "n": "/static/core/knowledge.js",
-          "kb": 205.9,
-          "start": 39,
-          "d": 9
-        },
-        {
-          "n": "/static/core/dom.js",
-          "kb": 29.3,
-          "start": 27,
-          "d": 10
-        },
-        {
-          "n": "/static/core/api.js",
-          "kb": 25.6,
-          "start": 27,
-          "d": 16
-        },
-        {
-          "n": "/static/main.js?v=1790934078",
-          "kb": 24.3,
-          "start": 10,
-          "d": 7
-        },
-        {
-          "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
-          "kb": 23.8,
-          "start": 121,
-          "d": 4
-        },
-        {
-          "n": "/static/pages/strategy/renderDetailPanel.js",
-          "kb": 22.3,
-          "start": 132,
-          "d": 29
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-          "kb": 21.7,
-          "start": 132,
-          "d": 30
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-          "kb": 21.7,
-          "start": 174,
-          "d": 4
-        },
-        {
-          "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-          "kb": 10.4,
-          "start": 132,
-          "d": 29
-        },
-        {
-          "n": "/static/pages/strategy/renderScanRanked.js",
-          "kb": 8.8,
-          "start": 132,
-          "d": 29
-        },
-        {
-          "n": "/static/ui/governanceLedger.js",
-          "kb": 7.1,
-          "start": 164,
-          "d": 11
-        },
-        {
-          "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
-          "kb": 6.2,
-          "start": 164,
-          "d": 11
-        }
-      ],
-      "css_kb": 438.4,
-      "total_requests": 27
-    }
-  },
-  "gold-allocation": {
-    "nav": {
-      "ttfb": 1051,
-      "dcl": 1497,
-      "load": 1520
-    },
-    "paints": {
-      "first-paint": 1440,
-      "first-contentful-paint": 1440
-    },
-    "lcp": 1944,
-    "lcpEl": "h2",
-    "longtasks": [
-      {
-        "start": 1371,
-        "dur": 60,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1673,
-        "dur": 76,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1750,
-        "dur": 165,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 1926,
-        "dur": 69,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 2053,
-        "dur": 109,
-        "attr": [
-          "window:"
-        ]
-      }
-    ],
-    "shifts": [
-      {
-        "start": 1512,
-        "value": 0,
-        "src": [
-          "div#app-shell-health.app-sidebar-foot"
-        ]
-      }
-    ],
-    "resources": [
-      {
-        "n": "/static/styles.css?v=1790934078",
-        "t": "link",
-        "start": 1057,
-        "d": 311,
-        "kb": 281.5
-      },
-      {
-        "n": "/static/editorial.css?v=1790934078",
-        "t": "link",
-        "start": 1057,
-        "d": 310,
-        "kb": 156.9
-      },
-      {
-        "n": "/static/main.js?v=1790934078",
-        "t": "script",
-        "start": 1057,
-        "d": 307,
-        "kb": 24.3
-      },
-      {
-        "n": "/static/core/dom.js",
-        "t": "script",
-        "start": 1432,
-        "d": 37,
-        "kb": 29.3
-      },
-      {
-        "n": "/static/core/commandRegistry.js",
-        "t": "script",
-        "start": 1432,
-        "d": 35,
-        "kb": 4.6
-      },
-      {
-        "n": "/static/core/api.js",
-        "t": "script",
-        "start": 1432,
-        "d": 37,
-        "kb": 25.6
-      },
-      {
-        "n": "/static/ui/commandPalette.js",
-        "t": "script",
-        "start": 1432,
-        "d": 35,
-        "kb": 5.5
-      },
-      {
-        "n": "/static/core/shellHealth.js",
-        "t": "script",
-        "start": 1432,
-        "d": 37,
-        "kb": 4.2
-      },
-      {
-        "n": "/static/ui/overlayCoordinator.js",
-        "t": "script",
-        "start": 1433,
-        "d": 35,
-        "kb": 3.2
-      },
-      {
-        "n": "/static/core/knowledge.js",
-        "t": "script",
-        "start": 1470,
+        "start": 503,
         "d": 18,
-        "kb": 205.9
-      },
-      {
-        "n": "/static/core/freshness.js",
-        "t": "script",
-        "start": 1470,
-        "d": 16,
-        "kb": 3.7
-      },
-      {
-        "n": "/health",
-        "t": "fetch",
-        "start": 1493,
-        "d": 8,
-        "kb": 0.4
-      },
-      {
-        "n": "/static/vendor/chart.umd.js?v=1790934078",
-        "t": "script",
-        "start": 1497,
-        "d": 9,
-        "kb": 202.1
-      },
-      {
-        "n": "/static/pages/gold_v5.js?v=1790934078",
-        "t": "script",
-        "start": 1517,
-        "d": 14,
-        "kb": 41.9
+        "kb": 2.6
       },
       {
         "n": "/static/core/precompute.js",
         "t": "script",
-        "start": 1533,
-        "d": 9,
+        "start": 503,
+        "d": 19,
         "kb": 8.2
+      },
+      {
+        "n": "/static/core/rangeState.js",
+        "t": "script",
+        "start": 503,
+        "d": 19,
+        "kb": 0.9
       },
       {
         "n": "/static/ui/governanceLedger.js",
         "t": "script",
-        "start": 1533,
-        "d": 9,
+        "start": 503,
+        "d": 20,
         "kb": 7.1
       },
       {
-        "n": "/static/ui/charts.js",
+        "n": "/static/ui/pageGuideFab.js",
         "t": "script",
-        "start": 1533,
-        "d": 10,
-        "kb": 51.7
+        "start": 503,
+        "d": 20,
+        "kb": 5.3
       },
       {
-        "n": "/api/v1/gold/workbench",
-        "t": "fetch",
-        "start": 1546,
-        "d": 127,
-        "kb": 2.2,
-        "end": 1673
-      },
-      {
-        "n": "/api/v1/gold/workbench/charts/e24d97d1-3e53-437d-bd0a-dc1d76fe266c",
-        "t": "fetch",
-        "start": 1750,
-        "d": 56,
-        "kb": 23.8,
-        "end": 1806
-      },
-      {
-        "n": "/api/v1/gold/derivatives",
-        "t": "fetch",
-        "start": 1925,
-        "d": 16,
-        "kb": 2.2,
-        "end": 1941
-      },
-      {
-        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1790934078",
+        "n": "/static/core/workbenchUrlState.js",
         "t": "script",
-        "start": 2002,
-        "d": 781,
-        "kb": 0.4
+        "start": 503,
+        "d": 45,
+        "kb": 3.2
       },
       {
-        "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
+        "n": "/static/core/workbenchState.js?v=operator-core-1",
         "t": "script",
-        "start": 2784,
-        "d": 3,
-        "kb": 23.8
+        "start": 503,
+        "d": 45,
+        "kb": 4.1
+      },
+      {
+        "n": "/static/ui/inspector.js?v=operator-core-1",
+        "t": "script",
+        "start": 503,
+        "d": 45,
+        "kb": 9.1
+      },
+      {
+        "n": "/static/ui/semanticMotion.js?v=operator-core-1",
+        "t": "script",
+        "start": 503,
+        "d": 45,
+        "kb": 3.1
+      },
+      {
+        "n": "/static/pages/structure/index.js?v=1790946012",
+        "t": "script",
+        "start": 504,
+        "d": 43,
+        "kb": 0.8
+      },
+      {
+        "n": "/static/pages/market_events.js?v=1790946012",
+        "t": "script",
+        "start": 515,
+        "d": 33,
+        "kb": 31.3
       },
       {
         "n": "/static/core/state.js",
         "t": "script",
-        "start": 2788,
-        "d": 7,
+        "start": 523,
+        "d": 36,
         "kb": 3.8
+      },
+      {
+        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
+        "t": "script",
+        "start": 523,
+        "d": 36,
+        "kb": 10.4
       },
       {
         "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
         "t": "script",
-        "start": 2789,
-        "d": 7,
+        "start": 523,
+        "d": 36,
         "kb": 21.7
       },
       {
         "n": "/static/pages/strategy/renderScanRanked.js",
         "t": "script",
-        "start": 2789,
-        "d": 14,
+        "start": 523,
+        "d": 36,
         "kb": 8.8
-      },
-      {
-        "n": "/static/pages/strategy/opportunityUrl.js",
-        "t": "script",
-        "start": 2789,
-        "d": 15,
-        "kb": 1.4
-      },
-      {
-        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 2789,
-        "d": 15,
-        "kb": 10.4
       },
       {
         "n": "/static/pages/strategy/renderDetailPanel.js",
         "t": "script",
-        "start": 2789,
-        "d": 15,
+        "start": 523,
+        "d": 35,
         "kb": 22.3
       },
       {
-        "n": "/static/ui/pageGuideFab.js",
+        "n": "/static/pages/strategy/opportunityUrl.js",
         "t": "script",
-        "start": 2789,
-        "d": 52,
-        "kb": 5.3
+        "start": 523,
+        "d": 36,
+        "kb": 1.4
+      },
+      {
+        "n": "/static/ui/inspectorResize.js",
+        "t": "script",
+        "start": 549,
+        "d": 19,
+        "kb": 4.7
       },
       {
         "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
         "t": "script",
-        "start": 2804,
-        "d": 41,
+        "start": 560,
+        "d": 8,
         "kb": 1.8
       },
       {
         "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
         "t": "script",
-        "start": 2804,
-        "d": 41,
+        "start": 560,
+        "d": 8,
         "kb": 3.3
       },
       {
         "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
         "t": "script",
-        "start": 2804,
-        "d": 57,
+        "start": 560,
+        "d": 8,
         "kb": 6.2
+      },
+      {
+        "n": "/static/pages/macro_calendar.js?v=1790946012",
+        "t": "script",
+        "start": 566,
+        "d": 6,
+        "kb": 28.5
       },
       {
         "n": "/static/pages/strategy/adapter.js?v=compact-v3",
         "t": "script",
-        "start": 2846,
-        "d": 18,
+        "start": 569,
+        "d": 4,
         "kb": 21.7
+      },
+      {
+        "n": "/static/pages/ashare_etf.js?v=1790946012",
+        "t": "script",
+        "start": 686,
+        "d": 607,
+        "kb": 65.7
+      },
+      {
+        "n": "/static/pages/gold_v5.js?v=1790946012",
+        "t": "script",
+        "start": 813,
+        "d": 481,
+        "kb": 42.9
+      },
+      {
+        "n": "/static/pages/btc_derivatives.js?v=1790946012",
+        "t": "script",
+        "start": 875,
+        "d": 419,
+        "kb": 94
+      },
+      {
+        "n": "/static/ui/charts.js",
+        "t": "script",
+        "start": 1295,
+        "d": 5,
+        "kb": 51.7
       }
     ],
-    "domNodes": 338,
+    "domNodes": 4122,
     "contentFirstSeen": null,
     "clickT": null,
-    "goto_dcl_ms": 1499,
-    "real_content_ms": 2175,
+    "goto_dcl_ms": 181,
+    "real_content_ms": 497,
     "console_errors": [],
     "pageerrors": [],
     "chain": {
-      "calls": [
-        {
-          "n": "/api/v1/gold/workbench",
-          "t": "fetch",
-          "start": 1546,
-          "d": 127,
-          "kb": 2.2,
-          "end": 1673
-        },
-        {
-          "n": "/api/v1/gold/workbench/charts/e24d97d1-3e53-437d-bd0a-dc1d76fe266c",
-          "t": "fetch",
-          "start": 1750,
-          "d": 56,
-          "kb": 23.8,
-          "end": 1806
-        },
-        {
-          "n": "/api/v1/gold/derivatives",
-          "t": "fetch",
-          "start": 1925,
-          "d": 16,
-          "kb": 2.2,
-          "end": 1941
-        }
-      ],
-      "serial_chains": [
-        "/api/v1/gold/workbench → /api/v1/gold/workbench/charts/e24d97d1-3e53-437d-bd0a-dc1d76fe266c (wait 77ms)",
-        "/api/v1/gold/workbench/charts/e24d97d1-3e53-437d-bd0a-dc1d76fe266c → /api/v1/gold/derivatives (wait 119ms)"
-      ]
+      "calls": [],
+      "serial_chains": []
     },
     "sizes": {
-      "js_kb": 748.2,
+      "js_kb": 1098.7,
       "js_files": [
         {
-          "n": "/static/core/knowledge.js",
-          "kb": 205.9,
-          "start": 1470,
-          "d": 18
+          "n": "/static/core/knowledgeExtended.js",
+          "kb": 161.1,
+          "start": 225,
+          "d": 63
         },
         {
-          "n": "/static/vendor/chart.umd.js?v=1790934078",
-          "kb": 202.1,
-          "start": 1497,
-          "d": 9
+          "n": "/static/core/knowledge.js",
+          "kb": 136.9,
+          "start": 78,
+          "d": 37
+        },
+        {
+          "n": "/static/pages/btc_derivatives.js?v=1790946012",
+          "kb": 94,
+          "start": 875,
+          "d": 419
+        },
+        {
+          "n": "/static/pages/analysis.js?v=1790946012",
+          "kb": 87.1,
+          "start": 480,
+          "d": 21
+        },
+        {
+          "n": "/static/pages/monitoring.js?v=1790946012",
+          "kb": 70.1,
+          "start": 484,
+          "d": 15
+        },
+        {
+          "n": "/static/pages/ashare_etf.js?v=1790946012",
+          "kb": 65.7,
+          "start": 686,
+          "d": 607
         },
         {
           "n": "/static/ui/charts.js",
           "kb": 51.7,
-          "start": 1533,
-          "d": 10
+          "start": 1295,
+          "d": 5
         },
         {
-          "n": "/static/pages/gold_v5.js?v=1790934078",
-          "kb": 41.9,
-          "start": 1517,
+          "n": "/static/pages/gold_v5.js?v=1790946012",
+          "kb": 42.9,
+          "start": 813,
+          "d": 481
+        },
+        {
+          "n": "/static/pages/knowledge.js?v=1790946012",
+          "kb": 31.5,
+          "start": 171,
           "d": 14
+        },
+        {
+          "n": "/static/pages/market_events.js?v=1790946012",
+          "kb": 31.3,
+          "start": 515,
+          "d": 33
         },
         {
           "n": "/static/core/dom.js",
           "kb": 29.3,
-          "start": 1432,
-          "d": 37
+          "start": 64,
+          "d": 14
         },
         {
-          "n": "/static/core/api.js",
-          "kb": 25.6,
-          "start": 1432,
-          "d": 37
-        },
-        {
-          "n": "/static/main.js?v=1790934078",
-          "kb": 24.3,
-          "start": 1057,
-          "d": 307
-        },
-        {
-          "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
-          "kb": 23.8,
-          "start": 2784,
-          "d": 3
-        },
-        {
-          "n": "/static/pages/strategy/renderDetailPanel.js",
-          "kb": 22.3,
-          "start": 2789,
-          "d": 15
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-          "kb": 21.7,
-          "start": 2789,
-          "d": 7
-        },
-        {
-          "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-          "kb": 21.7,
-          "start": 2846,
-          "d": 18
-        },
-        {
-          "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-          "kb": 10.4,
-          "start": 2789,
-          "d": 15
+          "n": "/static/pages/macro_calendar.js?v=1790946012",
+          "kb": 28.5,
+          "start": 566,
+          "d": 6
         }
       ],
-      "css_kb": 438.4,
-      "total_requests": 33
+      "css_kb": 433.9,
+      "total_requests": 47
     }
   }
 }

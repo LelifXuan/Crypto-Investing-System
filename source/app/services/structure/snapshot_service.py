@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import math
 from datetime import datetime, timezone
 
@@ -326,7 +327,10 @@ class StructureSnapshotService:
         )
         if not candles:
             raise ValueError("structure snapshot missing")
-        bundle = self._build_bundle_from_candles(
+        # PERF-P0b: 结构快照构建（摆动几何/结构识别）是纯 CPU 重活，
+        # 必须让出事件循环，避免后台构建把全服务请求拖入秒级停摆。
+        bundle = await asyncio.to_thread(
+            self._build_bundle_from_candles,
             instrument_id,
             normalized,
             candles,
@@ -384,7 +388,8 @@ class StructureSnapshotService:
                 include_geometry=include_geometry,
                 candles_limit=candles_limit,
             )
-        bundle = self._build_bundle_from_candles(
+        bundle = await asyncio.to_thread(
+            self._build_bundle_from_candles,
             instrument_id,
             normalized,
             candles,

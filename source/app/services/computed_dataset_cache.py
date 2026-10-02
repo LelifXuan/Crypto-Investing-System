@@ -196,15 +196,21 @@ class ComputedDatasetCacheService:
                 return cached.payload_json
 
             started = time.perf_counter()
-            payload = self._build_indicator_series(candles, indicator_group)
+            # PERF-P0b: 指标序列构建与 JSON 归一化是纯 CPU 重活（数百根 K 线 ×
+            # 全指标组），必须让出事件循环——后台构建期间裸跑会把全服务请求
+            # 拖入秒级停摆。
+            payload = await asyncio.to_thread(
+                self._build_indicator_series, candles, indicator_group
+            )
             cost_ms = int((time.perf_counter() - started) * 1000)
+            encoded_payload = await asyncio.to_thread(jsonable_encoder, payload)
             await self.repository.upsert_computed_dataset_cache(
                 cache_key=cache_key,
                 dataset_type=f"indicator_series_{indicator_group}",
                 instrument_id=instrument_id,
                 timeframe=timeframe,
                 source_data_ts=source_data_ts,
-                payload_json=jsonable_encoder(payload),
+                payload_json=encoded_payload,
                 cache_state="fresh",
                 source_version=CACHE_SOURCE_VERSION,
                 calculated_at=source_data_ts if source_data_ts else datetime.now(timezone.utc),

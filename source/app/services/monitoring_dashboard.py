@@ -193,7 +193,9 @@ class MonitoringDashboardService:
         if payload_structure:
             structure_payload = payload_structure
         technical_observations = self._with_indicator_judgements(technical_observations)
-        terminal_summary = self._terminal_summary_payload(
+        # PERF-P0b: 终端摘要构建是纯 CPU 重活，让出事件循环。
+        terminal_summary = await asyncio.to_thread(
+            self._terminal_summary_payload,
             macro_overview,
             technical_observations,
             alerts_bundle=alerts_bundle,
@@ -423,7 +425,9 @@ class MonitoringDashboardService:
             alerts_bundle=alerts_bundle,
         )
         technical_observations = self._with_indicator_judgements(technical_observations)
-        terminal_summary = self._terminal_summary_payload(
+        # PERF-P0b: 终端摘要构建是纯 CPU 重活，让出事件循环。
+        terminal_summary = await asyncio.to_thread(
+            self._terminal_summary_payload,
             macro_overview,
             technical_observations,
             alerts_bundle=alerts_bundle,

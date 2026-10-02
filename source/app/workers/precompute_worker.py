@@ -176,7 +176,9 @@ class PrecomputeWorker:
         from datetime import datetime, timezone
 
         now = datetime.now(timezone.utc)
-        result_dict = dataclasses.asdict(result)
+        # PERF-P0b: 全矩阵 dataclass→dict 展开是纯 CPU 段（15 格 × 全字段），
+        # 让出事件循环，避免后台发布把页面请求拖住。
+        result_dict = await asyncio.to_thread(dataclasses.asdict, result)
         result_dict["cache_meta"]["source"] = "background_publisher"
         expiry = expires_at_for_scan(now)
         result_dict["cache_meta"]["fresh_until"] = expiry.isoformat()

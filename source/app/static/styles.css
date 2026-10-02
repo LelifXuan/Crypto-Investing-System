@@ -33,6 +33,12 @@ body {
   line-height: 1.55;
 }
 
+/* UI3 可读性下限：正文小字不得低于 11px。<small> 默认 smaller 在 13px 父级
+   会算出 ~10.8px，统一给下限；大字号语境里的 small 仍按 0.85em 成比例缩小。 */
+small {
+  font-size: max(11px, 0.85em);
+}
+
 body::before {
   content: "";
   position: fixed;
@@ -700,7 +706,7 @@ textarea {
   width: auto;
   min-width: 24px;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--accent-strong);
 }
@@ -5089,7 +5095,7 @@ button:hover,
 
 .structure-candidate-label {
   fill: var(--muted-strong);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   opacity: 0.72;
 }
@@ -5763,13 +5769,13 @@ body[data-page="ai-strategy"] main {
   border-radius: 50%;
   background: var(--neutral-soft);
   color: var(--neutral);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 700;
   font-style: italic;
 }
 
 .knowledge-page-refs-caret {
-  font-size: 8px;
+  font-size: 11px;
   opacity: 0.7;
   margin-left: 1px;
 }
@@ -6137,7 +6143,7 @@ body[data-page="ai-strategy"] main {
 
 .etf-mini-metrics small {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
 }
 
@@ -11282,7 +11288,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 }
 
 .gold-signal-source {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--text-tertiary);
   margin-top: 10px;
 }
@@ -11485,7 +11491,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   border-radius: 8px;
 }
 
-.gold-tech-tile span { font-size: 10px; color: var(--text-tertiary); display: block; }
+.gold-tech-tile span { font-size: 11px; color: var(--text-tertiary); display: block; }
 .gold-tech-tile b { font-size: 15px; }
 
 .gold-text-bearish { color: var(--bearish); }
@@ -13106,7 +13112,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 
 .etf-equity-offset > span {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -13137,7 +13143,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 
 .etf-equity-from > span {
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -13235,7 +13241,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
    * 0.06em). The legacy 11px / 800 form read as a chunky tag rather
    * than a quiet category label. */
   color: var(--muted);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;

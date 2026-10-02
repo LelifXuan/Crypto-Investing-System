@@ -8,6 +8,15 @@ import { escapeHtml, knowledgeTooltip, setRoot } from "../core/dom.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
 
+// PERF 资产瘦身：词条正文长字段（定义之外的正文）在 knowledgeExtended.js
+// 懒加载块，核心 knowledge.js 只保留检索 / tooltip 短字段（每页少载 ~85KB）。
+// 本页渲染正文，启动时按需合并；其他页面不需要等这块。
+const { knowledgeNotes } = await import("../core/knowledgeExtended.js");
+const mergedSections = knowledgeSections.map((section) => ({
+  ...section,
+  items: section.items.map((item) => ({ ...item, ...(knowledgeNotes[item.id] || {}) })),
+}));
+
 const HIDDEN_KNOWLEDGE_TAGS = new Set([
   "technical",
   "ashare-etf",
@@ -48,7 +57,7 @@ const state = {
 
 // Catalog 是静态 import 的：摊平一次，后续筛选与术语索引直接复用，
 // 避免每次渲染都重新 flatMap 146 项。
-const ALL_ITEMS = knowledgeSections.flatMap((section) =>
+const ALL_ITEMS = mergedSections.flatMap((section) =>
   section.items.map((item) => ({ ...item, section_id: section.id, section_title: section.title })),
 );
 const ITEM_BY_ID = new Map(ALL_ITEMS.map((item) => [String(item.id), item]));
@@ -85,7 +94,7 @@ function matchesFilter(item) {
 
 function filteredSections() {
   const query = normalize(state.query);
-  return knowledgeSections
+  return mergedSections
     .filter((section) => state.section === "all" || state.section === section.id)
     .map((section) => {
       const items = section.items
@@ -604,7 +613,7 @@ function renderKnowledgeLayout() {
         </label>
         <nav class="knowledge-section-nav" aria-label="章节目录">
           <span class="knowledge-rail-label">章节</span>
-          ${knowledgeSections.map((section) => `<a href="#section-${escapeHtml(section.id)}"><span>${escapeHtml(section.title)}</span><small>${section.items.length}</small></a>`).join("")}
+          ${mergedSections.map((section) => `<a href="#section-${escapeHtml(section.id)}"><span>${escapeHtml(section.title)}</span><small>${section.items.length}</small></a>`).join("")}
         </nav>
         <div class="knowledge-toolbar knowledge-toolbar-extended">
         <label class="field">
@@ -616,7 +625,7 @@ function renderKnowledgeLayout() {
                   aria-haspopup="listbox"
                   aria-expanded="false">
             <span class="dropdown-icon" data-slot="icon" hidden></span>
-            <span class="dropdown-label">${escapeHtml(((knowledgeSections.find(i => i.id === state.section)) || {}).title || "全部分区")}</span>
+            <span class="dropdown-label">${escapeHtml(((mergedSections.find(i => i.id === state.section)) || {}).title || "全部分区")}</span>
             <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           </button>
         </label>
@@ -668,7 +677,7 @@ function renderKnowledgeLayout() {
   const sectionRoot = document.querySelector('.dropdown[data-dropdown-id="knowledge-section-filter"]');
   if (sectionRoot) {
     mountDropdown(sectionRoot, {
-      items: [{ value: "all", label: "全部分区" }, ...knowledgeSections.map((i) => ({ value: i.id, label: i.title }))],
+      items: [{ value: "all", label: "全部分区" }, ...mergedSections.map((i) => ({ value: i.id, label: i.title }))],
       value: state.section,
       placeholder: "选择分区",
       onChange: (v) => {

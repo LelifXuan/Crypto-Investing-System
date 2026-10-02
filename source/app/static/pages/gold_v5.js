@@ -90,6 +90,29 @@ function chipForStatus(code, tooltip = "") {
   return impactChip(toneForStatus(code), tooltip, labelForStatus(code));
 }
 
+// 门禁行（renderGateRow）不复用动作动词：TODAY 行的「建议执行/建议加仓」是
+// *动作*，门禁行显示的是*门禁状态*（已通过/未触发/已阻断…）。此前两者共用
+// labelForStatus，导致「建议执行」在同一张卡里出现两次、用户分不清是重复还是
+// 新信息（UI3 审查：黄金操作 chip 区语义混乱）。
+function gateLabelForStatus(code) {
+  const passed = ["EXECUTE", "READY_FIXED_ADD", "STRATEGIC_WITHIN_RANGE", "ALREADY_EXECUTED"];
+  const blocked = [
+    "LIQUIDITY_SHOCK",
+    "BLOCKED_INVALID_AMOUNT",
+    "BLOCKED_INVALID_FIXED_AMOUNT",
+    "BLOCKED_STALE_QUOTE",
+    "BLOCKED_INSUFFICIENT_CASH",
+    "BLOCKED_OVERWEIGHT",
+    "BLOCKED_LIQUIDITY_SHOCK",
+    "PAUSED_BY_EXPLICIT_PORTFOLIO_POLICY",
+  ];
+  if (passed.includes(code)) return "已通过";
+  if (blocked.includes(code)) return "已阻断";
+  if (code === "DATA_DEGRADED") return "数据不足";
+  if (code === "SETUP_FORMING") return "确认中";
+  return "未触发";
+}
+
 // ----- Governance freshness mapping (source_manifest freshness_state → label/text).
 function labelForFreshness(state) {
   switch (state) {
@@ -256,7 +279,7 @@ function renderGateRow(num, label, chipCode, hint) {
         <span class="gold-gate-num">${num}</span>
         <span class="gold-card-title">${escapeHtml(label)}</span>
       </div>
-      <span class="chip">${chipForStatus(chipCode, hint)}</span>
+      <span class="chip">${impactChip(toneForStatus(chipCode), hint, gateLabelForStatus(chipCode))}</span>
     </div>
   `;
 }

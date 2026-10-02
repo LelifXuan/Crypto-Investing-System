@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -109,7 +110,9 @@ class MarketDataBundleService:
                 except Exception:
                     logger.warning("provider fallback failed", exc_info=True)
 
-        payload = self._build_payload(
+        # PERF-P0b: K 线载荷组装是纯 CPU 重活，必须让出事件循环（to_thread）。
+        payload = await asyncio.to_thread(
+            self._build_payload,
             normalized_instrument,
             provider_timeframe,
             cache_timeframe,

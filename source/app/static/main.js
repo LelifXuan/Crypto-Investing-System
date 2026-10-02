@@ -179,6 +179,35 @@ function prefetchPage(pageId) {
   });
 }
 
+// P3 切页预载：hover 预取已覆盖"有意向"的路径；这里在首屏稳定后按导航
+// 顺序空闲预取各页模块（只取模块本体，图表等重资产仍按需），让"点第一下"
+// 也不用等模块冷加载。每轮空闲槽只取一个，绝不挤占交互。
+let idlePrefetchScheduled = false;
+function scheduleIdleModulePrefetch() {
+  const order = Object.keys(pageModules);
+  let index = 0;
+  const step = () => {
+    if (index >= order.length) return;
+    const pageId = order[index++];
+    const loadModule = pageModules[pageId];
+    if (loadModule && pageId !== activePageId) {
+      void loadModule().catch((error) => {
+        console.debug("page:idle-prefetch:skipped", pageId, error);
+      });
+    }
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(step, { timeout: 3000 });
+    } else {
+      window.setTimeout(step, 1200);
+    }
+  };
+  if ("requestIdleCallback" in window) {
+    window.requestIdleCallback(step, { timeout: 4000 });
+  } else {
+    window.setTimeout(step, 2500);
+  }
+}
+
 function setActiveNavigation(pageId) {
   document.querySelectorAll("[data-page-link]").forEach((link) => {
     const isActive = link.getAttribute("data-page-link") === pageId;
@@ -444,6 +473,10 @@ async function boot() {
       // the first visible page renders so opening the workbench remains within
       // the 500 ms SPA-shell budget even on a cold browser context.
       setTimeout(() => prefetchPage("ai-strategy"), 0);
+    }
+    if (!idlePrefetchScheduled) {
+      idlePrefetchScheduled = true;
+      scheduleIdleModulePrefetch();
     }
   } catch (error) {
     console.error("page:render:error", pageId, error);

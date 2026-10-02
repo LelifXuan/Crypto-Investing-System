@@ -149,6 +149,10 @@ def test_market_events_feed_uses_full_width_and_uniform_hover(width):
         colors = []
         for card in (cards.first, cards.nth(1)):
             card.hover()
+            # 等 hover 背景 transition 落定再采样：中途 getComputedStyle 会读到
+            # rgba 插值中间值，两卡插值进度不同即误报「hover 色不一致」（历史
+            # 全量套件中的稳定 flaky 根因）。
+            page.wait_for_timeout(350)
             colors.append(card.evaluate("el => getComputedStyle(el).backgroundColor"))
         assert colors[0] == colors[1]
         assert not errors

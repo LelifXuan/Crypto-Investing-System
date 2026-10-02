@@ -209,6 +209,9 @@ Component：组件特例，如 --topbar-height、--glass-shadow
 - Body：15px / 1.6；窄屏为 16px / 1.56。
 - 数字、价格、百分比、时间使用 `font-variant-numeric: tabular-nums`。
 - 等宽字体只用于代码、ID、固定宽度数值，不用于整段正文。
+- **可读性下限 11px**：任何正文小字（含 `<small>`、chip、eyebrow、注脚）不得低于 11px；
+  `<small>` 统一走 `font-size: max(11px, 0.85em)`（大字号语境仍成比例缩小）。
+  静态守卫钉住 styles.css / editorial.css 不得出现 <11px 的 `font-size` 声明。
 
 ### 4.2 层级
 
@@ -339,6 +342,9 @@ Chip 只表达短状态、来源、方向或筛选，不承载完整句子。
 - 同一状态在不同页面必须使用相同 tone。
 - 不用紫色同时表示方向与选中。
 - Chip 背景保持低饱和，正文对比度满足 WCAG AA。
+- **词表分工**：动作动词（建议执行/建议加仓…）只出现在动作区；门禁/检查行显示
+  **状态词**（已通过/未触发/确认中/已阻断/数据不足）——同一张卡内两套词表不得混用，
+  否则同一动词出现两次会被读成重复信息（黄金卡 gate 行的教训）。
 
 ### 7.4 下拉菜单
 
@@ -773,6 +779,7 @@ TTL→措辞映射表（唯一口径，修改需同步 `core/freshness.js` 注�
 | `UI3_P3_CLOSURE_REPORT.md` | P3 收口（新鲜度口径 / 跨页引导 / 快照点降格） |
 | `PERF_UX_PROBE_REPORT.md` | 性能与体验探针（冷启动 / 切页 / 逐区域归因） |
 | `PERF_UX_REMEDIATION_REPORT.md` | 性能整改执行记录（Before/After 与挂起项） |
+| `PERF_PENDING_ITEMS_CLOSURE.md` | 挂起项收口（P0b/资产瘦身/预载/设计项/flake 取证） |
 
 ---
 

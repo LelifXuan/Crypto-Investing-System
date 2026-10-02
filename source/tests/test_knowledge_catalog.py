@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KNOWLEDGE_PATH = ROOT / "app" / "static" / "core" / "knowledge.js"
 DOM_PATH = ROOT / "app" / "static" / "core" / "dom.js"
 KNOWLEDGE_PAGE_PATH = ROOT / "app" / "static" / "pages" / "knowledge.js"
+KNOWLEDGE_EXTENDED_PATH = ROOT / "app" / "static" / "core" / "knowledgeExtended.js"
 
 
 def _node(script: str):
@@ -22,10 +23,17 @@ def _node(script: str):
 
 
 def _load_knowledge_sections() -> list[dict]:
+    # 正文长字段拆分在 knowledgeExtended.js（懒加载）；断言前按 id 合并，
+    # 与 pages/knowledge.js 的合并口径一致。
     return _node(
         f"""
 import {{ knowledgeSections }} from 'file:///{KNOWLEDGE_PATH.as_posix()}';
-console.log(JSON.stringify(knowledgeSections));
+import {{ knowledgeNotes }} from 'file:///{KNOWLEDGE_EXTENDED_PATH.as_posix()}';
+const merged = knowledgeSections.map((section) => ({{
+  ...section,
+  items: section.items.map((item) => ({{ ...item, ...(knowledgeNotes[item.id] || {{}}) }})),
+}}));
+console.log(JSON.stringify(merged));
 """
     )
 
@@ -47,9 +55,11 @@ def test_non_derivative_terms_have_useful_when_and_example() -> None:
     missing = _node(
         f"""
 import {{ knowledgeSections }} from 'file:///{KNOWLEDGE_PATH.as_posix()}';
+import {{ knowledgeNotes }} from 'file:///{KNOWLEDGE_EXTENDED_PATH.as_posix()}';
 const missing = [];
 for (const section of knowledgeSections) {{
-  for (const item of section.items) {{
+  for (const raw of section.items) {{
+    const item = {{ ...raw, ...(knowledgeNotes[raw.id] || {{}}) }};
     if (item.type === 'guide' || item.category === 'btc-derivatives') continue;
     const usefulWhen = Array.isArray(item.useful_when) ? item.useful_when.filter(Boolean) : [];
     if (usefulWhen.length < 3 || !String(item.example || '').trim()) {{
