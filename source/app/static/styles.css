@@ -3481,6 +3481,23 @@ tr.is-supply-event td {
   display: none !important;
 }
 
+/* UI3 interaction audit (2026-10-02): transient freeze/unfreeze failure
+   note — the action must be perceivable, not silently swallowed. */
+.events-freeze-error-note {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  z-index: 60;
+  padding: 10px 16px;
+  border: 1px solid var(--danger-soft, #e2cbd0);
+  border-radius: 10px;
+  background: rgba(255, 247, 237, 0.95);
+  color: var(--danger, #843e4c);
+  font-size: 0.85rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-card, 0 6px 20px rgba(18, 35, 42, 0.12));
+}
+
 /* 2026-08-19: 缺数据原因底栏 — section-head 布局 + 明细列表 */
 .monitoring-missing-bar {
   margin-top: 16px;

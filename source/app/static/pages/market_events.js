@@ -1,4 +1,4 @@
-import { api, invalidateCache } from "../core/api.js";
+import { api, invalidateCache, requestJson } from "../core/api.js";
 import { appState, persistState } from "../core/state.js";
 import {
   escapeHtml,
@@ -697,9 +697,9 @@ export async function renderMarketEvents({ commands } = {}) {
     btn.disabled = true;
     try {
       if (wasFrozen) {
-        await api.request(`/market-events/${eventId}/unfreeze`, { method: "POST" });
+        await requestJson(`/market-events/${eventId}/unfreeze`, { method: "POST" });
       } else {
-        await api.request(`/market-events/${eventId}/freeze`, { method: "POST" });
+        await requestJson(`/market-events/${eventId}/freeze`, { method: "POST" });
       }
       // 就地更新按钮状态，不重建整个列表
       btn.classList.toggle("is-frozen");
@@ -710,6 +710,16 @@ export async function renderMarketEvents({ commands } = {}) {
       if (card) card.classList.toggle("is-frozen", !wasFrozen);
     } catch (err) {
       console.error("market-events:freeze:error", err);
+      // 冻结/解冻失败必须可感知（AGENTS 错误处理原则：不静默吞错）。
+      const bar = document.querySelector(".events-actions-bar");
+      if (bar) {
+        const note = document.createElement("div");
+        note.className = "events-freeze-error-note";
+        note.setAttribute("role", "status");
+        note.textContent = wasFrozen ? "解冻失败，请稍后重试。" : "冻结失败，请稍后重试。";
+        bar.appendChild(note);
+        setTimeout(() => note.remove(), 4000);
+      }
     } finally {
       btn.disabled = false;
     }

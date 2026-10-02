@@ -108,6 +108,8 @@ ignore = ["B008"]
 "tests/logic_check.py" = ["E501"]
 "tests/motion_verify.py" = ["E501"]
 "tests/perf_gate.py" = ["E501"]
+# 2026-10-02: UI3 交互审查工具 — page.evaluate("""...""") JS 模板字符串同上豁免
+"tests/ui3_interaction_audit.py" = ["E501"]
 "tests/test_btc_derivatives_resume_flag.py" = ["E501"]
 "tests/test_btc_maturity_wall_visual_weight.py" = ["E501"]
 "tests/test_editorial_button_contrast_and_monitoring_height.py" = ["E501"]
