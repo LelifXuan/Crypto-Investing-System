@@ -8,6 +8,11 @@ values are never printed.
 
 Runtime caches are excluded by path, not by the word 'cache', because
 app/cache is application source.
+
+Successful builds rotate the ``CIS-*.zip`` family in the output directory:
+only the newest ``keep`` bundles (default 1, the one just written) survive,
+each with its ``.zip.sha256`` sibling. Version authority stays with git tags;
+the zips are rebuildable artifacts, not the archive of record.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZipFile
 
 PREFIX = "CIS-Workbench-UI2/"
+PORTABLE_BUNDLE_GLOB = "CIS-*.zip"
 EXCLUDED_DIRS = {
     ".git",
     ".zcode",
@@ -250,7 +256,37 @@ pause
 )
 
 
-def build(root: Path, destination: Path) -> dict:
+def prune_old_portable_bundles(directory: Path, *, keep: int, newest: Path) -> list[str]:
+    """Keep only the newest ``keep`` ``CIS-*.zip`` bundles in ``directory``.
+
+    The just-built ``newest`` bundle is never removed regardless of its
+    mtime, so a restored or re-touched artifact cannot delete itself.
+    Each removed bundle loses its ``.zip.sha256`` sibling too; no orphan
+    checksums survive. Files outside the portable family are untouched.
+    """
+    if keep < 1:
+        raise ValueError("keep must be >= 1")
+    retained: set[Path] = {newest.resolve()}
+    removed: list[str] = []
+    bundles = sorted(
+        (path for path in directory.glob(PORTABLE_BUNDLE_GLOB) if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in bundles:
+        resolved = path.resolve()
+        if resolved in retained:
+            continue
+        if len(retained) < keep:
+            retained.add(resolved)
+            continue
+        path.unlink()
+        path.with_suffix(".zip.sha256").unlink(missing_ok=True)
+        removed.append(path.name)
+    return removed
+
+
+def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
     root = root.resolve()
     env_path = root / "source/.env"
     if not env_path.is_file() or env_path.stat().st_size == 0:
@@ -369,23 +405,38 @@ def build(root: Path, destination: Path) -> dict:
     destination.with_suffix(".zip.sha256").write_text(
         f"{digest}  {destination.name}\n", encoding="utf-8"
     )
+    # Rotation runs only after the fresh bundle and checksum are on disk,
+    # and only for outputs inside the CIS-*.zip family.
+    pruned: list[str] = []
+    if destination.match(PORTABLE_BUNDLE_GLOB):
+        pruned = prune_old_portable_bundles(
+            destination.parent, keep=keep, newest=destination
+        )
     return {
         "archive": str(destination),
         "files": len(manifest["files"]),
         "bytes": destination.stat().st_size,
         "sha256": digest,
+        "pruned": pruned,
     }
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--keep",
+        type=int,
+        default=1,
+        help="构建成功后保留的最新 CIS-*.zip 份数（含本次产物），默认 1",
+    )
     args = parser.parse_args()
     print(
         json.dumps(
             build(
                 Path(__file__).resolve().parents[2],
                 args.output,
+                keep=args.keep,
             ),
             ensure_ascii=False,
         )

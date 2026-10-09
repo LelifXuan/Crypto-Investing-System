@@ -67,6 +67,8 @@ cd ..
 
 完整便携包包含 Python 运行环境、运行依赖和本地 `source/.env`，无需另外安装 Python 或在接收端填写密钥。构建器要求 `source/.env` 存在且非空，并将其原样写入每个内部便携包；缺失时构建失败。校验器会核对归档内 `.env` 与清单摘要，`--extract` 也必须通过。其他凭证类文件仍受独立扫描门禁约束。构建命令：在仓库根目录运行 `python source/scripts/build_private_portable.py --output <内部包.zip>`，随后运行 `python source/scripts/verify_portable_package.py --archive <内部包.zip> --extract`。
 
+版本管理以 git tag 为准：打包前先给当前 commit 打 tag，任何旧包都可靠清单里的 `base_commit` 回溯重建。构建成功后 `dist/` 内 `CIS-*.zip` 家族自动只保留最新一份（含 `.zip.sha256`），更旧的包自动删除；`--keep N` 可改为保留最新 N 份。已对外交付的包删除前请先在仓库外归档一份——`dist/` 不进 git，删除即永久。
+
 > 数据库、日志、缓存自动生成在运行目录，无需手动处理。
 
 ---
