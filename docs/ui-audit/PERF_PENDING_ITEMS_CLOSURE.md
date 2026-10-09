@@ -76,6 +76,10 @@
   **350ms 合成 click 抑制窗**（窗内到达的 click 直接吞掉），保证一次按键恰好 toggle
   一次；键入即开/再键即关语义不变（guide 家族 10 轮 × 9 测试 90/90 验证）。
   诊断脚本 `tests/flake_hunt_guide.py` 保留；观察期若再现，埋点工具随时可复挂取证。
+- **观察期记录**: 2026-10-09 全量套件中该家族再现 1 次
+  （`test_guide_fab_content_preference_focus_and_unmount[390-844-monitoring-overview]`），
+  同代码单测姿势复跑 4/4 全过、未能捕获失败现场；维持"根因未钉死、挂观察"状态，
+  套件内再现即复挂埋点取证。
 
 ### 附带破案：`test_strategy_degraded_frontend` 长期 flaky 的真根因 ✅（已修）
 

@@ -22,8 +22,8 @@
 
 ## 验收环境与记录位置
 
-- 本轮证据：仓库 `reports/ui23-hygiene-20260831/`，不依赖 `%TEMP%`，不纳入提交/便携包。
-- 历史精选证据：该目录 `previous-release/`；allowlist 哈希在 `archived-evidence-hashes.json`。
+- 本轮证据：仓库 `reports/ui23-hygiene-20260831/`，不依赖 `%TEMP%`，不纳入提交/便携包。**2026-10-09 仓库清理时已删除**；本文件记录的验收结论不依赖原始截图。
+- 历史精选证据：该目录 `previous-release/`；allowlist 哈希在 `archived-evidence-hashes.json`。**2026-10-09 随该目录同批误删，且从未入 git，不可恢复**。
 - 自建后端：127.0.0.1:8002，内置 Python 3.11.15；测试使用系统 Python 3.14。
 - 测试父子进程统一 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`。只设后者会让旧审计
   测试的 subprocess 文本管道按 GBK 解码 UTF-8，引发 reader thread 异常；最终门禁统一环境，

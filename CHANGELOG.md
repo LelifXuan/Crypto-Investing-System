@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 2026-10-09 批次：仓库清理 + 便携包自动轮转（应用版本仍为 `2.3.1`，未发布新交付包）
+
+### 便携包版本管理
+
+- `build_private_portable.py` 构建成功后自动只保留最新 `CIS-*.zip`（含 `.zip.sha256`），`--keep N` 可改为保留最新 N 份；本次产物无条件保留，非 `CIS-*` 产物不受影响。版本权威归 git tag，包内 manifest 的 `base_commit` 可回溯重建；发布流程口径（打 tag → 构建 → 自动留最新）入 README。守卫测试 `tests/test_portable_bundle_prune.py`。
+
+### 仓库清理
+
+- 删除根目录 `UPDATES_V2.1.md`（V1.6→V2.1 演进摘要：内容与 CHANGELOG v1.7.1 起的逐批记录重叠，自 2026-08-27 起未再更新；历史可由 git 找回）与根目录 `tests/screenshots/` 两张一次性对比图（现行截图归档统一在 `source/tests/screenshots/`）。
+- 本地 `reports/`（未跟踪，341MB）按「文档引用即保留」策略清理：保留 backlog B3 引用的 `ui-style-20260904/`（12MB 证据），其余一次性验证证据清除。**注意**：`ui23-hygiene-20260831/`（309MB）内的 `previous-release/` 历史精选证据与 `archived-evidence-hashes.json` 随同批误删且从未入 git，不可恢复；`docs/ui23-release-hygiene.md` 已如实注记。
+
 ## 2026-10-02 批次：UI3 审查收口 + 性能整改（应用版本仍为 `2.3.1`，未发布新交付包）
 
 ### UI3 审查与收口

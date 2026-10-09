@@ -2,7 +2,7 @@
 
 **本地加密市场研究终端**——把宏观、衍生品、链上、形态结构、AI 策略整合在一个工作台里，帮你把"市场现在是什么状态、该不该动手"看清楚。
 
-> 当前源码版本：**V2.3.1**（应用版本 `2.3.1`，文档更新 2026-10-02）。变更与验证记录见 [`CHANGELOG.md`](./CHANGELOG.md)；V1.6–V2.1 的演进见 [`UPDATES_V2.1.md`](./UPDATES_V2.1.md)。
+> 当前源码版本：**V2.3.1**（应用版本 `2.3.1`，文档更新 2026-10-09）。变更与验证记录见 [`CHANGELOG.md`](./CHANGELOG.md)。
 > 2026-10-02 批次：UI3 审查整改收口 + 冷启动/切页性能优化（重型计算让出事件循环、图表分帧、预热节流），详见 [`CHANGELOG.md`](./CHANGELOG.md) 与 [`docs/ui-audit/PERF_UX_PROBE_REPORT.md`](docs/ui-audit/PERF_UX_PROBE_REPORT.md)。
 > 定位：本地研究工具 + 决策辅助。**不**自动下单，**不**替代你自己的判断。
 
@@ -123,8 +123,7 @@ cd ..
 
 ## 更多文档
 
-- **版本演进**：V1.6 → V2.1 的变化 → [`UPDATES_V2.1.md`](./UPDATES_V2.1.md)
-- **V2.3.1 发布内容与验证记录** → [`CHANGELOG.md`](./CHANGELOG.md)
+- **版本演进与发布记录**（V1.7 起逐批）→ [`CHANGELOG.md`](./CHANGELOG.md)
 - **设计手册**（视觉与交互的单一权威）→ [`docs/design-guidelines.md`](./docs/design-guidelines.md)
 - **审查与整改记录索引** → [`docs/design-guidelines.md`](./docs/design-guidelines.md) §16
 - **开发规范**（给开发者）→ [`AGENTS.md`](./AGENTS.md)
