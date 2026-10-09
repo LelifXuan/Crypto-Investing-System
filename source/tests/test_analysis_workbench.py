@@ -153,7 +153,9 @@ def test_analysis_cards_are_read_only_and_sidebar_is_absent(width):
         # loading / degraded / failure states — printing "数据已就绪" spent a row
         # of attention confirming what the charts already show. The regime badge
         # is functional UI (RANGE / TRANSITION) and must survive.
-        assert page.locator("#analysis-statusbar .status-banner").count() == 0
+        # Auto-retry: at narrow widths cards paint before the transient
+        # loading banner is torn down, so settled state is the contract.
+        expect(page.locator("#analysis-statusbar .status-banner")).to_have_count(0)
         expect(page.locator("#analysis-statusbar .status-mode-badge")).to_be_visible()
         hero_width = page.locator(".analysis-hero-card").evaluate(
             "element => element.getBoundingClientRect().width"
