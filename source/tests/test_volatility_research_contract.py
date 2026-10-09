@@ -77,7 +77,11 @@ def test_rest_contract_uses_decimal_strings_and_writer_gate() -> None:
 
 
 def test_knowledge_distinguishes_legacy_ratio_from_empirical_percentile() -> None:
-    knowledge = (ROOT / "app/static/core/knowledge.js").read_text(encoding="utf-8")
+    # 词条正文在 knowledgeExtended.js 懒加载块（2026-10-02 拆分）；
+    # 内容契约断言读核心+扩展合并文本。
+    knowledge = (ROOT / "app/static/core/knowledge.js").read_text(
+        encoding="utf-8"
+    ) + (ROOT / "app/static/core/knowledgeExtended.js").read_text(encoding="utf-8")
     assert "它不是 percentile rank" in knowledge
     assert "bollinger_bandwidth_empirical_percentile" in knowledge
     assert "shadow 指标不会改变仓位、杠杆或方向" in knowledge

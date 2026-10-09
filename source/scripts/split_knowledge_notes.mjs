@@ -14,6 +14,7 @@ const CORE = join(ROOT, "app", "static", "core", "knowledge.js");
 const EXTENDED = join(ROOT, "app", "static", "core", "knowledgeExtended.js");
 
 const MOVELIST = [
+  "definition",
   "why_it_matters",
   "formula",
   "how_to_use",
@@ -24,15 +25,23 @@ const MOVELIST = [
 ];
 
 // ---- 1. 导入拆分前模块，快照全部词条（用于深等校验）+ 抽取 notes ----
+// 可增量重跑：已存在的扩展块并入基准，MOVELIST 新增字段时不会丢旧字段。
 const before = await import(pathToFileURL(CORE).href);
+let existingNotes = {};
+try {
+  existingNotes = (await import(pathToFileURL(EXTENDED).href)).knowledgeNotes || {};
+} catch {
+  existingNotes = {};
+}
 const snapshot = {};
 const notes = {};
 for (const section of before.knowledgeSections) {
   for (const item of section.items) {
-    snapshot[item.id] = JSON.parse(JSON.stringify(item));
-    const entry = {};
+    const merged = { ...item, ...(existingNotes[item.id] || {}) };
+    snapshot[item.id] = JSON.parse(JSON.stringify(merged));
+    const entry = { ...(existingNotes[item.id] || {}) };
     for (const key of MOVELIST) {
-      if (item[key] !== undefined) entry[key] = item[key];
+      if (merged[key] !== undefined) entry[key] = merged[key];
     }
     if (Object.keys(entry).length) notes[item.id] = entry;
   }

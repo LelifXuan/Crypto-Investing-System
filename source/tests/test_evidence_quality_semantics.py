@@ -42,6 +42,9 @@ def test_decision_audit_payload_declares_confidence_semantics():
 
 
 def test_knowledge_term_states_non_probability_semantics():
-    text = (ROOT / "app/static/core/knowledge.js").read_text(encoding="utf-8")
+    # 词条正文在 knowledgeExtended.js 懒加载块；断言读核心+扩展合并文本。
+    text = (ROOT / "app/static/core/knowledge.js").read_text(
+        encoding="utf-8"
+    ) + (ROOT / "app/static/core/knowledgeExtended.js").read_text(encoding="utf-8")
     assert "证据质量评分衡量数据新鲜度、证据覆盖和信号一致性，不代表预测胜率或盈利概率" in text
     assert "不是校准概率" in text

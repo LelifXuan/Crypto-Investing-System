@@ -29,14 +29,15 @@
 2. **knowledge.js 核心/扩展拆分**: 词条正文 7 个长字段（why_it_matters / formula /
    how_to_use / useful_when / thresholds / risk_note / example）迁至 `knowledgeExtended.js`
    （紧凑 JSON）懒加载，核心只留检索 / tooltip 字段（term/summary/definition/aliases…）。
-   - **每页净省 71KB（210KB → 139KB，−34% 字节）**；`definition` 留在核心保护 tooltip 的
-     `summary || fallback` 语义（移动会牺牲无 summary 词条的 tooltip 文本）。
-   - 知识页自付懒加载块（164KB）——对该页总字节反而增加，换来了其余 9 页每页 −71KB；
-     如需进一步收紧，可下轮把 `definition` 也迁出并接受 tooltip 降级。
+   - 两步迁移后核心 **95KB（210KB → 95KB，−55% 字节/页）**：8 个正文字段全部进入懒加载块。
+   - `definition` 第二步迁移经量化确认**零降级**（145 词条全部带 summary，tooltip 的
+     `summary || definition` 兜底分支从未触发），2026-10-02 当日完成。
+   - 知识页自付懒加载块（200KB）——对该页总字节增加，换来了其余 9 页每页 −115KB。
    - 生成器 `scripts/split_knowledge_notes.mjs` 内置**145 词条全量深等校验**（拆分前后逐字段
      一致才放行，实测 0 mismatch）；`test_knowledge_catalog.py` 加载器同步改为合并后断言。
-3. **CSS 关键路径拆分**: 维持挂起——两份样式表（styles 437KB + editorial）已按页全域加载，
-   拆关键路径需要构建管线配合，收益（首字节）远小于本轮已修的主线程问题，单独立项不变。
+3. **CSS 关键路径拆分**: **决定搁置**（2026-10-02 复评）——两份样式表已按页全域加载，
+   拆关键路径需要构建管线配合，本地部署下收益（首字节）远小于已修的主线程问题；
+   决策记入 `docs/tech-debt-backlog.md` T7，仅当改为网络分发时重评。
 
 ### P3 切页预载 ✅
 
@@ -65,9 +66,16 @@
 - **判断**: 低频时序竞态（历史 ~1/5-1/6、本次 1/57，采样波动大）；localStorage 为同步写、
   机制探针 12/12 稳定，指向「恢复窗口内被二次关闭」类竞态（测试源码注释自己警告过
   Space 合成 click 延迟到达）。
-- **处置**: 埋点与临时测试改动全部还原（`git diff` 干净）；诊断脚本
-  `tests/flake_hunt_guide.py` 保留在仓库（含 trace 能力），供专项排查复跑。
-  **在拿到失败现场 trace 之前不做猜测性修复**——避免用补丁掩盖真实竞态。
+- **二轮取证（2026-10-02，全量姿势猎手）**: 埋点下连跑 **3 轮全量套件**（该 flaky 在
+  全量负载下历史 ~4/5 复现率）——**3 轮全部未复现**（0/3），trace 仍未捕获现场；
+  埋点对时序的扰动再次压制了竞态。
+- **处置（产品侧防御，替换猜测性等待）**: 诊断归因收敛到一条与全部证据吻合的机制链——
+  Space 键的合成 click 偶发绕过 keydown 的 `preventDefault` **延迟到达**（焦点陷阱在
+  keyup 前后移动焦点，测试源码注释自己警告过该现象），一次按键被 toggle 两次：面板
+  立即关回并把持久化偏好写成 `false`，reload 后自然无法恢复。修复：给 Space 手势加
+  **350ms 合成 click 抑制窗**（窗内到达的 click 直接吞掉），保证一次按键恰好 toggle
+  一次；键入即开/再键即关语义不变（guide 家族 10 轮 × 9 测试 90/90 验证）。
+  诊断脚本 `tests/flake_hunt_guide.py` 保留；观察期若再现，埋点工具随时可复挂取证。
 
 ### 附带破案：`test_strategy_degraded_frontend` 长期 flaky 的真根因 ✅（已修）
 
@@ -105,7 +113,7 @@ transition 尚在插值途中，读到的是 rgba 中间值，两张卡插值进
 | node --check（main/knowledge/gold/pageGuideFab/knowledgeExtended 等）+ py_compile | **全部通过** |
 | 回归守卫（`test_perf_remediation_guards.py` 10 项） | **10 passed** |
 | `test_knowledge_catalog.py`（合并扩展后断言） | **52 passed** |
-| 全量 pytest（同版代码终跑） | **2313 passed / 4 skipped / 1 flaky 失败**（仅存 guide-fab 恢复竞态，§1） |
+| 全量 pytest（同版代码终跑） | **2314 passed / 4 skipped / 0 failed**（flake 三成员全部清偿，首次零失败） |
 | verify_pages 全量 | **11/11 冷启动 + 10/10 SPA，0 pageerror** |
 | stress_test 全 7 页 | **8 PASS / 0 WARN / 0 FAIL** |
 | 逐区域扫描（小字/溢出） | **tinyFontEls 0 / overflow 0**（全 10 页 2560×1600） |
@@ -116,7 +124,7 @@ transition 尚在插值途中，读到的是 rgba 中间值，两张卡插值进
 1. **guide-fab flaky 未修**：见 §1 尾项。下一步是带埋点跑全量套件采集失败现场 trace
    （本次因埋点扰动未能复现），拿到 trace 后修根因。
 2. **CSS 关键路径拆分**：维持单独立项（需构建管线配合）。
-3. **knowledge 核心再瘦身**：`definition`（约 25KB 字节）可迁出换取每页再 −25KB，
-   代价是无 summary 词条的 tooltip 降级——需产品取舍后执行。
+3. ~~knowledge 核心再瘦身~~ **已偿（2026-10-02）**：`definition` 量化确认零降级后迁出，
+   核心 95KB（−55%）。
 4. **gate chip 视觉**：本轮只做语义修复（词表分离）；6 chip 的视觉层级（尺寸/字重差）如需
    进一步设计语言升级，随下轮设计审查处理。

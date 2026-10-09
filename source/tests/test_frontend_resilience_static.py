@@ -119,7 +119,10 @@ def test_structure_page_does_not_render_internal_detail_cards() -> None:
 
 
 def test_knowledge_catalog_does_not_generate_template_body_text() -> None:
-    source = (ROOT / "app/static/core/knowledge.js").read_text(encoding="utf-8")
+    # 词条正文在 knowledgeExtended.js 懒加载块；负向断言同样覆盖两个文件。
+    source = (ROOT / "app/static/core/knowledge.js").read_text(
+        encoding="utf-8"
+    ) + (ROOT / "app/static/core/knowledgeExtended.js").read_text(encoding="utf-8")
     assert "常见误区是孤立使用" not in source
     assert "非公式性规则：结合系统上下文" not in source
     assert "readablePages" not in source
