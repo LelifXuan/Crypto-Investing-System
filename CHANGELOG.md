@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 2026-10-11 批次：黄金配置页交易指引补全（应用版本仍为 `2.3.1`）
+
+用户反馈：页面用了很久从未给出多空与加仓判断。实机归因（验证实例 + Playwright 抓取 `/gold/workbench` + 浏览器截图）确认三个根因，全部修复后真实数据端到端验证：**XAUT 4185.09 / MA50 4338.50 / MA200 4371.92 → 方向卡输出「偏空 · 置信度中 · 净票 -2/3」**（趋势空头排列 + 动量偏弱，衍生品票缺失如实标注），加仓确认清单显示 1/5 通过（RSI14 39.3 ≤ 40 已达标）。
+
+- **多空方向合成（核心缺口）**：页面此前只有定投金额与门禁状态码，**不存在任何方向结论**。新增 `app/services/gold_direction.py`：趋势（价格×MA50×MA200 排列）/ 动量（RSI×EMA20 距离同向）/ 衍生品（OI 4 周变化×资金费率同向）三驱动各投一票，净票距决定方向（≥2 偏多 / ≤-2 偏空 / 其余中性观望）与置信档；%B 超买超卖与流动性冲击只封顶置信度不翻转方向。**市场级结论，不依赖用户 policy**——setup_required 状态同样给出；关键输入未就绪时如实返回 direction=None（前端渲染"数据积累中"并披露缺失清单），遵守 §九.1 冷缓存不是市场结论。`GoldWorkbenchRead` 增加 `market_direction`。
+- **加仓判断从死胡同状态码变为可跟踪差距**：加仓 5 项确认（RSI ≤ 40 / %B ≤ 0.2 / EMA20 偏离 ≤ −2% / CCI ≤ −80 / 量能 Z ≥ 1.5）此前只在后端内部计数，前端只显示"等待回撤"。现在后端展开为 `dip_add.confirmation_checks`（当前值 vs 阈值，display 由后端按 UI3 量纲规范统一格式化，如 `-0.48% / ≤ -2%`），前端渲染确认清单（n/5 通过）+ WAIT_DRAWDOWN 时给出"还差 X 个百分点"距离行；阈值与 `_gold_confirmations_passed` 同源并有漂移守卫测试。
+- **冷读刷新死路（顺带实锤）**：`PAGE_PRIORITY_MATRIX` 缺 `gold-allocation` 条目——黄金页冷读发出的 precompute hint 被 build_tasks 静默 skip，「刷新 XAUT」在冷缓存下永远抓不到日线。补齐条目（analysis P1），实测 hint accepted → analysis 任务拉取 XAUT 220 根日线 → workbench 出价出指标。
+- **前端**：新增方向结论卡（跨两列横幅：verdict + 置信度/净票 + 三驱动行 + 警示注记，置顶网格首卡）；NO_POLICY 的 TODAY 行不再渲染 "— —" 死胡同，指向底部策略表单（保存后解锁今日动作与加仓判断）。响应式 900px 以下方向卡纵排。
+- 门禁：gold 全套 + precompute + 设计手册对齐等定向 **118 项全过**（新增方向单测 12 + 浏览器契约 2：LONG 态/无数据态 route 拦截）；`verify_pages` 全量 11 页 + SPA 10 页 0 失败；ruff 0 错。验证实例已回收，`cftc/gold_history.json` 运行时污染已还原。
+
 ## 2026-10-11 批次：形态结构页与 BTC 衍生品页加载卡顿归因修复（应用版本仍为 `2.3.1`）
 
 Playwright 实机归因（分段时间 + CDP CPU profile + 请求堆栈捕获 + 响应状态捕获）确认卡顿不在服务端热路径（结构 bundle 6.5ms/88KB、BTC dashboard 4.8ms/82KB），在三处前端/预取层错位；后端「GET 从 collector 缓存构建一次并发布」契约有测试钉住且构建后发布（`read_rebuild`），保持不变。

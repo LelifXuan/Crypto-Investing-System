@@ -43,6 +43,10 @@ from app.services.gold_dca_dip import (
     now_utc,
 )
 from app.services.gold_derivatives import GoldDerivativesService
+from app.services.gold_direction import (
+    build_dip_confirmation_checks,
+    build_gold_market_direction,
+)
 from app.services.gold_macro_adapter import _gold_macro_snapshot, macro_overview_to_gold_macro
 from app.services.gold_workbench import GoldPolicyRepository, build_gold_decisions
 from app.services.macro_overview import MacroOverviewService
@@ -793,6 +797,21 @@ async def get_gold_workbench(
             "base_dca": {"status": "NO_POLICY"},
             "dip_add": {"status": "NO_POLICY"},
         }
+    # 加仓 5 项确认展开为「当前值 vs 阈值」清单（市场级输入，与 policy 无关）：
+    # WAIT_DRAWDOWN / SETUP_FORMING 不再是死胡同状态，前端据此渲染差距展示。
+    # 两个合成都是轻量字典运算，无需 to_thread。
+    decisions.setdefault("dip_add", {})["confirmation_checks"] = build_dip_confirmation_checks(
+        market_state=market_state_1d,
+        tech=tech,
+    )
+    # 市场方向（多空）合成：市场级结论，不依赖 policy——setup_required
+    # 状态下也应当给出。
+    market_direction = build_gold_market_direction(
+        market_state=market_state_1d,
+        tech=tech,
+        derivatives=derivatives,
+        liquidity_shock=liquidity_shock,
+    )
 
     # Mint a chart snapshot_id and cache the candles for the chart endpoint.
     # Content-addressed (解耦批 2026-10-11): unchanged candles keep the same id
@@ -815,6 +834,7 @@ async def get_gold_workbench(
             "active_scenarios": ["LIQUIDITY_SHOCK"] if liquidity_shock else [],
             "active_scenario": "LIQUIDITY_SHOCK" if liquidity_shock else None,
         },
+        "market_direction": market_direction,
         "technical_summary": {
             "ma50": market_state_1d.get("sma_50"),
             "sma200": market_state_1d.get("sma_200"),

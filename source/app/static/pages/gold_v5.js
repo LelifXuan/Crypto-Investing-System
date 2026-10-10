@@ -55,6 +55,7 @@ const STATUS_TONE_MAP = {
   BLOCKED_OVERWEIGHT: "bearish-soft",
   BLOCKED_LIQUIDITY_SHOCK: "bearish",
   DATA_DEGRADED: "bearish",
+  NO_POLICY: "neutral",
   DEFAULT: "neutral",
 };
 
@@ -82,6 +83,7 @@ function labelForStatus(code) {
     BLOCKED_OVERWEIGHT: "仓位已满",
     BLOCKED_LIQUIDITY_SHOCK: "流动冲击阻断",
     DATA_DEGRADED: "数据降级",
+    NO_POLICY: "策略未配置",
   };
   return m[code] || "—";
 }
@@ -285,6 +287,21 @@ function renderGateRow(num, label, chipCode, hint) {
 }
 
 function renderRecommendRow(base, dip, currency) {
+  // 2026-10-11（黄金指引批）：NO_POLICY 不再渲染成 "— —" 死胡同——
+  // 指向下方策略表单，保存后 TODAY 行才接管显示。
+  if (base?.status === "NO_POLICY" && dip?.status === "NO_POLICY") {
+    return `
+      <div class="gold-recommend-row">
+        <div>
+          <p class="eyebrow">TODAY</p>
+          <span class="gold-recommend-label">今日建议金额</span>
+          <div class="gold-recommend-amount">—</div>
+          <p class="gold-no-policy-hint">尚未配置组合策略：在页面底部表单保存后，这里会给出今日定投动作与黄金坑加仓判断。</p>
+        </div>
+        <span class="chip">${chipForStatus("NO_POLICY", "保存策略后解锁今日动作")}</span>
+      </div>
+    `;
+  }
   const code = base?.status === "EXECUTE"
     ? "EXECUTE"
     : (dip?.status === "READY_FIXED_ADD" ? "READY_FIXED_ADD" : base?.status);
@@ -296,6 +313,117 @@ function renderRecommendRow(base, dip, currency) {
         <div class="gold-recommend-amount">${money(base?.amount, 0, currency)}</div>
       </div>
       <span class="chip">${chipForStatus(code, "今日最优基础动作")}</span>
+    </div>
+  `;
+}
+
+// ----- 市场方向（多空）—— 2026-10-11（黄金指引批） -----
+// 此前整页没有任何多空结论：只有定投金额与门禁状态码。方向是市场级
+// 判断（趋势/动量/衍生品三驱动投票），不依赖用户 policy，setup_required
+// 状态下也必须给出；数据未就绪时如实渲染"数据积累中"，禁止编造方向。
+const DIRECTION_TONES = { LONG: "bullish", SHORT: "bearish", NEUTRAL: "neutral" };
+const DIRECTION_LABELS = { LONG: "偏多", SHORT: "偏空", NEUTRAL: "中性观望" };
+const DIRECTION_HINTS = {
+  LONG: "趋势/动量/衍生品多数驱动指向多头",
+  SHORT: "趋势/动量/衍生品多数驱动指向空头",
+  NEUTRAL: "驱动票距不足，建议观望等待方向成形",
+};
+const VOTE_LABELS = { bull: "偏多", bear: "偏空", neutral: "中性", missing: "待数据" };
+const CONFIDENCE_LABELS = { high: "高", medium: "中", low: "低" };
+
+function directionVoteChip(vote, detail) {
+  const tone = vote === "bull" ? "bullish" : vote === "bear" ? "bearish" : "neutral";
+  return impactChip(tone, detail, VOTE_LABELS[vote] || "待数据");
+}
+
+function renderMarketDirection(data) {
+  const direction = data?.market_direction || {};
+  const drivers = Array.isArray(direction.drivers) ? direction.drivers : [];
+  const notes = Array.isArray(direction.notes) ? direction.notes : [];
+  const missing = Array.isArray(direction.missing) ? direction.missing : [];
+  const hasDirection = Boolean(direction.direction);
+  const confidence = CONFIDENCE_LABELS[direction.confidence] || "—";
+  const verdictChip = hasDirection
+    ? impactChip(
+        DIRECTION_TONES[direction.direction],
+        DIRECTION_HINTS[direction.direction] || "",
+        DIRECTION_LABELS[direction.direction] || "—",
+      )
+    : impactChip("neutral", "关键输入未就绪时不给方向（不编造结论）", "数据积累中");
+  const verdictMeta = hasDirection
+    ? `<p class="gold-direction-meta">置信度 ${escapeHtml(confidence)} · 净票 ${direction.score > 0 ? "+" : ""}${escapeHtml(String(direction.score ?? 0))}/3</p>`
+    : `<p class="gold-direction-meta">缺少：${escapeHtml(missing.join("、") || "市场数据")}</p>`;
+  const driverRows = drivers
+    .map(
+      (driver) => `
+        <div class="gold-direction-driver">
+          <span class="gold-direction-driver-name">${escapeHtml(driver.name || "—")}</span>
+          ${directionVoteChip(driver.vote, driver.detail || "")}
+          <span class="gold-direction-driver-detail">${escapeHtml(driver.detail || "")}</span>
+        </div>
+      `,
+    )
+    .join("");
+  const noteLines = notes
+    .map((note) => `<p class="gold-direction-note">${escapeHtml(note)}</p>`)
+    .join("");
+  return `
+    <article class="card gold-workbench-card gold-direction-card" data-direction="${escapeHtml(direction.direction || "none")}">
+      <div class="gold-direction-layout">
+        <div class="gold-direction-verdict">
+          <p class="eyebrow">MARKET DIRECTION</p>
+          <h3 class="gold-card-title">市场多空方向</h3>
+          <div class="gold-direction-chip">${verdictChip}</div>
+          ${verdictMeta}
+        </div>
+        <div class="gold-direction-drivers">
+          <p class="gold-card-title">驱动依据（趋势 · 动量 · 衍生品）</p>
+          ${driverRows}
+          ${noteLines}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+// 加仓确认清单：把「为什么还在等」展开为当前值 vs 阈值的差距展示。
+// WAIT_DRAWDOWN / SETUP_FORMING 不再是死胡同状态码——用户能看到每一项
+// 确认的距离（阈值与 gold.py _gold_confirmations_passed 同源）。
+function renderDipChecklist(dip) {
+  const checks = Array.isArray(dip?.confirmation_checks) ? dip.confirmation_checks : [];
+  if (!checks.length) return "";
+  const passed = checks.filter((check) => check.passed).length;
+  const drawdown = Number(dip?.drawdown_60d);
+  const threshold = Number(dip?.drawdown_threshold);
+  let distanceLine = "";
+  if (Number.isFinite(drawdown) && Number.isFinite(threshold)) {
+    const gap = Math.max(0, threshold - Math.abs(drawdown));
+    distanceLine =
+      dip?.status === "WAIT_DRAWDOWN" && gap > 0
+        ? `<p class="gold-dip-distance">距触发：60 日回撤 ${formatNumber(Math.abs(drawdown) * 100, 1)}%，阈值 ${formatNumber(threshold * 100, 1)}%——还差 ${formatNumber(gap * 100, 1)} 个百分点。</p>`
+        : `<p class="gold-dip-distance">60 日回撤 ${formatNumber(Math.abs(drawdown) * 100, 1)}% / 阈值 ${formatNumber(threshold * 100, 1)}%。</p>`;
+  }
+  const rows = checks
+    .map((check) => {
+      // 阈值展示由后端统一格式化（threshold_display，如 "≤ -2%"），
+      // 避免前端出现 -0.00479671 式长小数（UI3 量纲规范）。
+      const currentText = check.current == null
+        ? "数据积累中"
+        : `${check.display} / ${check.threshold_display ?? `${check.comparison === "gte" ? "≥" : "≤"} ${check.threshold}`}`;
+      return `
+        <div class="gold-dip-check${check.passed ? " is-passed" : ""}">
+          <span class="gold-dip-check-label">${escapeHtml(check.label)}</span>
+          <span class="gold-dip-check-value">${escapeHtml(currentText)}</span>
+          ${impactChip(check.passed ? "bullish" : "neutral", "", check.passed ? "通过" : "未达")}
+        </div>
+      `;
+    })
+    .join("");
+  return `
+    <div class="gold-dip-checklist">
+      <div class="gold-card-title">加仓确认清单（${passed}/${checks.length} 通过）</div>
+      ${distanceLine}
+      ${rows}
     </div>
   `;
 }
@@ -331,6 +459,7 @@ function renderSpotDca(data) {
           ${renderGateRow("②", "宏观门禁", macroCode, "宏观与流动性风险阻断基础定投")}
         </div>
       </div>
+      ${renderDipChecklist(dip)}
     </article>
   `;
 }
@@ -506,6 +635,7 @@ function renderShell(data) {
     <section class="gold-cockpit-header" aria-label="黄金配置决策概览">
       ${renderHero(data)}
       <section class="gold-workbench-grid">
+        ${renderMarketDirection(data)}
         ${renderSpotDca(data)}
         ${renderContractRef(data)}
       </section>

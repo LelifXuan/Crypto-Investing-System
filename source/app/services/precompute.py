@@ -99,6 +99,16 @@ PAGE_PRIORITY_MATRIX = {
         "secondary": [],
         "related": [],
     },
+    # 2026-10-11（黄金指引批）：此前矩阵缺 gold-allocation 条目，黄金页
+    # refreshGoldCore 发出的 hint（candidates=["analysis"]）被 build_tasks
+    # 静默跳过（status=skipped）——冷缓存下「刷新 XAUT」永远抓不到日线，
+    # workbench 首次冷启动无数据可渲染。analysis 任务经
+    # AnalysisBundleService.refresh_bundle 拉取 XAUT 日线并建指标缓存。
+    "gold-allocation": {
+        "current": [("analysis", "P1")],
+        "secondary": [],
+        "related": [],
+    },
 }
 
 LANE_BY_TASK = {

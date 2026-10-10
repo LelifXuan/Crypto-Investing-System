@@ -1,4 +1,5 @@
 """Static assertions for gold V5 frontend module — analysis-page visual alignment."""
+
 import re
 from pathlib import Path
 
@@ -25,6 +26,7 @@ class TestGoldV5Exports:
         """V5 module must export an `unmount` function — bare word match is
         too loose (a comment like `// unmount this later` would pass)."""
         import re
+
         src = _read(JS_PATH)
         assert re.search(r"export\s+(?:async\s+)?function\s+unmount\b", src), (
             "V5 module must export `unmount` as a function"
@@ -33,6 +35,7 @@ class TestGoldV5Exports:
     def test_includes_ready(self):
         """V5 module must export a `ready` symbol (function or const)."""
         import re
+
         src = _read(JS_PATH)
         assert re.search(
             r"export\s+(?:async\s+)?function\s+ready\b|export\s+const\s+ready\b",
@@ -42,18 +45,25 @@ class TestGoldV5Exports:
 
 class TestGoldV5ChartIds:
     """The six chart cards keep stable IDs for Chart.js subscription."""
+
     def test_price_id(self):
         assert "gold-chart-price" in _read(JS_PATH)
+
     def test_rsi_id(self):
         assert "gold-chart-rsi" in _read(JS_PATH)
+
     def test_bollinger_id(self):
         assert "gold-chart-bollinger" in _read(JS_PATH)
+
     def test_volume_id(self):
         assert "gold-chart-volume" in _read(JS_PATH)
+
     def test_vegas_id(self):
         assert "gold-chart-vegas" in _read(JS_PATH)
+
     def test_macd_id(self):
         assert "gold-chart-macd" in _read(JS_PATH)
+
     def test_drawdown_chart_is_removed(self):
         src = _read(JS_PATH)
         assert "gold-chart-drawdown" not in src
@@ -138,7 +148,7 @@ class TestGoldV5DecisionSummary:
     def test_decision_cards_render_before_chart_grid(self):
         src = _read(JS_PATH)
         workbench = src.index('<section class="gold-workbench-grid">')
-        chart = src.index('${hasChartSeries ? renderChartGrid() : renderChartGridEmptyState(data)}')
+        chart = src.index("${hasChartSeries ? renderChartGrid() : renderChartGridEmptyState(data)}")
         assert workbench < chart
 
     def test_decision_cards_use_compact_summary_structure(self):
@@ -151,6 +161,49 @@ class TestGoldV5DecisionSummary:
         assert "grid-template-columns: repeat(4, minmax(0, 1fr));" in css
 
 
+class TestGoldDirectionCard:
+    """2026-10-11（黄金指引批）：页面必须有市场多空方向结论卡与加仓确认清单。"""
+
+    def test_direction_card_exists_and_leads_grid(self):
+        src = _read(JS_PATH)
+        assert "function renderMarketDirection(" in src
+        grid = src.index('<section class="gold-workbench-grid">')
+        direction = src.index("${renderMarketDirection(data)}", grid)
+        spot = src.index("${renderSpotDca(data)}", grid)
+        assert direction < spot, "方向卡必须是网格第一张卡"
+
+    def test_direction_card_has_no_data_honest_state(self):
+        src = _read(JS_PATH)
+        assert "数据积累中" in src
+        assert 'data-direction="${escapeHtml(direction.direction || "none")}"' in src
+        # 无数据禁止编造方向：verdict 降级为"数据积累中"而不是默认偏多。
+        assert (
+            'impactChip("neutral", "关键输入未就绪时不给方向（不编造结论）", "数据积累中")' in src
+        )
+
+    def test_direction_labels_cover_three_states(self):
+        src = _read(JS_PATH)
+        assert 'DIRECTION_LABELS = { LONG: "偏多", SHORT: "偏空", NEUTRAL: "中性观望" }' in src
+        assert 'LONG: "bullish", SHORT: "bearish", NEUTRAL: "neutral"' in src
+
+    def test_dip_checklist_renders_thresholds_and_distance(self):
+        src = _read(JS_PATH)
+        assert "function renderDipChecklist(" in src
+        assert "加仓确认清单" in src
+        assert "gold-dip-distance" in src
+        assert "还差" in src
+        css = _read(CSS_PATH)
+        assert ".gold-dip-checklist {" in css
+        assert ".gold-direction-card {" in css
+        assert "grid-column: 1 / -1;" in css
+
+    def test_no_policy_today_row_points_to_form(self):
+        src = _read(JS_PATH)
+        assert 'base?.status === "NO_POLICY" && dip?.status === "NO_POLICY"' in src
+        assert "保存策略后" in src
+        assert 'NO_POLICY: "策略未配置"' in src
+
+
 class TestGoldV5VisualLanguage:
     def test_no_emoji(self):
         """V4 had zero emoji by user instruction; V5 keeps that guard.
@@ -159,6 +212,7 @@ class TestGoldV5VisualLanguage:
         tripping the guard.
         """
         import re
+
         src = _read(JS_PATH)
         # Strip // line comments and /* block */ comments so notes can reference
         # emoji codepoints without tripping the scan.
@@ -377,9 +431,7 @@ class TestGoldV5VegasComposition:
     def test_vegas_keeps_all_four_tunnel_rails(self):
         block = self._vegas_block()
         for period in (144, 169, 576, 676):
-            assert f"emaSeries(candles, {period})" in block, (
-                f"VEGAS tunnel must keep EMA{period}"
-            )
+            assert f"emaSeries(candles, {period})" in block, f"VEGAS tunnel must keep EMA{period}"
 
     def test_price_card_still_plots_close(self):
         """Guard the guard: the TREND card must keep the XAUT close series, so

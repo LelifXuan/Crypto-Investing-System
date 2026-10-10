@@ -12976,6 +12976,109 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   align-items: stretch;
   margin-top: 22px;
 }
+/* 2026-10-11（黄金指引批）：市场方向卡横跨两列，作为页面首条结论横幅。 */
+.gold-direction-card {
+  grid-column: 1 / -1;
+}
+.gold-direction-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.gold-direction-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 24px;
+  border-right: 1px solid rgba(196, 188, 168, 0.32);
+}
+.gold-direction-chip .impact-chip {
+  min-height: 40px;
+  font-size: 15px;
+  padding: 8px 16px;
+}
+.gold-direction-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+.gold-direction-drivers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.gold-direction-driver {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.gold-direction-driver-name {
+  flex: 0 0 3.5em;
+  color: var(--ink);
+  font-weight: 640;
+  font-size: 0.92rem;
+}
+.gold-direction-driver-detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gold-direction-note {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+.gold-no-policy-hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+.gold-dip-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(251, 252, 254, 0.5);
+  border: 1px solid rgba(196, 188, 168, 0.32);
+}
+.gold-dip-distance {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+.gold-dip-check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.gold-dip-check-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+.gold-dip-check.is-passed .gold-dip-check-label {
+  color: var(--muted);
+}
+.gold-dip-check-value {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
 .gold-workbench-card {
   padding: 24px;
   display: flex;
@@ -13097,6 +13200,16 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   }
   .gold-workbench-grid {
     grid-template-columns: 1fr;
+  }
+  .gold-direction-layout {
+    grid-template-columns: 1fr;
+  }
+  .gold-direction-verdict {
+    padding-right: 0;
+    border-right: none;
+  }
+  .gold-direction-driver-detail {
+    white-space: normal;
   }
 }
 

@@ -7,6 +7,7 @@ Covers:
 - GET /api/v1/gold/workbench contract (degraded setup_required shape)
 - GET /api/v1/gold/workbench/charts/{snapshot_id} 404 for unknown id
 """
+
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -237,6 +238,14 @@ class TestWorkbenchEndpoint:
         assert "derivatives" in data
         assert "market_scenarios" in data
         assert "source_manifest" in data
+        # 2026-10-11（黄金指引批）：市场方向与加仓确认清单是页面指引的
+        # 组成部分——但方向允许 NEUTRAL：衍生品 LKG 磁盘缓存可在无蜡烛时
+        # 提供一个衍生品票（单票 |score|=1 到不了 LONG/SHORT 阈值）。
+        # 关键契约：无蜡烛时绝不允许 LONG/SHORT。
+        direction = data["market_direction"]["direction"]
+        assert direction in (None, "NEUTRAL")
+        assert isinstance(data["dip_add"].get("confirmation_checks"), list)
+        assert len(data["dip_add"]["confirmation_checks"]) == 5
 
     def test_workbench_chart_token_shows_zero_count_without_session(self):
         with _client() as client:
