@@ -135,14 +135,14 @@ def gate_steps(gate: str) -> list[tuple[str, list[str]]]:
     if gate in {"browser", "all"}:
         steps.extend(
             [
-                ("pages", [sys.executable, "tests/verify_pages.py", "--viewport", "2560x1440"]),
+                ("pages", [sys.executable, "tests/verify_pages.py", "--viewport", "2560x1600"]),
                 (
                     "stress",
                     [
                         sys.executable,
                         "tests/stress_test.py",
                         "--viewport",
-                        "2560x1440",
+                        "2560x1600",
                         "--fixtures",
                     ],
                 ),

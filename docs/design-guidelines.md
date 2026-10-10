@@ -11,7 +11,7 @@
 首次验证暴露的 BTC abort 后旧页面重绘与 timer 重启已修复并补测试，随后全量重跑通过。
 P2 操作核心按 Command → Pin → Resize → URL 验收；这条记录描述 P1 冻结批次，V2.3 页面范围见下方迁移基线。
 
-> 版本 3.5 · 冷灰 / 冷紫 / 蓝灰全站视觉基线（2026-09-09）
+> 版本 3.7 · 冷灰 / 冷紫 / 蓝灰全站视觉基线（2026-09-09；v3.6 2026-10-02 排版与 chip 契约；v3.7 2026-10-11 解耦批——可用态构图、数据面预取契约、视口基线 2560×1600）
 > 适用范围：`source/app/templates/page.html`、`source/app/static/styles.css`、`source/app/static/editorial.css`、`source/app/static/ui/` 与 `source/app/static/pages/`。
 
 ### V2.3 页面迁移基线（2026-08-31）
@@ -486,6 +486,20 @@ backdrop-filter: blur(var(--glass-blur));
 - **后台预热不得挤占首屏**：precompute/hint 类预热任务必须会话级去重并留
   任务间隔（250ms 量级），禁止在首屏窗口连发（冷启动曾一次打出 20 个 hint）；
   重量级请求必须让出事件循环（服务端 `asyncio.to_thread`，PERF-R1）。
+- **可用态构图（v3.7）**：空态/预热态必须撑起视口主区并让状态内容居中，
+  禁止"一小块状态卡 + 整屏死白"（A7）；不渲染空坐标系或空 canvas——
+  数据未到时以等待占位替代（ETF 权益图 A2）；数据骨架的占位高度必须
+  逼近真实内容高度（监控页首组展开后骨架未跟随，实测 CLS 0.276 →
+  预留展开组高度后 0.038）。整页级 flex/min-height 重排必须实测截图，
+  禁止与既有卡片内部布局相互作用产生意外拉伸（BTC hero 首版回退教训）。
+- **数据面预取契约（v3.7）**：切页数据由三层承担——① 服务端 GET 只读
+  已发布快照（strategy/scan、monitoring、analysis、btc-derivatives dashboard、
+  strategy/unified 等，10-80ms），重计算一律走"发布 + 后台 job 重建"；
+  ② 首屏稳定后 idle 数据预取（`scheduleIdleDataPrefetch`，8 页默认视图，
+  client cache 8-300s）；③ 报价类外呼（prefer_live mark、ETF quotes）
+  一律"LKG 立回 + 去重后台刷新"，禁止阻塞任何页面初始渲染链
+  （marks/latest 同步外呼曾实测 1.9s 挂住 analysis 首链）。SPA 切页
+  new_api = 0（默认视图路径）是本契约的 Playwright 验收口径。
 
 ### 7.11 AI 策略机会矩阵与机会排序
 
@@ -589,9 +603,11 @@ TTL→措辞映射表（唯一口径，修改需同步 `core/freshness.js` 注�
 
 ### 11.1 验证视口
 
-- 主视觉基线：**2560×1440（16:9）**。
-- 必测：2560×1440、1280×720、768×1024、390×844。
-- 高屏 cross-check 可补充 2560×1600，但不得替代 2560×1440 基线。
+- 主视觉基线：**2560×1600（16:10，用户实际显示器，2026-10-11 起为准）**。
+- 必测：2560×1600、1280×720、768×1024、390×844。
+- 2560×1440 降级复核可补充；`verify_pages.py --viewport 2560x1600` 为
+  门禁口径（`run_verification.py` 已同步）。AGENTS §六.1 的 2560×1440
+  表述待下一轮工程规范 review 对齐。
 
 ### 11.2 关键断点
 
@@ -780,6 +796,7 @@ TTL→措辞映射表（唯一口径，修改需同步 `core/freshness.js` 注�
 | `PERF_UX_PROBE_REPORT.md` | 性能与体验探针（冷启动 / 切页 / 逐区域归因） |
 | `PERF_UX_REMEDIATION_REPORT.md` | 性能整改执行记录（Before/After 与挂起项） |
 | `PERF_PENDING_ITEMS_CLOSURE.md` | 挂起项收口（P0b/资产瘦身/预载/设计项/flake 取证） |
+| `../../reports/frontend-audit-20261011/` | 解耦批前后探针对比（冷启动/SPA new_api/视觉走查截图；v3.7 依据） |
 
 ---
 

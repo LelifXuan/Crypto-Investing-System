@@ -1,5 +1,35 @@
 # CHANGELOG
 
+## 2026-10-11 批次：前端解耦与体验优化（应用版本仍为 `2.3.1`）
+
+依据 Playwright 实机诊断（`reports/frontend-audit-20261011/`：11 页冷启动探针、SPA 切页网络捕获、启动窗口测量、8 页视觉走查）执行四批优化，设计手册更新至 v3.7。
+
+### 解耦（批 1-3）
+
+- **BTC 衍生品仪表盘改发布/订阅**：此前每次访问 GET 都在请求路径全量重建（1.6s 级 CPU，从不读发布快照）。现在构建后发布 `page_snapshot_cache`（变体参数全量进 key，TTL 120s），GET 读发布快照优先（fresh 直读、stale 先 LKG 并入队去重后台重建、missing 才构建并发布）；`BtcDerivativesDashboardResponse` 增加 `cache_state`。真实浏览器流程实测闭环：warming → 自动刷新 job → 实时收集 → 构建 → 发布 → 重读命中。
+- **黄金图表内容寻址**：workbench GET 此前每次铸造随机 `snapshot_id`，图表 URL 永不重复、客户端缓存永不命中；改为按 K 线内容 hash 寻址，K 线未变则 URL 稳定，切页零请求。
+- **ETF simulation 维持服务端 memo**（确定性回放 + 10min memo 即正确缓存层级），由下方预取补首访。
+- **切页数据预取**：`main.js` 新增 `scheduleIdleDataPrefetch`——首屏稳定后按页把 8 个页面默认视图的已发布快照在空闲槽拉进客户端缓存（参数稳定才入列；payload 由用户输入构成的 ETF simulation 与 ttl=0 的 strategy/scan 不预取）。**实测 9/9 页 SPA 切页 new_api = 0**（此前每页 1-5 个请求）。
+- **实时外呼出链**：`GET /market-prices/marks/latest?prefer_live=true` 不再在请求路径同步外呼 Gate.io（启动窗口实测 1.9s、曾挂住 analysis 页初始链）——新增零外呼 `MarketService.get_lkg_mark`（WS 缓存 + DB LKG 立回），过期时端点安排去重后台刷新（`persist_live` 语义保留）；`get_best_mark` 同步语义不变（策略价格 guard 仍依赖）。ETF quotes 已有 stale→后台刷新语义，未改。
+
+### 视觉修缮（批 4，逐项截图验证）
+
+- **A1** ETF 权益 caption 兜底：预热态渲染原始 `undefined`（`覆盖 undefined → undefined`）改为显式"—"。
+- **A2** ETF 空图卡：历史未就绪时 460px 空白 canvas 改为居中等待占位（与摘要卡共用 `_equityHistoryMissing` 口径）。
+- **A3** 形态结构页右侧摘要卡：纯空白卡改为 shimmer 骨架（数据到达前）。
+- **A5** 监控「宏观指标明细」首组默认展开（其余折叠、用户偏好保留），首屏即见真实指标卡；同步把冷壳骨架加高至逼近内容高度——**CLS 0.276 → 0.038**（预算 <0.1）。
+- **A6** 监控摘要模块格主结论文本着语义色（仅文本色，不加底色/边框）。
+- **A7** 可用态构图：市场事件空态居中撑高、BTC warming 面板定高居中；AI 策略页经实测回退整页 flex 方案（editorial.css 已有满高规则，重复添加产生 hero 拉伸副作用），遗留待满载走查（U6）。
+- **A8** 黄金 CHARTS 空态条带满宽居中（原掉进两列网格左列留整条死空间）。
+- A4（顶栏语义）经复核撤销——10-02 UI3-HIER-001 已做结论/覆盖度分层，本轮为读图误判。
+
+### 门禁与口径
+
+- 验证视口基线更新为 **2560×1600**（用户实际显示器；`run_verification.py` 两个门禁步骤已同步，设计手册 §11.1 v3.7 记录，AGENTS §六.1 对齐留待工程规范 review）。
+- 终验同版全过：全量 pytest **2348 passed、3 skipped、0 failed**；Playwright **11/11 冷启动、10/10 SPA**（2560×1600）；压力 **8 场景 8 PASS**；改动范围 Ruff/format/compileall/64 JS 语法通过；验证实例与临时库已回收。
+- 设计手册 **v3.7**：§7.10 可用态构图规范 + 数据面预取契约（三层：发布快照读 / idle 预取 / 外呼 LKG 立回，验收口径 SPA new_api=0）、§11.1 视口基线、§16 索引。
+- 遗留：真实满载视觉走查（U6，需用户环境数据）；strategy 空态页尾留白待满载核对。
+
 ## 2026-10-11 批次：E9 策略冷读任务跟踪（应用版本仍为 `2.3.1`）
 
 - `/strategy/unified` 冷读/发布边界对齐 AGENTS §九：冷缓存、stale 与强制刷新统一返回 targeted rebuild job 回执（`refresh_job`：job ID / 状态 / 轮询间隔 / error），同一品种重复请求经稳定 dedupe key 复用同一活动任务；stale 先服务 LKG 再后台重建；`force=true` 不再在 GET 内同步执行 10-18s 全量重算，也不再用 writer session 承载纯读请求——重建任务读会话构建、短 writer 会话发布，writer 锁只覆盖一次 upsert。
