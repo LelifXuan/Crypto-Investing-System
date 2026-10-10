@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 2026-10-11 批次：新闻事件页翻译提效与信息源扩展（应用版本仍为 `2.3.1`）
+
+翻译"效率"问题的实机归因（任务级堆栈 dump + 写锁持有者追踪）最终定位为一整条 **§九.4 写锁违规链 + 一处自死锁**，而非翻译本身慢——翻译 worker 在 writer session 内做 LLM 网络调用只是链条第一环。全部修复后冷实例端到端实测：**130 条事件翻译积压从启动起 ~9 分钟稳定排空（0.4-0.6 条/s），全程无停滞**；旧路径约 0.1 条/s 且因下述死锁周期性全局卡死。
+
+- **自死锁（最深根因）**：`writer_session` 的 asyncio.Lock 不可重入，而 precompute worker 外层持锁执行任务、任务内部（如 BTC `_publish_dashboard`）再开写会话 = 自己等自己；180s 任务超时取消后换下一个任务再死锁，表现为全局写锁被无限期占住。修复：`writer_session` 支持任务本地可重入（嵌套复用外层会话与锁，commit/rollback 归最外层）。
+- **四处持锁违规逐个收口**：① 翻译 worker 批量读走读会话、翻译在锁外并发（共享 httpx client）、写合并进一次短写会话（含 backlog 扫描与 inflight 回收泄漏修复）；② feed worker 不再外层持锁跨 8 源网络同步，改按源短写会话；③ indicator monitor 轻量刷新改"读会话判定过期 + 每阶段短写会话 + 阶段级 wait_for 上界"；④ precompute 单任务加 180s wait_for 上界（合法长任务实测 10-60s）。db.py 新增写锁等待日志（>2s）与持有者追踪，作为 §九.4 常驻观测。
+- **翻译吞吐**：标题/摘要并行翻译（原串行 2 网络往返）；腾讯 TMT 增加进程级 QPS 门（0.22s 间距 ≈ 4.5 QPS，免费档 5 QPS 之下）杜绝 429 → 5 分钟退避的吞吐崩塌（429 退避同步缩短为 30s）；批次 6→12、并发 2→4。
+- **信息源扩展**：新增 4 源——**美联储官方新闻稿**（`federalreserve.gov/feeds/press_all.xml`，official 级 macro 源）、**Blockworks**（Atom）、**NewsBTC**、**U.Today**，全部直连可达实测（curl 200），源目录 4→8。CoinDesk/CryptoSlate 因 Cloudflare 挑战、Odaily/BlockBeats RSS 已失效落选；PANews RSS 全路径失效（返回 SPA 落地页）已显式停用并注明原因，不再静默产出 0 条。
+- **Playwright 实机验证**：市场事件页渲染 6 源卡片（含全部 4 新源）、零 pageerror；"开启中文翻译"开关后标题/摘要全量中文（美联储条目译文质量正常）；截图归档。
+- 门禁：events/translation 全套 53 项 + workbench/btc 回归 66 项 + 新增效率守卫（QPS 门时序、翻译并行度、worker/feed/indicator 会话纪律静态守卫）全过；verify_pages 全量 11 页 + SPA 10 页 0 失败；ruff 0 错。验证实例已回收，`cftc/gold_history.json` 运行时污染已还原。
+
 ## 2026-10-11 批次：黄金配置页交易指引补全（应用版本仍为 `2.3.1`）
 
 用户反馈：页面用了很久从未给出多空与加仓判断。实机归因（验证实例 + Playwright 抓取 `/gold/workbench` + 浏览器截图）确认三个根因，全部修复后真实数据端到端验证：**XAUT 4185.09 / MA50 4338.50 / MA200 4371.92 → 方向卡输出「偏空 · 置信度中 · 净票 -2/3」**（趋势空头排列 + 动量偏弱，衍生品票缺失如实标注），加仓确认清单显示 1/5 通过（RSI14 39.3 ≤ 40 已达标）。

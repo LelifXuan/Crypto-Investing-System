@@ -91,7 +91,10 @@ def _should_start_worker(name: str) -> bool:
         return False
     if profile == "desktop_light":
         enabled = {
-            "indicator_monitor", "precompute", "market_event_translation", "market_events_feed"
+            "indicator_monitor",
+            "precompute",
+            "market_event_translation",
+            "market_events_feed",
         }
         return name in enabled
     if profile == "desktop_full":
@@ -189,6 +192,7 @@ async def lifespan(app: FastAPI):
         ("market_event_translation", "market_event_translation"),
         ("precompute", "precompute"),
     ]
+
     async def start_workers() -> None:
         for profile_key, worker_name in worker_names:
             if _should_start_worker(profile_key):

@@ -13,12 +13,18 @@ from app.services.indicator_monitoring import IndicatorMonitoringService
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
 STALE_REFRESH_MAX_AGE = timedelta(days=1)
+# §九.4 锁跨度上界（2026-10-11 翻译提效批）：阶段内 provider 挂起（如
+# DefiLlama / 技术指标源无内层超时）时，wait_for 强制取消并释放 writer
+# session——写锁最久被单个阶段占用这么久，不会无限期饿死翻译/事件/策略写入。
+MACRO_SYNC_PHASE_TIMEOUT_SECONDS = 180
+ONCHAIN_SYNC_PHASE_TIMEOUT_SECONDS = 120
+TECHNICAL_SYNC_PHASE_TIMEOUT_SECONDS = 90
 
 
 class IndicatorMonitorWorker:
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
-        self._stopping = asyncio.Event()
+        self._stopping: asyncio.Event | None = None
 
     async def start(self) -> None:
         if not settings.monitoring_scheduler_enabled or self._task is not None:
@@ -26,26 +32,28 @@ class IndicatorMonitorWorker:
         async with db_manager.writer_session() as session:
             service = IndicatorMonitoringService(MarketRepository(session))
             await service.seed_defaults()
-        self._stopping.clear()
+        self._stopping = asyncio.Event()
         self._task = asyncio.create_task(self._run_loop(), name="indicator-monitor-worker")
 
     async def stop(self) -> None:
         if self._task is None:
             return
-        self._stopping.set()
+        if self._stopping is not None:
+            self._stopping.set()
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._task
         self._task = None
+        self._stopping = None
 
     async def _run_loop(self) -> None:
-        while not self._stopping.is_set():
+        while self._stopping is not None and not self._stopping.is_set():
             try:
-                async with db_manager.writer_session() as session:
-                    service = IndicatorMonitoringService(MarketRepository(session))
-                    if settings.worker_profile.lower() == "desktop_light":
-                        await self._run_lightweight_refresh(service)
-                    else:
+                if settings.worker_profile.lower() == "desktop_light":
+                    await self._run_lightweight_refresh()
+                else:
+                    async with db_manager.writer_session() as session:
+                        service = IndicatorMonitoringService(MarketRepository(session))
                         await service.run_due_policies(datetime.now(timezone.utc))
             except asyncio.CancelledError:
                 raise
@@ -58,49 +66,95 @@ class IndicatorMonitorWorker:
             )
             await asyncio.sleep(sleep_seconds)
 
-    async def _run_lightweight_refresh(self, service: IndicatorMonitoringService) -> None:
-        now = datetime.now(timezone.utc)
-        repository = service.repository
+    async def _run_lightweight_refresh(self) -> None:
+        """desktop_light 周期刷新（§九.4 会话边界，2026-10-11 翻译提效批）。
 
-        macro_latest = await repository.list_indicator_observations(category="macro", limit=1)
+        此前整轮刷新（macro 网络同步 + onchain 网络同步 + 逐品种 technical
+        网络同步）包在同一个 writer session 里，冷库首轮把全局写锁持有数
+        分钟——翻译落库、事件入库、策略审计写入全部排队饿死。现在过期判定
+        走读会话，每个同步阶段用独立短 writer session，锁跨度收敛到单阶段
+        （秒级），阶段之间锁必然释放。
+        """
+        now = datetime.now(timezone.utc)
+        async with db_manager.session() as session:
+            repository = MarketRepository(session)
+            macro_latest = await repository.list_indicator_observations(category="macro", limit=1)
+            onchain_latest = await repository.list_indicator_observations(
+                category="onchain", limit=1
+            )
+            stale_instruments = await self._stale_instruments(repository, now)
+
         if not macro_latest or self._is_stale(macro_latest[0].observation_ts, now):
             logger.info("indicator monitor lightweight refresh: syncing macro observations")
             try:
-                await service.sync_macro()
+                async with db_manager.writer_session() as session:
+                    await IndicatorMonitoringService(MarketRepository(session)).sync_macro()
             except Exception as exc:  # pragma: no cover
                 logger.warning("indicator monitor lightweight refresh: macro sync failed: %s", exc)
 
-        onchain_latest = await repository.list_indicator_observations(category="onchain", limit=1)
         if not onchain_latest or self._is_stale(onchain_latest[0].observation_ts, now):
             logger.info("indicator monitor lightweight refresh: syncing on-chain observations")
             try:
-                await service.sync_onchain()
+
+                async def _onchain_phase() -> None:
+                    async with db_manager.writer_session() as session:
+                        await IndicatorMonitoringService(MarketRepository(session)).sync_onchain()
+
+                await asyncio.wait_for(_onchain_phase(), timeout=ONCHAIN_SYNC_PHASE_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "indicator monitor lightweight refresh: on-chain sync phase timed out "
+                    "(writer session released)"
+                )
             except Exception as exc:  # pragma: no cover
                 logger.warning(
                     "indicator monitor lightweight refresh: on-chain sync failed: %s", exc
                 )
 
-        instruments = await repository.list_instruments()
-        for instrument in instruments:
+        for instrument_id in stale_instruments:
+            logger.info(
+                "indicator monitor lightweight refresh: syncing technical observations for %s",
+                instrument_id,
+            )
+            try:
+
+                async def _technical_phase(instrument_id: str) -> None:
+                    async with db_manager.writer_session() as session:
+                        service = IndicatorMonitoringService(MarketRepository(session))
+                        await service.sync_technical(instrument_id)
+
+                await asyncio.wait_for(
+                    _technical_phase(instrument_id),
+                    timeout=TECHNICAL_SYNC_PHASE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "indicator monitor lightweight refresh: technical sync timed out for %s "
+                    "(writer session released)",
+                    instrument_id,
+                )
+            except Exception as exc:  # pragma: no cover
+                logger.warning(
+                    "indicator monitor lightweight refresh: technical sync failed for %s: %s",
+                    instrument_id,
+                    exc,
+                )
+
+    @staticmethod
+    async def _stale_instruments(repository: MarketRepository, now: datetime) -> list[str]:
+        stale: list[str] = []
+        for instrument in await repository.list_instruments():
             technical_latest = await repository.list_indicator_observations(
                 category="technical",
                 instrument_id=instrument.instrument_id,
                 limit=1,
             )
-            if technical_latest and not self._is_stale(technical_latest[0].observation_ts, now):
+            if technical_latest and not IndicatorMonitorWorker._is_stale(
+                technical_latest[0].observation_ts, now
+            ):
                 continue
-            logger.info(
-                "indicator monitor lightweight refresh: syncing technical observations for %s",
-                instrument.instrument_id,
-            )
-            try:
-                await service.sync_technical(instrument.instrument_id)
-            except Exception as exc:  # pragma: no cover
-                logger.warning(
-                    "indicator monitor lightweight refresh: technical sync failed for %s: %s",
-                    instrument.instrument_id,
-                    exc,
-                )
+            stale.append(instrument.instrument_id)
+        return stale
 
     @staticmethod
     def _is_stale(ts: datetime, now: datetime) -> bool:

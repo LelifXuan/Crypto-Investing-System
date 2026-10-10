@@ -92,9 +92,7 @@ class Settings(BaseSettings):
 
     market_data_provider: str = Field(default="gateio", alias="MARKET_DATA_PROVIDER")
     market_data_prefer_live: bool = Field(default=False, alias="MARKET_DATA_PREFER_LIVE")
-    btc_derivatives_timeout_seconds: int = Field(
-        default=8, alias="BTC_DERIVATIVES_TIMEOUT_SECONDS"
-    )
+    btc_derivatives_timeout_seconds: int = Field(default=8, alias="BTC_DERIVATIVES_TIMEOUT_SECONDS")
     btc_derivatives_live_enabled: bool = Field(
         default=True,
         alias="BTC_DERIVATIVES_LIVE_ENABLED",
@@ -191,11 +189,15 @@ class Settings(BaseSettings):
         alias="MARKET_EVENTS_TRANSLATION_POLL_SECONDS",
     )
     market_events_translation_batch_size: int = Field(
-        default=6,
+        # 2026-10-11（翻译提效批）：6 → 12。批次吞吐受 provider QPS 门
+        # （0.22s/请求 ≈ 4.5 QPS）保护；12 条 × 2 文本 ≈ 5.3s/批。
+        default=12,
         alias="MARKET_EVENTS_TRANSLATION_BATCH_SIZE",
     )
     market_events_translation_concurrency: int = Field(
-        default=2,
+        # 2 → 4：事件级并发（每事件 title+summary 两路并行），实际 API
+        # 节奏由腾讯 provider 的 QPS 门统一排队的，突发不会越过免费档。
+        default=4,
         alias="MARKET_EVENTS_TRANSLATION_CONCURRENCY",
     )
     market_events_translation_retry_delay_seconds: int = Field(
@@ -273,9 +275,7 @@ class Settings(BaseSettings):
     glassnode_api_key: str = Field(default="", alias="GLASSNODE_API_KEY")
     # Optional paid-data providers. API keys are loaded from the env file.
     tiingo_api_key: str = Field(default="", alias="TIINGO_API_KEY")
-    openexchangerates_app_id: str = Field(
-        default="", alias="OPENEXCHANGERATES_APP_ID"
-    )
+    openexchangerates_app_id: str = Field(default="", alias="OPENEXCHANGERATES_APP_ID")
     # 2026-08: added so SecretLoader can read these from settings — without the
     # fields pydantic's extra="ignore" drops the .env values and the providers
     # report AuthMissing even when the key is present (usd_cny had no source).
@@ -302,9 +302,7 @@ class Settings(BaseSettings):
     # How often the precompute worker re-enqueues low-priority hints for all
     # instruments × critical page/timeframe combos, keeping caches warm independently
     # of page visits.  Set to 0 to disable periodic refresh entirely.
-    cache_refresh_scan_seconds: int = Field(
-        default=120, alias="CACHE_REFRESH_SCAN_SECONDS"
-    )
+    cache_refresh_scan_seconds: int = Field(default=120, alias="CACHE_REFRESH_SCAN_SECONDS")
     # 兜底 TTL（当调用方未传入 timeframe 时使用）。
     # 对于 analysis/structure 等页面，实际 TTL 由 expires_at_for_page() 按 timeframe 动态决定。
     page_snapshot_analysis_ttl_seconds: int = Field(

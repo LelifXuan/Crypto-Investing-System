@@ -5,7 +5,6 @@ import contextlib
 import logging
 
 from app.core.config import settings
-from app.core.db import db_manager
 from app.repositories.market_repository import MarketRepository
 from app.services.market_events_feed import MarketEventFeedService
 
@@ -33,9 +32,11 @@ class MarketEventFeedWorker:
         self._task = None
 
     async def run_once(self) -> int:
-        async with db_manager.writer_session() as session:
-            service = MarketEventFeedService(MarketRepository(session))
-            return await service.sync_default_feeds()
+        # 2026-10-11（翻译提效批）：不再外层持有 writer session——
+        # sync_default_feeds 内部按源使用短写会话（§九.4），网络抓取全程无锁。
+        # repository 仅保留构造签名兼容，同步路径自己管理会话。
+        service = MarketEventFeedService(MarketRepository(None))
+        return await service.sync_default_feeds()
 
     async def _run_loop(self) -> None:
         while not self._stopping.is_set():

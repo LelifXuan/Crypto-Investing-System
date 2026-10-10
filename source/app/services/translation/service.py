@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import time
@@ -59,9 +60,20 @@ class MarketEventTranslationService:
         self.target_language = settings.market_events_translation_target_lang
         self.source_language = "en"
 
-    def _mark_provider_backoff(self, reason: str, *, seconds: int = 300) -> None:
-        if "429" in str(reason) or "too many" in str(reason).lower():
+    def _mark_provider_backoff(self, reason: str, *, seconds: int = 30) -> bool:
+        # 2026-10-11（翻译提效批）：429 退避 300s → 30s。免费档限流窗口
+        # 秒级即恢复；此前一次 429 会让整个 provider 停摆 5 分钟，是吞吐
+        # 瓶颈之一。返回是否真的进入退避（供测试断言）。
+        text = str(reason).lower()
+        if (
+            "429" in text
+            or "too many" in text
+            or "requestlimitexceeded" in text
+            or "limitexceeded" in text
+        ):
             self._provider_backoff_until[self.provider] = time.monotonic() + seconds
+            return True
+        return False
 
     def _provider_in_backoff(self) -> bool:
         until = self._provider_backoff_until.get(self.provider, 0)
@@ -79,7 +91,9 @@ class MarketEventTranslationService:
     def should_translate_content(cls, title: str | None, summary: str | None) -> bool:
         return cls.looks_like_english(title) or cls.looks_like_english(summary)
 
-    def needs_translation(self, payload: dict | None, title: str | None, summary: str | None) -> bool:
+    def needs_translation(
+        self, payload: dict | None, title: str | None, summary: str | None
+    ) -> bool:
         if not self.enabled or self.provider in {"none", "disabled"}:
             return False
         payload = dict(payload or {})
@@ -106,7 +120,9 @@ class MarketEventTranslationService:
     def build_initial_payload(
         self, existing_payload: dict | None, title: str | None, summary: str | None
     ) -> dict:
-        status = "pending" if self.needs_translation(existing_payload, title, summary) else "skipped"
+        status = (
+            "pending" if self.needs_translation(existing_payload, title, summary) else "skipped"
+        )
         if not self.enabled:
             status = "disabled"
         bundle = TranslationBundle(
@@ -155,7 +171,12 @@ class MarketEventTranslationService:
             texts = [original_title]
             if original_summary:
                 texts.append(original_summary)
-            translated = [await self.translate_text(item, client=client) for item in texts]
+            # 2026-10-11（翻译提效批）：标题与摘要并行翻译。此前串行 await，
+            # 每条事件要等 2 个网络往返；腾讯 TextTranslate 单请求单文本，
+            # 并行后单事件延迟 ≈ 一次请求耗时。
+            translated = list(
+                await asyncio.gather(*(self.translate_text(item, client=client) for item in texts))
+            )
             translated_title = translated[0] if len(translated) > 0 else original_title
             translated_summary = translated[1] if len(translated) > 1 else original_summary
             return TranslationBundle(

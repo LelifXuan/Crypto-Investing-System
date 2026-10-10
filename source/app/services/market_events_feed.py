@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 import httpx
 
 from app.core.config import settings
+from app.core.db import db_manager
 from app.db.models.market import MarketEvent, MarketEventInstrument
 from app.repositories.market_repository import MarketRepository
 from app.services.market_event_sources import (
@@ -50,14 +51,20 @@ class MarketEventFeedService:
         self.translator = MarketEventTranslationService(enabled=True)
 
     async def sync_default_feeds(self) -> int:
+        # 2026-10-11（翻译提效批）：写会话纪律重构（§九.4）。此前调用方
+        # （feed worker run_once）把整个 8 源网络同步包在一个 writer session
+        # 里——单源抓取最慢 10s × 8 源 + 逐条入库，写锁被持有数分钟，
+        # 翻译落库 / 事件查询写入全部排队饿死。现在：品种目录一次性读会话
+        # 读取；每源抓取（无锁）后用一次短 writer session 批量入库。
         total = 0
         translation_queue: list[str] = []
         queued_ids: set[str] = set()
+        async with db_manager.session() as session:
+            instruments = await MarketRepository(session).list_instruments()
         async with httpx.AsyncClient(
             timeout=settings.gateio_timeout_seconds,
             follow_redirects=True,
         ) as client:
-            instruments = await self.repository.list_instruments()
             for source in self.sources:
                 if source.access_mode not in {"rss", "atom", "rss_or_atom", "html"}:
                     continue
@@ -70,52 +77,67 @@ class MarketEventFeedService:
                         exc,
                     )
                     continue
-                for entry in entries:
-                    payload_json = self.translator.build_initial_payload(
-                        {
-                            "link": entry.link,
-                            "source_id": entry.source_id,
-                            "official_priority": source.official_priority,
-                            "access_confidence": source.access_confidence,
-                            "importance": entry.importance,
-                            "tags": entry.tags,
-                            "feed_url": source.entry_url,
-                        },
-                        entry.title,
-                        entry.summary,
-                    )
-                    saved_event = await self.repository.add_market_event(
-                        MarketEvent(
-                            event_id=self._event_id(entry),
-                            category=entry.category,
-                            title=self._clean_text(entry.title),
-                            summary=self._clean_text(entry.summary),
-                            source=entry.source,
-                            reliability=entry.reliability,
-                            ts_event=entry.published_at,
-                            payload_json=payload_json,
-                        )
-                    )
-                    await self.repository.add_market_event_links(
-                        [
-                            MarketEventInstrument(
-                                event_id=saved_event.event_id,
-                                instrument_id=item,
-                            )
-                            for item in self._match_instruments(entry, instruments)
-                        ]
-                    )
-                    if saved_event.event_id not in queued_ids and self.translator.needs_translation(
-                        saved_event.payload_json,
-                        saved_event.title,
-                        saved_event.summary,
-                    ):
-                        translation_queue.append(saved_event.event_id)
-                        queued_ids.add(saved_event.event_id)
+                if not entries:
+                    continue
+                saved_ids = await self._persist_entries(source, entries, instruments)
+                for event_id, payload_json, title, summary in saved_ids:
                     total += 1
+                    if event_id not in queued_ids and self.translator.needs_translation(
+                        payload_json, title, summary
+                    ):
+                        translation_queue.append(event_id)
+                        queued_ids.add(event_id)
         if translation_queue:
             await market_event_translation_worker.enqueue_event_ids(translation_queue)
         return total
+
+    async def _persist_entries(
+        self,
+        source: MarketEventSource,
+        entries: list[FeedEntry],
+        instruments: list[Any],
+    ) -> list[tuple[str, dict, str, str]]:
+        """把一个源的全部条目写进一次短 writer session（§九.4：锁内无网络）。"""
+        saved: list[tuple[str, dict, str, str]] = []
+        async with db_manager.writer_session() as session:
+            repo = MarketRepository(session)
+            for entry in entries:
+                payload_json = self.translator.build_initial_payload(
+                    {
+                        "link": entry.link,
+                        "source_id": entry.source_id,
+                        "official_priority": source.official_priority,
+                        "access_confidence": source.access_confidence,
+                        "importance": entry.importance,
+                        "tags": entry.tags,
+                        "feed_url": source.entry_url,
+                    },
+                    entry.title,
+                    entry.summary,
+                )
+                saved_event = await repo.add_market_event(
+                    MarketEvent(
+                        event_id=self._event_id(entry),
+                        category=entry.category,
+                        title=self._clean_text(entry.title),
+                        summary=self._clean_text(entry.summary),
+                        source=entry.source,
+                        reliability=entry.reliability,
+                        ts_event=entry.published_at,
+                        payload_json=payload_json,
+                    )
+                )
+                await repo.add_market_event_links(
+                    [
+                        MarketEventInstrument(
+                            event_id=saved_event.event_id,
+                            instrument_id=item,
+                        )
+                        for item in self._match_instruments(entry, instruments)
+                    ]
+                )
+                saved.append((saved_event.event_id, payload_json, entry.title, entry.summary))
+        return saved
 
     async def _fetch_feed(
         self,

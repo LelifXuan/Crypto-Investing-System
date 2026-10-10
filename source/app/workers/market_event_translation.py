@@ -5,6 +5,8 @@ import contextlib
 import logging
 import time
 
+import httpx
+
 from app.core.config import settings
 from app.core.db import db_manager
 from app.db.models.market import MarketEvent
@@ -138,7 +140,9 @@ class MarketEventTranslationWorker:
 
     async def _load_backlog_batch(self) -> list[str]:
         translator = MarketEventTranslationService(enabled=True)
-        async with db_manager.writer_session() as session:
+        # 2026-10-11（翻译提效批）：backlog 扫描是纯读，走读会话——
+        # writer session 只保留给真正的写入边界（§九.4）。
+        async with db_manager.session() as session:
             repo = MarketRepository(session)
             events = await repo.list_market_events(
                 limit=settings.market_events_translation_batch_size * 3
@@ -153,61 +157,77 @@ class MarketEventTranslationWorker:
         return pending[: settings.market_events_translation_batch_size]
 
     async def _translate_event_ids(self, event_ids: list[str]) -> int:
-        semaphore = asyncio.Semaphore(max(1, settings.market_events_translation_concurrency))
-        text_cache: dict[tuple[str, str], str] = {}
-
-        async def translate_one(event_id: str) -> bool:
-            async with semaphore:
-                async with db_manager.writer_session() as session:
-                    repo = MarketRepository(session)
-                    translator = MarketEventTranslationService(enabled=True)
+        # 2026-10-11（翻译提效批）：读写分离 + 锁外翻译。
+        # 此前每个事件在 writer_session 内完成「读 → LLM 网络调用（每文本
+        # 超时 10s）→ 写」，翻译期间持有 SQLite 全局写锁，翻译批次会拖住
+        # 全应用写入。现在：批量读走读会话 → 翻译在锁外并发执行（共享
+        # httpx client + 并发闸）→ 结果合并进一次短 writer session 落库。
+        translator = MarketEventTranslationService(enabled=True)
+        try:
+            async with db_manager.session() as session:
+                repo = MarketRepository(session)
+                events = []
+                for event_id in event_ids:
                     event = await repo.get_market_event(event_id)
                     if event is None or not translator.needs_translation(
                         event.payload_json, event.title, event.summary
                     ):
-                        return False
-                    original_translate_text = translator.translate_text
+                        continue
+                    events.append(event)
+            if not events:
+                return 0
 
-                    async def cached_translate_text(text: str, *, client):  # noqa: ANN001
-                        cache_key = (translator.target_language, text.strip())
-                        if cache_key in text_cache:
-                            return text_cache[cache_key]
-                        translated = await original_translate_text(text, client=client)
-                        text_cache[cache_key] = translated
-                        return translated
+            semaphore = asyncio.Semaphore(max(1, settings.market_events_translation_concurrency))
 
-                    translator.translate_text = cached_translate_text
+            async def translate_one(event: MarketEvent):
+                async with semaphore:
                     bundle = await translator.translate_event_texts(
                         event.title,
                         event.summary,
                         event_id=event.event_id,
+                        client=shared_client,
                     )
-                    payload_json = translator.build_payload(event.payload_json, bundle)
-                    await repo.add_market_event(
-                        MarketEvent(
-                            event_id=event.event_id,
-                            category=event.category,
-                            title=event.title,
-                            summary=event.summary,
-                            source=event.source,
-                            reliability=event.reliability,
-                            ts_event=event.ts_event,
-                            payload_json=payload_json,
-                        )
-                    )
-                    return bundle.translation_status == "translated"
+                    return event, bundle
 
-        results = await asyncio.gather(
-            *(translate_one(event_id) for event_id in event_ids), return_exceptions=True
-        )
-        translated = 0
-        for event_id, result in zip(event_ids, results, strict=False):
-            self._inflight_ids.discard(event_id)
-            if isinstance(result, Exception):  # pragma: no cover
-                self._log_failure(result)
-                continue
-            translated += int(bool(result))
-        return translated
+            async with httpx.AsyncClient(
+                timeout=settings.market_events_translation_timeout_seconds
+            ) as shared_client:
+                results = await asyncio.gather(
+                    *(translate_one(event) for event in events), return_exceptions=True
+                )
+
+            updates: list[MarketEvent] = []
+            translated = 0
+            for event, result in zip(events, results, strict=False):
+                if isinstance(result, BaseException):  # pragma: no cover
+                    self._log_failure(result)
+                    continue
+                _event, bundle = result
+                if bundle.translation_status == "translated":
+                    translated += 1
+                updates.append(
+                    MarketEvent(
+                        event_id=event.event_id,
+                        category=event.category,
+                        title=event.title,
+                        summary=event.summary,
+                        source=event.source,
+                        reliability=event.reliability,
+                        ts_event=event.ts_event,
+                        payload_json=translator.build_payload(event.payload_json, bundle),
+                    )
+                )
+            if updates:
+                async with db_manager.writer_session() as session:
+                    repo = MarketRepository(session)
+                    for item in updates:
+                        await repo.add_market_event(item)
+            return translated
+        finally:
+            # inflight 回收覆盖全部输入 id：被 needs_translation 过滤掉的事件
+            # 此前不回收，泄漏后会挡住队列路径的重翻译。
+            for event_id in event_ids:
+                self._inflight_ids.discard(event_id)
 
     def _log_failure(self, error: Exception) -> None:
         now = time.monotonic()

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
+import time
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
@@ -16,6 +18,20 @@ class TencentTmtTranslationProvider:
     service = "tmt"
     action = "TextTranslate"
     version = "2018-03-21"
+
+    # 2026-10-11（翻译提效批）：进程级 QPS 门。免费档上限 5 QPS，此前无
+    # 限速——并发批次会突发超限触发 429，再被服务层 5 分钟退避放大成停摆。
+    # 请求前按最小时距预约槽位（锁内只做排队，网络请求在锁外发出），
+    # 稳定压在 4.5 QPS。
+    MIN_INTERVAL_SECONDS = 0.22
+    _gate: asyncio.Lock | None = None
+    _next_slot_at: float = 0.0
+
+    @classmethod
+    def _gate_for(cls) -> asyncio.Lock:
+        if cls._gate is None:
+            cls._gate = asyncio.Lock()
+        return cls._gate
 
     async def translate_many(
         self,
@@ -47,6 +63,7 @@ class TencentTmtTranslationProvider:
         target_language: str,
         client: httpx.AsyncClient,
     ) -> str:
+        await self._reserve_rate_slot()
         payload = {
             "SourceText": text,
             "Source": self._language_code(source_language),
@@ -65,6 +82,15 @@ class TencentTmtTranslationProvider:
             raise RuntimeError(code)
         translated = str(result.get("TargetText") or "").strip()
         return translated or text
+
+    @classmethod
+    async def _reserve_rate_slot(cls) -> None:
+        """预约下一个可发请求的时间槽；等待在锁内，请求本身在锁外。"""
+        async with cls._gate_for():
+            wait = cls._next_slot_at - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            cls._next_slot_at = max(time.monotonic(), cls._next_slot_at) + cls.MIN_INTERVAL_SECONDS
 
     def _signed_headers(self, body: str) -> dict[str, str]:
         endpoint = settings.tencent_tmt_endpoint

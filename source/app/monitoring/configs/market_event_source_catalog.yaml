@@ -49,5 +49,58 @@ sources:
     access_confidence: high
     poll_interval_sec: 1800
     item_limit: 25
+    enabled: false  # 2026-10-11: RSS 已失效（/zh/rss 与 /rss 均返回 SPA 落地页），不再静默产出 0 条
+
+  # 2026-10-11（事件源扩展批）：以下 4 源均为直连可达实测（curl 200）。
+  # CoinDesk/CryptoSlate 因 Cloudflare 挑战、Odaily/BlockBeats RSS 已失效而落选。
+  - source_id: macro.federalreserve.press
+    provider_name: Federal Reserve Press
+    entry_url: https://www.federalreserve.gov/feeds/press_all.xml
+    access_mode: rss
+    category: news
+    reliability: high
+    official_priority: official
+    access_confidence: high
+    poll_interval_sec: 3600
+    item_limit: 20
     enabled: true
-    tags: [china, chinese, web3, newsflash]
+    tags: [global, macro, official, fed]
+
+  - source_id: crypto.blockworks.feed
+    provider_name: Blockworks
+    entry_url: https://blockworks.co/feed
+    access_mode: atom
+    category: news
+    reliability: high
+    official_priority: media
+    access_confidence: high
+    poll_interval_sec: 1800
+    item_limit: 20
+    enabled: true
+    tags: [global, crypto, macro, institutional]
+
+  - source_id: crypto.newsbtc.rss
+    provider_name: NewsBTC
+    entry_url: https://www.newsbtc.com/feed/
+    access_mode: rss
+    category: news
+    reliability: medium
+    official_priority: media
+    access_confidence: high
+    poll_interval_sec: 1800
+    item_limit: 20
+    enabled: true
+    tags: [global, crypto, retail]
+
+  - source_id: crypto.utoday.rss
+    provider_name: U.Today
+    entry_url: https://u.today/rss
+    access_mode: rss
+    category: news
+    reliability: medium
+    official_priority: media
+    access_confidence: high
+    poll_interval_sec: 1800
+    item_limit: 20
+    enabled: true
+    tags: [global, crypto, retail]

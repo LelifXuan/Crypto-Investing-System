@@ -14,6 +14,10 @@ from app.services.storage_maintenance import StorageMaintenanceService
 
 logger = logging.getLogger(__name__)
 
+# §九.4：单任务写锁跨度上界。合法长任务（strategy unified / 多周期分析）
+# 实测 10-60s；180s 覆盖重试退避型的慢采集，同时保证锁必然释放。
+PRECOMPUTE_TASK_TIMEOUT_SECONDS = 180
+
 # Periodic cache refresh: these page × candidate × timeframe combos are
 # re-enqueued at low priority on a fixed interval so caches stay warm even
 # when no user is browsing the app.
@@ -83,7 +87,21 @@ class PrecomputeWorker:
                     repository = MarketRepository(session)
 
                     # 1. Process user-requested / stale-detected precompute hints
-                    processed = await precompute_service.process_next(repository)
+                    # 2026-10-11（翻译提效批）：§九.4 锁跨度上界——单个任务
+                    # （如 BTC 衍生品采集含多源重试退避）可能跑数分钟，此前
+                    # writer session 全程持有，翻译/事件/策略写入全局饿死。
+                    # wait_for 超时强制取消并释放写锁；被取消的任务靠页面
+                    # hint / 周期刷新重新入队。
+                    try:
+                        processed = await asyncio.wait_for(
+                            precompute_service.process_next(repository),
+                            timeout=PRECOMPUTE_TASK_TIMEOUT_SECONDS,
+                        )
+                    except asyncio.TimeoutError:
+                        logger.warning(
+                            "precompute task exceeded %ss; writer session released",
+                            PRECOMPUTE_TASK_TIMEOUT_SECONDS,
+                        )
 
                     # 2. Storage maintenance (every 900s)
                     if time.monotonic() >= next_maintenance_at:

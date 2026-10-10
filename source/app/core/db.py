@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -26,6 +28,10 @@ class DatabaseManager:
         # release，覆盖“写入 + flush + commit/rollback”完整边界，否则并发
         # 写会触发 database is locked（AGENTS.md §九.4）。
         self._write_lock = asyncio.Lock()
+        self._write_lock_holder: str | None = None
+        self._writer_depth = 0
+        self._ambient_writer_session: AsyncSession | None = None
+        self._writer_owner: object | None = None
 
     async def connect(self) -> None:
         if self._engine is None:
@@ -70,9 +76,46 @@ class DatabaseManager:
         contend on the same write lock and fail with ``database is locked``
         even with a busy_timeout. Wrap the session in the lock so only one
         transaction writes at a time.
+
+        2026-10-11（翻译提效批）：可重入。同一任务内的嵌套 writer_session
+        （如 precompute 外层持锁执行任务、任务内的 `_publish_dashboard`
+        再开写会话）复用外层会话与锁——asyncio.Lock 不可重入，此前嵌套
+        获取 = 自死锁（写锁被自己持有，自己再等自己）。嵌套层只 flush，
+        commit/rollback 归最外层（单任务单事务边界）。
         """
+        current_task = asyncio.current_task()
+        if self._writer_depth > 0 and self._writer_owner is current_task:
+            assert self._ambient_writer_session is not None
+            self._writer_depth += 1
+            try:
+                yield self._ambient_writer_session
+            finally:
+                self._writer_depth -= 1
+            return
+        acquired_at = time.monotonic()
         async with self._write_lock:
+            # 2026-10-11: 持有者追踪——泄漏诊断（locked=True 但 holder=None
+            # 即 acquire 取消竞态泄漏）。
+            self._write_lock_holder = (
+                asyncio.current_task().get_name() if asyncio.current_task() else "?"
+            )
+            waited = time.monotonic() - acquired_at
+            if waited > 2:  # 2026-10-11: §九.4 观测——写锁等待 >2s 记录等待者与池状态
+                pool_status = ""
+                try:
+                    pool_status = self._engine.pool.status() if self._engine else ""
+                except Exception:
+                    pass
+                logging.getLogger(__name__).warning(
+                    "writer_session: task %s waited %.1fs for write lock; pool=[%s]",
+                    asyncio.current_task().get_name() if asyncio.current_task() else "?",
+                    waited,
+                    pool_status,
+                )
             session = self.session_factory()
+            self._ambient_writer_session = session
+            self._writer_depth = 1
+            self._writer_owner = current_task
             try:
                 yield session
                 await session.commit()
@@ -80,6 +123,10 @@ class DatabaseManager:
                 await session.rollback()
                 raise
             finally:
+                self._writer_depth = 0
+                self._ambient_writer_session = None
+                self._writer_owner = None
+                self._write_lock_holder = None
                 await session.close()
 
     async def disconnect(self) -> None:
