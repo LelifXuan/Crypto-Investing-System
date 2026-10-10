@@ -76,15 +76,14 @@ class MarketService:
                     if ts.tzinfo is None:
                         ts = ts.replace(tzinfo=UTC)
                     candidate = MarkPrice(
-                        mark_id=0, instrument_id=instrument_id,
+                        mark_id=0,
+                        instrument_id=instrument_id,
                         mark_price=Decimal(str(cached["mark_price"])),
-                        source=cached["source"], ts_event=ts,
+                        source=cached["source"],
+                        ts_event=ts,
                     )
                     age = (datetime.now(UTC) - ts).total_seconds()
-                    if (
-                        not candidate.mark_price.is_finite()
-                        or candidate.mark_price <= 0 or age < 0
-                    ):
+                    if not candidate.mark_price.is_finite() or candidate.mark_price <= 0 or age < 0:
                         cached_mark = None
                     elif age <= LIVE_MARK_MAX_AGE_SECONDS:
                         return candidate
@@ -102,7 +101,8 @@ class MarketService:
                         await market_cache.clear_mark(instrument_id)
                         logger.warning(
                             "ws_mark_residue_evicted instrument=%s age=%.0fs",
-                            instrument_id, age,
+                            instrument_id,
+                            age,
                         )
                         cached_mark = None
                 except (KeyError, TypeError, ValueError, InvalidOperation):
@@ -113,15 +113,65 @@ class MarketService:
                     return await self.fetch_and_persist_live_mark(instrument_id)
                 return await self.fetch_live_mark(instrument_id)
             except Exception as exc:
-                logger.warning("live_mark_unavailable instrument=%s error=%s",
-                               instrument_id, type(exc).__name__)
+                logger.warning(
+                    "live_mark_unavailable instrument=%s error=%s",
+                    instrument_id,
+                    type(exc).__name__,
+                )
         stored = await self.repository.latest_mark(instrument_id)
         # Preserve the newest last-known-good quote with its ORIGINAL time.
         # A disconnected WS feed must not permanently suppress REST recovery.
         candidates = [mark for mark in (cached_mark, stored) if mark is not None]
         return (
             max(candidates, key=lambda mark: mark.ts_event.replace(tzinfo=UTC))
-            if candidates else None
+            if candidates
+            else None
+        )
+
+    async def get_lkg_mark(self, instrument_id: str) -> MarkPrice | None:
+        """Zero-network best mark: WS cache (fresh or acceptable LKG) + DB row.
+
+        解耦批 3（2026-10-11）：``GET /market-prices/marks/latest`` 以前在
+        prefer_live 时于请求路径内同步外呼 Gate.io（启动窗口实测 1.9s，带代理
+        更慢），把页面初始渲染链整个拖住。现在端点改用本方法——只读内存 WS
+        缓存与数据库 LKG，永远不阻塞在外呼上；过期时由端点安排去重后台刷新。
+
+        与 ``get_best_mark`` 的语义差异：后者保留同步外呼（策略价格 guard 等
+        调用方依赖"拿到当下最强报价"的强新鲜语义），本方法只承诺"立即可得"。
+        """
+        cached_mark = None
+        if settings.market_stream_prefer_ws_cache:
+            cached = await market_cache.get_mark(instrument_id)
+            if cached is not None:
+                try:
+                    ts = datetime.fromisoformat(cached["ts_event"])
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=UTC)
+                    candidate = MarkPrice(
+                        mark_id=0,
+                        instrument_id=instrument_id,
+                        mark_price=Decimal(str(cached["mark_price"])),
+                        source=cached["source"],
+                        ts_event=ts,
+                    )
+                    age = (datetime.now(UTC) - ts).total_seconds()
+                    if not candidate.mark_price.is_finite() or candidate.mark_price <= 0 or age < 0:
+                        cached_mark = None
+                    elif age <= LIVE_MARK_MAX_AGE_SECONDS:
+                        return candidate
+                    elif age <= LIVE_MARK_FALLBACK_MAX_AGE_SECONDS:
+                        cached_mark = candidate
+                    # 超过 fallback 窗口的 WS 残值不参与 LKG 合并（与
+                    # get_best_mark 同一口径），也不在只读路径里清缓存——
+                    # 驱逐交给持有写语义的调用方。
+                except (KeyError, TypeError, ValueError, InvalidOperation):
+                    cached_mark = None
+        stored = await self.repository.latest_mark(instrument_id)
+        candidates = [mark for mark in (cached_mark, stored) if mark is not None]
+        return (
+            max(candidates, key=lambda mark: mark.ts_event.replace(tzinfo=UTC))
+            if candidates
+            else None
         )
 
     async def fetch_live_mark(self, instrument_id: str) -> MarkPrice:

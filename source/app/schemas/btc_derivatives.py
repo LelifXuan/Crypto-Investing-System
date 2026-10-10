@@ -218,6 +218,10 @@ class BtcDerivativesDashboardResponse(BaseModel):
     hedge_context: dict[str, Any] = Field(default_factory=dict)
     data_quality: DataQuality = Field(default_factory=DataQuality)
     indicator_judgements: list[dict[str, Any]] = Field(default_factory=list)
+    # 2026-10-11（解耦批）：命中已发布快照时由读路径标注 "fresh" | "stale"；
+    # 请求内现算（missing → build）时为 None。stale 表示展示的是 LKG，
+    # 后台任务正在重建，下一次自动刷新会拿到新发布版本。
+    cache_state: str | None = Field(default=None)
 
 
 class HedgePlanRequest(BaseModel):

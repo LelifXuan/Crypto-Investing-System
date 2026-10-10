@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from hashlib import sha1
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -84,8 +85,7 @@ def _compute_technical_indicators(candles: list) -> dict:
     highs = [c.high for c in candles]
     lows = [c.low for c in candles]
     typicals = [
-        (high + low + close) / 3
-        for high, low, close in zip(highs, lows, closes, strict=True)
+        (high + low + close) / 3 for high, low, close in zip(highs, lows, closes, strict=True)
     ]
 
     # ── RSI(14) ──
@@ -149,7 +149,7 @@ def _compute_bollinger_pct_b(
     window = closes[-period:]
     sma = sum(window) / period
     variance = sum((v - sma) ** 2 for v in window) / period
-    std = variance ** 0.5
+    std = variance**0.5
     upper = sma + num_std * std
     lower = sma - num_std * std
     if upper == lower:
@@ -194,9 +194,7 @@ async def _execution_inputs(
 ) -> tuple[QuoteSnapshot, object | None, dict]:
     diagnostics: dict = {"source": "request_override" if payload.quote else "xaut_daily_cache"}
     candles = [
-        item
-        for item in (normalize_candle(item) for item in (payload.candles or []))
-        if item
+        item for item in (normalize_candle(item) for item in (payload.candles or [])) if item
     ]
     if not candles and repo is not None:
         try:
@@ -241,9 +239,7 @@ async def save_gold_policy(
     """
     from app.services.gold_workbench import policy_dict
 
-    model = await GoldPolicyRepository(session).save_policy(
-        user.tenant_id, user.user_id, payload
-    )
+    model = await GoldPolicyRepository(session).save_policy(user.tenant_id, user.user_id, payload)
     return GoldPolicyWriteRead.model_validate(policy_dict(model))
 
 
@@ -274,18 +270,22 @@ async def plan_gold_execution(
     repo = _repository(session)
     now = _aware(payload.now) if payload.now else now_utc()
     quote, indicators, input_diagnostics = await _execution_inputs(payload, repo)
-    plan = GoldExecutionComposer().compose(
-        symbol=payload.symbol,
-        quote=quote,
-        now=now,
-        settings=_settings(payload),
-        state=GoldExecutionState(
-            executed_today=payload.executed_today,
-            last_dip_add_date=payload.last_dip_add_date,
-            last_dip_cycle_id=payload.last_dip_cycle_id,
-        ),
-        indicators=indicators,
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol=payload.symbol,
+            quote=quote,
+            now=now,
+            settings=_settings(payload),
+            state=GoldExecutionState(
+                executed_today=payload.executed_today,
+                last_dip_add_date=payload.last_dip_add_date,
+                last_dip_cycle_id=payload.last_dip_cycle_id,
+            ),
+            indicators=indicators,
+        )
+        .to_dict()
+    )
     plan["diagnostics"].update(input_diagnostics)
     return GoldExecutionPlanResponse.model_validate(plan)
 
@@ -343,21 +343,26 @@ async def get_gold_v3_allocation(
     for key in ("real_yield_10y", "dxy", "vix"):
         data = macro_snapshot.get(key, {})
         label, code = _SIGNAL_LIGHT_META.get(key, (key, key.upper()))
-        signals.append(GoldSignalLight(
-            key=key,
-            label=data.get("display_label", label),
-            code=code,
-            value=data.get("value"),
-            unit=data.get("unit", ""),
-            bias=data.get("bias", "missing"),
-            bias_label={
-                "strong_bullish": "强势看多", "bullish": "看多",
-                "neutral": "中性", "bearish": "看空",
-                "strong_bearish": "强势看空", "missing": "数据不足",
-            }.get(data.get("bias", "missing"), "中性"),
-            bias_reason=data.get("bias_reason", ""),
-            source=data.get("source", ""),
-        ))
+        signals.append(
+            GoldSignalLight(
+                key=key,
+                label=data.get("display_label", label),
+                code=code,
+                value=data.get("value"),
+                unit=data.get("unit", ""),
+                bias=data.get("bias", "missing"),
+                bias_label={
+                    "strong_bullish": "强势看多",
+                    "bullish": "看多",
+                    "neutral": "中性",
+                    "bearish": "看空",
+                    "strong_bearish": "强势看空",
+                    "missing": "数据不足",
+                }.get(data.get("bias", "missing"), "中性"),
+                bias_reason=data.get("bias_reason", ""),
+                source=data.get("source", ""),
+            )
+        )
 
     # ── Spot summary ──
     bearish_count = sum(1 for s in signals if s.bias in {"bearish", "strong_bearish"})
@@ -394,8 +399,10 @@ async def get_gold_v3_allocation(
     else:
         target_min, target_max = 0.0, 0.03
 
-    weight_state = "underweight" if current_weight < target_min else (
-        "overweight" if current_weight > target_max else "within_range"
+    weight_state = (
+        "underweight"
+        if current_weight < target_min
+        else ("overweight" if current_weight > target_max else "within_range")
     )
     if current_weight <= target_min + 0.005:
         weight_state = "at_min"
@@ -418,12 +425,12 @@ async def get_gold_v3_allocation(
     if repo is not None:
         try:
             candles = [
-                item for item in (
+                item
+                for item in (
                     normalize_candle(c)
-                    for c in await repo.list_candles(
-                        XAUT_INSTRUMENT_ID, "1d", limit=260
-                    )
-                ) if item
+                    for c in await repo.list_candles(XAUT_INSTRUMENT_ID, "1d", limit=260)
+                )
+                if item
             ]
         except Exception:
             candles = []
@@ -441,29 +448,39 @@ async def get_gold_v3_allocation(
 
     confirmations = [
         GoldIndicatorConfirmation(
-            label="RSI(14)", value=rsi_val,
+            label="RSI(14)",
+            value=rsi_val,
             display=f"{rsi_val:.0f}" if rsi_val is not None else "—",
-            condition="≤40", passed=(rsi_val is not None and rsi_val <= 40),
+            condition="≤40",
+            passed=(rsi_val is not None and rsi_val <= 40),
         ),
         GoldIndicatorConfirmation(
-            label="布林位置", value=boll_val,
+            label="布林位置",
+            value=boll_val,
             display=f"{boll_val:.2f}" if boll_val is not None else "—",
-            condition="≤0.2", passed=(boll_val is not None and boll_val <= 0.2),
+            condition="≤0.2",
+            passed=(boll_val is not None and boll_val <= 0.2),
         ),
         GoldIndicatorConfirmation(
-            label="距EMA20", value=ema20_dist,
+            label="距EMA20",
+            value=ema20_dist,
             display=f"{ema20_dist * 100:.1f}%" if ema20_dist is not None else "—",
-            condition="≤-2%", passed=(ema20_dist is not None and ema20_dist <= -0.02),
+            condition="≤-2%",
+            passed=(ema20_dist is not None and ema20_dist <= -0.02),
         ),
         GoldIndicatorConfirmation(
-            label="CCI(20)", value=cci_val,
+            label="CCI(20)",
+            value=cci_val,
             display=f"{cci_val:.0f}" if cci_val is not None else "—",
-            condition="≤-80", passed=(cci_val is not None and cci_val <= -80),
+            condition="≤-80",
+            passed=(cci_val is not None and cci_val <= -80),
         ),
         GoldIndicatorConfirmation(
-            label="成交量", value=vol_z,
+            label="成交量",
+            value=vol_z,
             display=f"Z={vol_z:.1f}" if vol_z is not None else "—",
-            condition="Z≥1.5", passed=(vol_z is not None and vol_z >= 1.5),
+            condition="Z≥1.5",
+            passed=(vol_z is not None and vol_z >= 1.5),
         ),
     ]
     confirmations_passed = sum(1 for c in confirmations if c.passed)
@@ -566,6 +583,23 @@ def _gold_cache_chart(snapshot_id: str, candles: list[object]) -> str:
     return snapshot_id
 
 
+def _gold_chart_snapshot_id(candles: list[object]) -> str:
+    """Content-addressed chart snapshot id.
+
+    2026-10-11（解耦批）：此前每次 workbench GET 都铸造新的随机 snapshot_id，
+    图表 URL 随之变化，客户端缓存永远打不中，每次切页都重拉一遍图表。
+    改为按 K 线内容寻址：K 线未变 → 同一 id → 前端命中缓存零请求；
+    新 K 线落地 → id 变化 → 自然重取一次。
+    """
+    try:
+        fingerprint = "|".join(
+            f"{getattr(c, 'open_time', '')}:{getattr(c, 'close', '')}" for c in candles
+        )
+    except Exception:  # noqa: BLE001 — candles shape unexpected; fall back to random
+        return uuid4().hex
+    return "g" + sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
+
+
 def _gold_evict_stale_cache() -> None:
     """Drop entries older than TTL. Called opportunistically on read."""
     now = datetime.now(timezone.utc)
@@ -610,9 +644,7 @@ def _gold_quote_age_seconds(market_state: dict[str, object]) -> int | None:
     return max(0, int((now - ts).total_seconds()))
 
 
-def _gold_confirmations_passed(
-    market_state: dict[str, object], tech: dict[str, object]
-) -> int:
+def _gold_confirmations_passed(market_state: dict[str, object], tech: dict[str, object]) -> int:
     """Count of the 5 dip-add confirmations that currently pass.
 
     Mirrors the V3 endpoint's confirmation gate (RSI ≤ 40, %B ≤ 0.2,
@@ -684,9 +716,7 @@ def _build_xaut_market_view(candles_1d: list[object]) -> tuple[dict, dict]:
     # _compute_technical_indicators expects float close/high/low; ORM
     # Numeric(38,18) returns Decimal. normalize_candle converts to the same
     # float shape the V3 endpoint feeds it (gold.py:380-386).
-    normalized = [
-        item for item in (normalize_candle(c) for c in candles_1d) if item
-    ]
+    normalized = [item for item in (normalize_candle(c) for c in candles_1d) if item]
     tech = _compute_technical_indicators(normalized) if normalized else {}
     return market_state_1d, tech
 
@@ -726,9 +756,7 @@ async def get_gold_workbench(
     if session is not None:
         try:
             candles_1d = await asyncio.wait_for(
-                MarketRepository(session).list_candles(
-                    XAUT_INSTRUMENT_ID, "1d", limit=220
-                ),
+                MarketRepository(session).list_candles(XAUT_INSTRUMENT_ID, "1d", limit=220),
                 timeout=5.0,
             )
         except Exception:
@@ -767,8 +795,10 @@ async def get_gold_workbench(
         }
 
     # Mint a chart snapshot_id and cache the candles for the chart endpoint.
+    # Content-addressed (解耦批 2026-10-11): unchanged candles keep the same id
+    # so the frontend chart URL is stable and repeat switches hit the cache.
     _gold_evict_stale_cache()
-    snapshot_id = str(uuid4())
+    snapshot_id = _gold_chart_snapshot_id(candles_1d)
     _gold_cache_chart(snapshot_id, candles_1d)
 
     payload: dict[str, object] = {
@@ -844,9 +874,7 @@ async def get_gold_workbench_charts(
         # to portable plain values (ISO string for the x-axis label).
         return {
             "ts_open": (
-                candle.ts_open.isoformat()
-                if getattr(candle, "ts_open", None) is not None
-                else None
+                candle.ts_open.isoformat() if getattr(candle, "ts_open", None) is not None else None
             ),
             "open": float(candle.open) if getattr(candle, "open", None) is not None else None,
             "high": float(candle.high) if getattr(candle, "high", None) is not None else None,

@@ -186,6 +186,34 @@ def strategy_unified_cache_key(
     return f"strategy_unified:{normalize_instrument_id(instrument_id)}:{source_version}"
 
 
+def btc_derivatives_dashboard_cache_key(
+    *,
+    expiry: str | None = None,
+    expiry_mode: str = "constant_maturity",
+    maturity_bucket: str = "60D",
+    window: str | None = None,
+    strike_range_pct: str = "30",
+    source_version: str = CACHE_SOURCE_VERSION,
+) -> str:
+    """Published-snapshot key for one BTC derivatives dashboard variant.
+
+    2026-10-11（解耦批）：GET /btc-derivatives/dashboard 改为读已发布快照，
+    变体参数全部进 key——默认变体由页面访问持续保鲜，用户选过的变体在
+    TTL 内重复访问也直接命中，不再每次切页都全量重建仪表盘。
+    """
+    return ":".join(
+        [
+            "btc_derivatives_dashboard",
+            expiry or "-",
+            expiry_mode,
+            maturity_bucket,
+            window or "-",
+            strike_range_pct,
+            source_version,
+        ]
+    )
+
+
 def market_context_cache_key(
     instrument_id: str,
     timeframe: str,
@@ -310,6 +338,9 @@ def ttl_seconds_for_page(page_type: str) -> int:
         "strategy_unified": settings.page_snapshot_analysis_ttl_seconds,
         "market_context": settings.page_snapshot_monitoring_ttl_seconds,
         "strategy_scan": 3600,
+        # BTC 衍生品仪表盘：期权链/OI 变化节奏为分钟级，120s 足够新；
+        # 过期后 GET 服务 LKG 并后台重建（解耦批 2026-10-11）。
+        "btc_derivatives_dashboard": 120,
     }
     return mapping.get(page_type, settings.page_snapshot_analysis_ttl_seconds)
 

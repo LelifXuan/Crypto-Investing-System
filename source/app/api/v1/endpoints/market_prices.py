@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
@@ -8,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import CurrentUser, get_db_session, require_roles
 from app.cache.market_cache import market_cache
 from app.core.config import settings
+from app.core.db import db_manager
 from app.core.timeframes import (
     bucket_limit,
     normalize_timeframe_for_cache,
@@ -26,11 +30,59 @@ from app.schemas.market import (
     MarkPriceCreate,
     MarkPriceRead,
 )
-from app.services.market import MarketService
+from app.services.market import LIVE_MARK_MAX_AGE_SECONDS, MarketService
+
+logger = logging.getLogger(__name__)
 
 UTC = timezone.utc
 router = APIRouter(prefix="/market-prices", tags=["market-prices"])
 marketdata_router = APIRouter(prefix="/marketdata", tags=["marketdata"])
+
+# 解耦批 3（2026-10-11）：prefer_live 的后台刷新任务登记（进程内单飞 + 冷却）。
+_live_mark_refresh_tasks: dict[str, asyncio.Task] = {}
+_live_mark_refresh_next_allowed: dict[str, float] = {}
+_LIVE_MARK_REFRESH_COOLDOWN_SECONDS = 10.0
+
+
+def _schedule_live_mark_refresh(instrument_id: str, *, persist_live: bool) -> None:
+    """过期报价的去重后台刷新：绝不阻塞请求，失败只记日志。"""
+    existing = _live_mark_refresh_tasks.get(instrument_id)
+    if existing is not None and not existing.done():
+        return
+    now = time.monotonic()
+    if now < _live_mark_refresh_next_allowed.get(instrument_id, 0.0):
+        return
+    _live_mark_refresh_next_allowed[instrument_id] = now + _LIVE_MARK_REFRESH_COOLDOWN_SECONDS
+
+    async def _refresh() -> None:
+        try:
+            if persist_live:
+                async with db_manager.writer_session() as session:
+                    service = MarketService(MarketRepository(session), EventRepository(session))
+                    await service.fetch_and_persist_live_mark(instrument_id)
+            else:
+                # 只读口径：报价仅进 WS 缓存，不落库（与 persist_live=false 的
+                # 请求语义一致）。
+                service = MarketService(MarketRepository(None))
+                model = await service.fetch_live_mark(instrument_id)
+                await market_cache.set_mark(
+                    instrument_id,
+                    {
+                        "mark_price": str(model.mark_price),
+                        "source": model.source,
+                        "ts_event": model.ts_event.isoformat(),
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "live_mark_background_refresh_failed instrument=%s error=%s",
+                instrument_id,
+                type(exc).__name__,
+            )
+
+    task = asyncio.create_task(_refresh(), name=f"live-mark-refresh:{instrument_id}")
+    _live_mark_refresh_tasks[instrument_id] = task
+    task.add_done_callback(lambda _task: _live_mark_refresh_tasks.pop(instrument_id, None))
 
 
 @router.post("/marks", response_model=MarkPriceRead)
@@ -51,13 +103,27 @@ async def get_latest_mark(
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> MarkPrice | None:
+    # 2026-10-11（解耦批 3）：prefer_live 不再在请求路径内同步外呼 Gate.io——
+    # 启动窗口实测该外呼 1.9s，是 analysis 页初始渲染链最慢的一环。现在只读
+    # WS 缓存 + DB LKG 立即返回；报价过期时安排去重后台刷新（写语义按
+    # persist_live：true 落库，false 只进 WS 缓存），下次读取/自动刷新拿到新价。
     repo = MarketRepository(session)
     service = MarketService(repo, EventRepository(session))
-    mark = await service.get_best_mark(
-        instrument_id=instrument_id,
-        prefer_live=prefer_live,
-        persist_live=persist_live,
-    )
+    if prefer_live:
+        mark = await service.get_lkg_mark(instrument_id)
+        if mark is None:
+            _schedule_live_mark_refresh(instrument_id, persist_live=persist_live)
+        else:
+            ts = mark.ts_event if mark.ts_event.tzinfo else mark.ts_event.replace(tzinfo=UTC)
+            age = (datetime.now(timezone.utc) - ts).total_seconds()
+            if age > LIVE_MARK_MAX_AGE_SECONDS:
+                _schedule_live_mark_refresh(instrument_id, persist_live=persist_live)
+    else:
+        mark = await service.get_best_mark(
+            instrument_id=instrument_id,
+            prefer_live=False,
+            persist_live=persist_live,
+        )
     # Read-only live quotes have no database identity. Match the existing WS
     # cache transport convention (mark_id=0), without inserting a fake fact
     # or changing MarkPriceRead. Never assign this sentinel on a write path.
