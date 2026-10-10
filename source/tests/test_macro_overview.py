@@ -11,6 +11,8 @@ from app.core.db import db_manager
 from app.db.models.market import IndicatorObservation, MacroEventCalendar
 from app.repositories.market_repository import MarketRepository
 from app.services.indicator_monitoring import IndicatorMonitoringService
+from app.services.macro.provider_registry import MacroProviderRegistry
+from app.services.macro.providers.base import MacroFetchPoint, MacroFetchResult
 from app.services.macro_overview import MacroOverviewService, _unit_for_indicator
 
 BAD_TEXT_TOKENS = ("????", "\ufffd", "\u951f", "\u934b", "\u7039", "\u93c6")
@@ -45,6 +47,41 @@ def _stub_gateio_rwa_provider(service: IndicatorMonitoringService, monkeypatch) 
 
 @pytest.fixture()
 async def macro_overview_db(tmp_path, monkeypatch):
+    # This suite verifies overview composition, not upstream availability.
+    # Patching _fred_latest alone no longer intercepts registry-based reads.
+    async def sample_latest(provider, symbol):
+        values = {"DFF": "4.25", "DGS2": "3.95", "DGS10": "3.72"}
+        return MacroFetchResult(
+            observation_ts=datetime(2026, 4, 1, tzinfo=UTC),
+            value=Decimal(values.get(symbol, "100")),
+            source_ref=f"{provider.provider_key}:{symbol}",
+            metadata={},
+        )
+
+    async def sample_history(provider, symbol, *args, **kwargs):
+        sample = await sample_latest(provider, symbol)
+        return [MacroFetchPoint(sample.observation_ts, sample.value)]
+
+    async def sample_health(provider):
+        return "ok", None
+
+    for provider in MacroProviderRegistry().providers():
+        provider_class = type(provider)
+        monkeypatch.setattr(provider_class, "fetch_latest", sample_latest)
+        if hasattr(provider_class, "fetch_history"):
+            monkeypatch.setattr(provider_class, "fetch_history", sample_history)
+        if hasattr(provider_class, "healthcheck"):
+            monkeypatch.setattr(provider_class, "healthcheck", sample_health)
+
+    import httpx
+
+    network_attempts = []
+
+    async def forbid_network(*args, **kwargs):
+        network_attempts.append(True)
+        raise AssertionError("overview composition test must not contact external APIs")
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", forbid_network)
     db_path = tmp_path / "macro_overview.db"
     monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "monitoring_scheduler_enabled", False)
@@ -55,6 +92,7 @@ async def macro_overview_db(tmp_path, monkeypatch):
         yield
     finally:
         await db_manager.disconnect()
+    assert not network_attempts, "A provider path escaped the deterministic fixtures"
 
 
 def test_macro_overview_units_for_key_macro_indicators() -> None:
@@ -117,7 +155,9 @@ async def test_macro_overview_returns_seven_layers(macro_overview_db, monkeypatc
         for layer in overview.layers
         for item in layer.indicators
     )
-    labels = {item.indicator_key: item.label for layer in overview.layers for item in layer.indicators}
+    labels = {
+        item.indicator_key: item.label for layer in overview.layers for item in layer.indicators
+    }
     assert labels["effr"] == "美国有效联邦基金利率"
     assert labels["us10y_yield"] == "美国10年期国债收益率"
 

@@ -111,6 +111,7 @@ def _build_minimal_nav(
     start: date = date(2025, 8, 1),
 ) -> dict[str, NavSeries]:
     """Build ~13 months of flat daily NAV for the 6 HALO symbols."""
+
     def gen(code: str, market: str) -> NavSeries:
         pts = []
         d = start
@@ -322,6 +323,7 @@ def test_run_simulation_rebalances_at_quarter_end_when_drift_exceeds_bandwidth()
     """Divergent prices push weights outside their per-symbol bandwidth and
     the quarter-end review fires: sells happen BEFORE buys, and the event
     records per-symbol rationale."""
+
     def gen(code: str, market: str, drift_per_month: float) -> NavSeries:
         pts = []
         d = date(2025, 8, 1)
@@ -371,9 +373,13 @@ def test_run_simulation_rebalances_at_quarter_end_when_drift_exceeds_bandwidth()
         assert last_sell < first_buy
     # Drift_pct = |target − current| per symbol.
     for _, info in rationale.items():
-        assert abs(float(info["drift_pct"]) - abs(
-            float(info["target_weight"]) - float(info["current_weight"])
-        )) < 0.001
+        assert (
+            abs(
+                float(info["drift_pct"])
+                - abs(float(info["target_weight"]) - float(info["current_weight"]))
+            )
+            < 0.001
+        )
 
 
 def test_run_simulation_flat_market_never_sells() -> None:
@@ -406,6 +412,7 @@ def test_run_simulation_offset_shifts_rebalance_to_next_month() -> None:
     """With rebalance_offset_days=5 the December quarter-end review fires in
     January (≈5 trading days after the 12-31 DCA) — 当日或随后 1–2 交易日
     per spec §5.6, we support up to 5 via the input."""
+
     def gen(code: str, market: str, drift_per_month: float) -> NavSeries:
         pts = []
         d = date(2025, 8, 1)
@@ -485,6 +492,7 @@ def test_return_pct_is_cash_on_cash_on_invested_capital() -> None:
 def test_return_pct_negative_when_price_drops() -> None:
     """A 5%/month price drop drives the cash-on-cash return clearly
     negative as the market value falls behind invested capital."""
+
     def gen(code: str, market: str, drift: float) -> NavSeries:
         pts = []
         d = date(2025, 8, 1)
@@ -498,8 +506,7 @@ def test_return_pct_negative_when_price_drops() -> None:
             d += timedelta(days=1)
         return _build_nav(code, market, pts)
 
-    nav = {c: gen(c, "SH" if c.startswith(("5", "6")) else "SZ", -0.05)
-           for c in ALL_HALO_CODES}
+    nav = {c: gen(c, "SH" if c.startswith(("5", "6")) else "SZ", -0.05) for c in ALL_HALO_CODES}
     result = run_simulation(
         nav_by_code=nav,
         from_month=date(2025, 8, 1),
@@ -593,9 +600,7 @@ def test_run_simulation_rejects_unknown_target_weight_codes() -> None:
             nav_by_code=nav,
             from_month=date(2025, 8, 1),
             to_date=date(2026, 8, 4),
-            params=EtfSimulationParams(
-                target_weights={"999999": Decimal("1.0")}
-            ),
+            params=EtfSimulationParams(target_weights={"999999": Decimal("1.0")}),
         )
 
 
@@ -612,10 +617,7 @@ def test_run_simulation_rejects_bad_params_through_schema() -> None:
 
 
 def test_run_simulation_returns_empty_envelope_when_all_series_empty() -> None:
-    nav_by_code = {
-        c: NavSeries(code=c, market="SH", points=[], name=None)
-        for c in ALL_HALO_CODES
-    }
+    nav_by_code = {c: NavSeries(code=c, market="SH", points=[], name=None) for c in ALL_HALO_CODES}
     result = run_simulation(
         nav_by_code=nav_by_code,
         from_month=date(2025, 1, 1),
@@ -635,6 +637,7 @@ def test_run_simulation_returns_empty_envelope_when_all_series_empty() -> None:
 
 def test_run_simulation_meta_halos_listing_start_with_staggered_data() -> None:
     """halos_listing_start = MAX of all HALO symbols' earliest data point."""
+
     def gen(code: str, market: str, start_offset_days: int) -> NavSeries:
         pts = []
         d0 = date(2025, 1, 1) + timedelta(days=start_offset_days)
@@ -668,6 +671,7 @@ def test_halos_listing_start_is_first_day_all_symbols_present() -> None:
     series — NOT the max of each symbol's first date. When a symbol's
     history has a gap after its listing day, the max of first-dates lands
     on a day where that symbol is missing, under-shooting the real start."""
+
     def gen_all(code: str, market: str) -> NavSeries:
         # Every symbol trades from 2025-01-03 onward (weekdays).
         pts = []
@@ -743,8 +747,12 @@ def test_funding_dates_weekly_last_trading_day_of_each_week() -> None:
     cal = {
         d: None
         for d in [
-            date(2026, 3, 2), date(2026, 3, 6), date(2026, 3, 13),
-            date(2026, 3, 20), date(2026, 3, 27), date(2026, 3, 31),
+            date(2026, 3, 2),
+            date(2026, 3, 6),
+            date(2026, 3, 13),
+            date(2026, 3, 20),
+            date(2026, 3, 27),
+            date(2026, 3, 31),
         ]
     }
     weekly = _funding_dates_in_month(date(2026, 3, 1), date(2026, 3, 31), cal, "week")
@@ -796,6 +804,7 @@ def test_weekly_frequency_quarter_end_review_runs_once() -> None:
     """Even with several weekly fundings per month, the quarter-end
     bandwidth review runs exactly once — on the LAST funding date of the
     quarter-end month (attached to its event)."""
+
     def gen(code: str, market: str, drift_per_month: float) -> NavSeries:
         pts = []
         d = date(2025, 8, 1)
@@ -892,13 +901,9 @@ def test_band_dca_buys_only_to_corridor_edge_not_target() -> None:
     # Give 512400 a moderate under-allocation: well inside the corridor
     # (deficit vs band edge = a few lots), with plenty of cash.
     state = _SimStateProxy(portfolio, edge_shares - 3 * params.lot_size)
-    lots, _ = _buy_underallocated(
-        state, nav, date(2025, 8, 1), params, respect_band=True
-    )
+    lots, _ = _buy_underallocated(state, nav, date(2025, 8, 1), params, respect_band=True)
     # The top-up is bounded by the corridor edge — never the full target.
-    assert state.shares[code] <= edge_shares, (
-        "band DCA must not buy past the corridor edge"
-    )
+    assert state.shares[code] <= edge_shares, "band DCA must not buy past the corridor edge"
     target_shares = _target_shares(code, portfolio, price, params)
     assert state.shares[code] < target_shares, (
         "band DCA must leave the symbol below the exact target"
@@ -950,12 +955,10 @@ async def test_real_cache_quarter_end_rebalances_fire_multiple_times() -> None:
     Gated on the local history cache (the six fund_history JSON files) —
     the test reads them read-only and skips when they're absent.
     """
-    from pathlib import Path
+    from app.services.ashare_etf_history import EtfHistoryService, cache_dir
 
-    from app.services.ashare_etf_history import EtfHistoryService
-
-    cache_dir = Path("runtime/cache/fund_history")
-    missing = [c for c in ALL_HALO_CODES if not (cache_dir / f"{c}.json").exists()]
+    history_root = cache_dir()
+    missing = [c for c in ALL_HALO_CODES if not (history_root / f"{c}.json").exists()]
     if missing:
         pytest.skip(f"fund history cache missing: {missing}")
 
@@ -1113,7 +1116,8 @@ def test_pre_listing_budget_goes_to_halo_then_split_after_listing() -> None:
     nav = _build_minimal_nav(end=date(2025, 12, 31), start=halo_start)
     listing = date(2025, 8, 1)
     nav["159201"] = _build_nav(
-        "159201", "SZ",
+        "159201",
+        "SZ",
         [(d, 1.0) for d, _ in nav["561560"].points if d >= listing],
     )
     result = run_simulation(
@@ -1170,9 +1174,9 @@ def test_full_strategy_weekly_dca_cashflow_in_summary() -> None:
     # still book the period's DCA cash).
     funding_events = [e for e in result["events"] if Decimal(e["dca_cash_added"]) > 0]
     assert len(funding_events) >= 40, f"expected ~weekly funding dates, got {len(funding_events)}"
-    assert Decimal(summary["final_cost_value"]) == Decimal(
-        "100000"
-    ) + Decimal("5000") * Decimal(len(funding_events))
+    assert Decimal(summary["final_cost_value"]) == Decimal("100000") + Decimal("5000") * Decimal(
+        len(funding_events)
+    )
     # Lump-sum benchmark includes the cashflow sleeve (1/7 of the total).
     assert Decimal(summary["lump_sum_final_value"]) > 0
 
@@ -1237,12 +1241,9 @@ def test_weekly_series_emitted_with_iso_week_dedup() -> None:
     # Monthly DCA → ~13 monthly funding dates → ~13 ISO weeks → ~13 weekly snaps
     assert isinstance(weekly_series, list)
     assert isinstance(weeks, list)
-    assert len(weekly_series) == len(weeks), (
-        "weekly_series and weeks must be 1:1 aligned"
-    )
+    assert len(weekly_series) == len(weeks), "weekly_series and weeks must be 1:1 aligned"
     assert len(weekly_series) >= 12, (
-        f"expected ~13 weekly snapshots for 13 monthly funding dates, "
-        f"got {len(weekly_series)}"
+        f"expected ~13 weekly snapshots for 13 monthly funding dates, got {len(weekly_series)}"
     )
 
     # One entry per ISO week — verify dedup
@@ -1258,16 +1259,21 @@ def test_weekly_series_emitted_with_iso_week_dedup() -> None:
     # field shape as the monthly series.
     if weekly_series:
         first = weekly_series[0]
-        for required in ("date", "total_value", "cost_value", "lump_sum_value",
-                         "return_pct", "lump_sum_return_pct"):
+        for required in (
+            "date",
+            "total_value",
+            "cost_value",
+            "lump_sum_value",
+            "return_pct",
+            "lump_sum_return_pct",
+        ):
             assert required in first, f"weekly snapshot missing {required}"
 
     # Empty-input envelope must still produce empty (not absent) weekly lists
     # so the frontend never has to special-case None vs [].
     empty_nav: dict[str, NavSeries] = {
-        code: NavSeries(code=code, market="SH", points=[]) for code in (
-            "561560", "159930", "512400", "516950", "512660", "563010"
-        )
+        code: NavSeries(code=code, market="SH", points=[])
+        for code in ("561560", "159930", "512400", "516950", "512660", "563010")
     }
     empty = run_simulation(
         nav_by_code=empty_nav,
