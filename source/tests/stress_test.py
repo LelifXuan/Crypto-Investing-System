@@ -66,10 +66,15 @@ def stress_test_strategy_pending_navigation(browser) -> dict:
             "#monitoring-topbar, .monitoring-summary-surface",
             timeout=10_000,
         )
-        page.locator('[data-page-link="ai-strategy"]').click()
+        # 2026-10-11: the monitoring summary renders a second
+        # `[data-page-link="ai-strategy"]` guidance link ("查看策略页扫描状态")
+        # whenever the strategy snapshot is pending (UI3-JOUR-001) — a correct
+        # system-availability state, not an error. Scope the click to the
+        # sidebar nav so the locator stays unambiguous in both states.
+        page.locator('.app-sidebar [data-page-link="ai-strategy"]').click()
         page.wait_for_selector(".strategy-scan-page", timeout=3_000)
         started = time.perf_counter()
-        page.locator('[data-page-link="market-events"]').click()
+        page.locator('.app-sidebar [data-page-link="market-events"]').click()
         page.wait_for_selector(".events-feed-shell", timeout=3_000)
         elapsed_ms = (time.perf_counter() - started) * 1000
         result["navigation_ms"] = round(elapsed_ms, 1)
@@ -519,9 +524,7 @@ def _rapid_click(page, action_cfg: dict, count: int, result: dict):
             )
 
     if skipped:
-        result["actions"].append(
-            {"label": label, "status": f"skipped-disabled[{skipped}/{count}]"}
-        )
+        result["actions"].append({"label": label, "status": f"skipped-disabled[{skipped}/{count}]"})
 
 
 def _rapid_workbench_selection(page, action_cfg: dict, count: int, result: dict):
@@ -579,9 +582,7 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
     # period-specific conclusion, including the LONG/SHORT split that exposed
     # the original matrix-versus-drawer mismatch.
     cells.sort(
-        key=lambda cell: 0
-        if any(side in cell.inner_text() for side in ("做多", "做空"))
-        else 1
+        key=lambda cell: 0 if any(side in cell.inner_text() for side in ("做多", "做空")) else 1
     )
 
     cell_count = len(cells)
@@ -657,9 +658,9 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
                     )
                 cells = page.query_selector_all(f"{selector}:not([disabled])")
                 cells.sort(
-                    key=lambda cell: 0
-                    if any(side in cell.inner_text() for side in ("做多", "做空"))
-                    else 1
+                    key=lambda cell: (
+                        0 if any(side in cell.inner_text() for side in ("做多", "做空")) else 1
+                    )
                 )
 
         except Exception as e:
