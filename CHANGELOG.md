@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-10-11 批次：跨页多空结论闭环（应用版本仍为 `2.3.1`）
+
+审计跨页结论数据流后闭环收口。**数据流地图**：监控全局摘要的证据层由技术指标（权重 0.30/0.20/0.10 三模块）、宏观（0.20）、形态结构（0.10，StructureSummaryAdapter 消费与结构页同一 structure_bundle 发布快照）、事件风险（0.10）合成（TerminalSummaryEngine）；canonical 方向由统一策略已发布快照裁决（`compare_published_conclusions` + `apply_check_to_monitoring_summary`，同周期比对、双方 fresh 且发布偏差 ≤6h 才下结论），监控消费的缓存行与 AI 策略页 `/strategy/unified` 为同一 `strategy_unified:{instrument}` 行——两页同源由构造保证；策略矩阵 15 格是同一发布快照的投影（scan 单元携带 `source_snapshot_key`，NONE→WAIT 为投影器显示口径）。BTC 衍生品与宏观 regime 经统一策略构建（derivatives_regime/macro_regime）间接进入 canonical。
+
+- **修复闭环缺口**：`conflict` / `timeframe_divergence` 核验结论此前被静默丢弃（canonical 照常下发但矛盾不可见）。现在 `apply_check_to_monitoring_summary` 结构化透传 `terminal_summary.cross_page_check`（status/message/双方方向/策略快照 id），conflict 的 message 升为 `main_conflict`；监控摘要卡在 conflict / 周期分歧时渲染「跨页核验」注记（warning 色文本+左标线，headline 仍保持策略口径，rival verdict 不进结论）。旧契约测试相应更新。
+- **新增跨页闭环探针** `tests/cross_page_consistency_probe.py`：Playwright 真实走页（监控/策略/结构），捕获页面自然发起的 API 响应 + 真实点击矩阵格（等待态降级为页面上下文同源读取），断言五条闭环规则——同源快照身份、aligned 方向一致且无污染、conflict 显性且 canonical 不泄漏、策略快照不可用时监控必须等待态、矩阵投影与 unified 同向（NONE/WAIT 口径归一）。真实数据实测 PASS（`btc-usdt-perp:5d6bf941…` 身份同源）。
+- **新增浏览器契约测试** `test_monitoring_cross_check_note.py`：route 拦截注入 conflict / aligned 两态，验证注记渲染与不渲染契约。
+- 门禁：consistency/monitoring 相关定向测试 **66 项全过**（单元 5 + 浏览器 2 + 监控套件 49 + 冷加载 10）；探针真实数据 PASS；实例与临时库已回收。
+
 ## 2026-10-11 批次：前端解耦与体验优化（应用版本仍为 `2.3.1`）
 
 依据 Playwright 实机诊断（`reports/frontend-audit-20261011/`：11 页冷启动探针、SPA 切页网络捕获、启动窗口测量、8 页视觉走查）执行四批优化，设计手册更新至 v3.7。

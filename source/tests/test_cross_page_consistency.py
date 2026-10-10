@@ -54,7 +54,23 @@ def test_same_timeframe_opposition_resolves_to_canonical_direction():
     assert visible["confidence"] == 64
     assert "日线判断偏空" in visible["headline"]
     assert "冲突" not in visible["headline"]
-    assert "cross_page_check" not in visible
+    # 2026-10-11（跨页闭环）：canonical 结论保持策略口径，但冲突核验必须
+    # 显性下发——结构化字段 + main_conflict，不允许静默吞掉矛盾。
+    check = visible["cross_page_check"]
+    assert check["status"] == "conflict"
+    assert check["monitoring_direction"] == "LONG"
+    assert check["strategy_direction"] == "SHORT"
+    assert check["strategy_snapshot_id"] == "published:v3"
+    assert "冲突" in (visible["main_conflict"] or "")
+    assert check["message"] == visible["main_conflict"]
+
+
+def test_aligned_state_carries_cross_page_check_without_conflict_note():
+    summary, strategy, verdict = _check(monitor_bias="偏空")
+    assert verdict["status"] == "aligned"
+    visible = apply_check_to_monitoring_summary(summary, verdict, strategy)
+    assert visible["cross_page_check"]["status"] == "aligned"
+    assert visible["main_conflict"] is None
 
 
 def test_timeframe_divergence_is_distinct_from_same_timeframe_conflict():

@@ -145,11 +145,26 @@ def apply_check_to_monitoring_summary(
     check: Mapping[str, Any],
     unified_strategy: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """Publish one market conclusion while retaining technical evidence."""
+    """Publish one market conclusion while retaining technical evidence.
+
+    2026-10-11（跨页闭环）：核验结论结构化透传（``cross_page_check``）。
+    canonical 方向永远以统一策略为准，rival verdict 不进 headline；但
+    ``conflict`` / ``timeframe_divergence`` 的核验信息必须显性下发——
+    写入 ``main_conflict``（前端摘要卡渲染为跨页核验注记），绝不静默丢弃。
+    """
     result = dict(summary)
     result["technical_regime"] = summary.get("technical_regime") or summary.get("regime")
     result["technical_bias"] = summary.get("technical_bias") or summary.get("bias")
     result["technical_range_state"] = summary.get("range_state")
+    result["cross_page_check"] = {
+        "status": check.get("status"),
+        "message": check.get("message"),
+        "instrument_id": check.get("instrument_id"),
+        "timeframe": check.get("timeframe"),
+        "monitoring_direction": check.get("monitoring_direction"),
+        "strategy_direction": check.get("strategy_direction"),
+        "strategy_snapshot_id": check.get("strategy_snapshot_id"),
+    }
     trade = (unified_strategy or {}).get("trade_decision")
     ready = check.get("status") not in {"unavailable", "stale_sources"}
     if isinstance(trade, Mapping) and ready:
@@ -188,8 +203,14 @@ def apply_check_to_monitoring_summary(
         # strategy_implication 单独成行（前端渲染为降权注脚），避免两句话硬接
         # 造成「结论 + 警告」混读。
         result["headline"] = f"{symbol} {timeframe_label}判断{label}。"
-        result["main_conflict"] = None
-        result["strategy_implication"] = reason_text
+        if check.get("status") in {"conflict", "timeframe_divergence"}:
+            # 跨页方向核验未通过：结论仍以策略为准，但核验冲突升为
+            # main_conflict——闭环要求矛盾可见，不允许静默合并。
+            result["main_conflict"] = check.get("message")
+            result["strategy_implication"] = reason_text
+        else:
+            result["main_conflict"] = None
+            result["strategy_implication"] = reason_text
     brief = dict(result.get("decision_brief") or {})
     rows = [dict(row) for row in brief.get("rows") or []]
     for row in rows:

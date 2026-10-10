@@ -7430,6 +7430,23 @@ body[data-page="monitoring-overview"] .monitoring-cold-governance {
   line-height: 1.7;
 }
 
+/* 2026-10-11（跨页闭环）：跨页方向核验注记——监控技术面与统一策略冲突 /
+   周期分歧时显性展示核验结论（canonical 结论仍以策略为准）。warning 色
+   仅用于文本与左侧标线，不做大面积着色（§8 状态语言）。 */
+.terminal-summary-cross-check {
+  margin: -2px 0 10px;
+  max-width: 1240px;
+  padding-left: 10px;
+  border-left: 2px solid var(--warning);
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.7;
+}
+
+.terminal-summary-cross-check[data-check-status="conflict"] {
+  color: var(--warning);
+}
+
 .terminal-summary-guidance a {
   color: var(--accent-strong);
   font-weight: 640;
