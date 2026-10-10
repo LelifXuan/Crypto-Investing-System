@@ -1,4 +1,5 @@
 """Tests for CFTC COT provider."""
+
 import io
 import zipfile
 from datetime import datetime, timezone
@@ -13,6 +14,23 @@ from app.services.macro.providers.cftc import (
     _parse_cot_csv,
     _parse_cot_history_zip,
 )
+
+
+def test_verification_root_isolates_both_cftc_caches(tmp_path, monkeypatch):
+    from app.services.macro.providers.cftc import CftcCotProvider
+
+    monkeypatch.setenv("CFTC_DATA_ROOT", str(tmp_path))
+    provider = CftcCotProvider()
+    assert provider._history_cache.path == tmp_path / "gold_history.json"
+    assert provider._raw_cache_path == tmp_path / "cot_raw.txt"
+
+
+def test_default_cftc_root_preserves_shipped_baseline(monkeypatch):
+    from app.services.macro.providers.cftc import _COT_DATA_ROOT, _cot_data_root
+
+    monkeypatch.delenv("CFTC_DATA_ROOT", raising=False)
+    assert _cot_data_root() == _COT_DATA_ROOT
+
 
 # Sample CFTC disaggregated COT report with gold line
 _SAMPLE_COT_CSV = """\
@@ -89,6 +107,7 @@ class TestCotSnapshot:
 class TestProviderRegistration:
     def test_cftc_provider_is_registered(self):
         from app.services.macro.provider_registry import MacroProviderRegistry
+
         registry = MacroProviderRegistry()
         provider = registry.resolve(source_provider="cftc", source_kind="raw_series")
         assert provider is not None
@@ -96,6 +115,7 @@ class TestProviderRegistration:
 
     def test_cftc_provider_supports_correct_source(self):
         from app.services.macro.providers.cftc import CftcCotProvider
+
         p = CftcCotProvider()
         assert p.supports("cftc", "raw_series") is True
         assert p.supports("fred", "raw_series") is False

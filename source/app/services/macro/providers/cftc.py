@@ -1,4 +1,5 @@
 """CFTC Commitments of Traders (COT) provider — gold futures speculative positioning."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +7,7 @@ import csv
 import io
 import json
 import logging
+import os
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -57,6 +59,12 @@ _COT_DATA_ROOT = _REPO_ROOT / "data" / "cftc"
 _COT_TTL_SECONDS = float(__import__("os").environ.get("CFTC_COT_TTL_SECONDS", str(7 * 24 * 3600)))
 
 
+def _cot_data_root() -> Path:
+    """Allow verification to isolate writes without altering the shipped baseline."""
+    override = os.getenv("CFTC_DATA_ROOT")
+    return Path(override).resolve() if override else _COT_DATA_ROOT
+
+
 @dataclass(slots=True)
 class CftcHistoryCache:
     """Append-only disk-backed ring buffer of weekly ``net_pct_of_oi`` values.
@@ -95,7 +103,7 @@ class CftcHistoryCache:
                 out.append((date, float(value)))
             except (TypeError, ValueError):
                 continue
-        return out[-self.max_points:]
+        return out[-self.max_points :]
 
     def _flush(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +120,7 @@ class CftcHistoryCache:
         self._points = [(d, v) for d, v in self._points if d != key]
         self._points.append((key, float(net_pct_of_oi)))
         if len(self._points) > self.max_points:
-            self._points = self._points[-self.max_points:]
+            self._points = self._points[-self.max_points :]
         self._flush()
 
     def extend(self, snapshots: list[CotSnapshot]) -> None:
@@ -143,6 +151,7 @@ class CftcHistoryCache:
 @dataclass(slots=True)
 class CotSnapshot:
     """Parsed COT data for a single contract on a single date."""
+
     report_date: datetime
     oi_total: int
     managed_money_long: int
@@ -197,9 +206,7 @@ def _parse_cot_history_csv(
     return sorted(snapshots, key=lambda item: item.report_date)
 
 
-def _parse_cot_csv(
-    text: str, contract_name: str = _GOLD_CONTRACT_NAME
-) -> Optional[CotSnapshot]:
+def _parse_cot_csv(text: str, contract_name: str = _GOLD_CONTRACT_NAME) -> Optional[CotSnapshot]:
     """Parse the latest matching contract row from a CFTC report."""
 
     snapshots = _parse_cot_history_csv(text, contract_name)
@@ -246,13 +253,14 @@ class CftcCotProvider:
     ):
         # Default disk-backed cache so percentile history survives across
         # process restarts. Tests can inject a tmpdir-backed cache.
+        data_root = _cot_data_root()
         self._history_cache = history_cache or CftcHistoryCache(
-            path=_COT_DATA_ROOT / _HISTORY_FILE,
+            path=data_root / _HISTORY_FILE,
         )
         # Raw COT report cache lives in the git-tracked data/ dir so a cloned
         # checkout starts from the shipped baseline (weekly TTL) instead of a
         # 10-20s live download on first request. Tests inject a tmpdir.
-        self._raw_cache_dir = raw_cache_dir or _COT_DATA_ROOT
+        self._raw_cache_dir = raw_cache_dir or data_root
         self._raw_cache_path = self._raw_cache_dir / _RAW_COT_FILE
 
     def supports(self, source_provider: str, source_kind: str) -> bool:
@@ -301,10 +309,7 @@ class CftcCotProvider:
         try:
             async with client_for_source("cftc", timeout=45) as client:
                 responses = await asyncio.gather(
-                    *(
-                        client.get(_COT_HISTORY_URL.format(year=year))
-                        for year in years
-                    ),
+                    *(client.get(_COT_HISTORY_URL.format(year=year)) for year in years),
                     return_exceptions=True,
                 )
             snapshots: list[CotSnapshot] = []
