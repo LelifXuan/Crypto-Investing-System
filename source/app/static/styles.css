@@ -1804,6 +1804,20 @@ body[data-page="macro-calendar"] #macro-calendar-detail {
   display: block;
 }
 
+/* 遗留走查（2026-10-11）F2：宏观日历空态撑满视口主区（§7.10 可用态构图——
+ * 空态卡占满首屏并居中，不再"半屏状态卡 + 60% 死白"）。容器在 editorial.css
+ * 是 grid（覆盖此处的 flex），故用 grid 原生行模板：日历卡行内容高、
+ * 明细行吃掉剩余高度。 */
+body[data-page="macro-calendar"] #macro-calendar-container {
+  min-height: calc(100vh - var(--topbar-height, 56px) - 2 * var(--canvas-gutter, 24px));
+  grid-template-rows: auto 1fr;
+}
+
+body[data-page="macro-calendar"] .macro-empty-state {
+  min-height: 38vh;
+  align-content: center;
+}
+
 .monitoring-insight-grid-reverse {
   grid-template-columns: minmax(300px, 0.78fr) minmax(0, 1.52fr);
 }
@@ -7004,6 +7018,9 @@ body[data-page="monitoring-overview"] .monitoring-cold-governance {
   justify-content: center;
   min-height: 46vh;
   text-align: center;
+  /* 遗留走查（2026-10-11）：.event-feed 是两列 grid，空态落在单格里只占
+   * 半宽——空态必须横跨整行（A7 同类构图缺口）。 */
+  grid-column: 1 / -1;
 }
 
 .events-feed-card.events-feed-loading .event-feed {

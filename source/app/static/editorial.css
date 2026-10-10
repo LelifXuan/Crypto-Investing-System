@@ -2407,6 +2407,12 @@ body[data-page="market-analysis"] .realtime-card .mini-card + .mini-card {
 
 /* Opportunity scanner uses the remaining viewport as a real workbench. */
 body[data-page="ai-strategy"] .strategy-scan-page {
+  /* 遗留走查（2026-10-11）F3：styles.css 11640 的 .strategy-scan-page 只有
+   * flex: 1（依赖 #page-root 是 flex 容器）而无 min-height 兜底；这里补
+   * display/方向/min-height，保证页面在任意状态下恰好填满视口——
+   * 卡片保持内容高是 08-20/10-02 的既定设计（空排序收缩防死卡），不拉伸。 */
+  display: flex;
+  flex-direction: column;
   min-height: calc(100vh - var(--topbar-height) - (2 * var(--canvas-gutter)));
 }
 body[data-page="ai-strategy"] .strategy-scan-grid {
