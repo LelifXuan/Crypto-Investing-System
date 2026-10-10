@@ -34,17 +34,17 @@ def test_script_exists_at_hooked_path() -> None:
 
 def test_script_has_main_entrypoint() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert "if __name__ == \"__main__\":" in text
+    assert 'if __name__ == "__main__":' in text
     assert "def main" in text
     assert "sys.exit(main" in text
 
 
 def test_script_targets_documented_scope() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert "SCOPE_DIRS = (\"app\", \"tests\", \"scripts\")" in text
+    assert 'SCOPE_DIRS = ("app", "tests", "scripts")' in text
     # The ruff invocation must mirror CI exactly.
     assert "ruff" in text
-    assert "\"check\"" in text
+    assert '"check"' in text
     for sub in ("app", "tests", "scripts"):
         assert sub in text
 
@@ -74,15 +74,11 @@ def test_script_exits_zero_against_current_tree() -> None:
 def test_print_guard_exempts_cli_scripts() -> None:
     from scripts.precommit_lint import _find_stray_prints
 
-    offenders = _find_stray_prints(
-        list((ROOT / "app").rglob("*.py"))
-    )
+    offenders = _find_stray_prints(list((ROOT / "app").rglob("*.py")))
     # healthcheck.py and friends are CLI scripts (shebang / __main__) and
     # must NOT show up as offenders even though they call print().
     assert all(
-        "healthcheck" not in path
-        and "audit_" not in path
-        and "verify_" not in path
+        "healthcheck" not in path and "audit_" not in path and "verify_" not in path
         for path in offenders
     ), f"CLI scripts leaked into print offenders: {offenders}"
 
@@ -111,3 +107,12 @@ def test_print_guard_flags_server_module_prints(tmp_path) -> None:
         )
     finally:
         pl.PROJECT_ROOT = original_root
+
+
+def test_missing_ruff_blocks_commit(monkeypatch, capsys) -> None:
+    from scripts import precommit_lint
+
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
+    monkeypatch.setattr(precommit_lint.importlib.util, "find_spec", lambda name: None)
+    assert precommit_lint.main() == 1
+    assert "ruff is missing" in capsys.readouterr().err

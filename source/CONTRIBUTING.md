@@ -8,7 +8,14 @@ This repository is maintained as a Windows-first local application.
 2. Create and activate a virtual environment before running project tasks.
 3. Copy `.env.example` to `.env` when you need local overrides.
 4. Use `python scripts/tasks.py install` to install dependencies.
-5. Prefer `python scripts/tasks.py check` before handing work off.
+5. Install `python -m pip install -e '.[verification]'` and Chromium
+   (`python -m playwright install chromium`) for acceptance checks.
+6. Run `python scripts/run_verification.py --gate all --output ../reports/<unique-run>`
+   before handoff. The runner starts and reaps its own backend and temporary database;
+   an occupied port fails explicitly. Add `--source-db runtime/data/trading_system.db`
+   to copy only the published strategy-page snapshots, never the full database.
+7. Install `python -m pre_commit install` at the Git repository root. Staged
+   maintained Python files must pass lint and `ruff format --check`.
 
 ## Runtime Defaults
 

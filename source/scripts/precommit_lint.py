@@ -21,8 +21,8 @@ The script:
 
 * Resolves the project root from ``PROJECT_ROOT`` so it works regardless of
   where pre-commit invokes it from.
-* Skips silently when ``ruff`` is unavailable (the hook is for the
-  developer, not a CI substitute).
+* Fails when the active interpreter cannot import ``ruff``; a missing
+  checker must never turn into a successful lint gate.
 * Always re-uses the project's ``pyproject.toml`` configuration, so the
   ``extend-exclude`` list (``runtime_python``, ``data``, ``__pycache__`` …)
   keeps the same scope as CI.
@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import argparse
 import ast
-import shutil
+import importlib.util
 import subprocess
 import sys
 from pathlib import Path
@@ -145,20 +145,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if shutil.which("ruff") is None and not args.skip_ruff:
-        # The dev environment might not have ruff installed (e.g. a minimal
-        # virtualenv). Fall back to ``python -m ruff`` only if the module is
-        # importable; otherwise warn and continue rather than blocking the
-        # commit on a missing-but-optional dependency.
-        try:
-            __import__("ruff")
-        except ImportError:
-            print(
-                "[precommit_lint] ruff not installed; skipping ruff check "
-                "(CI will still enforce it).",
-                file=sys.stderr,
-            )
-            args.skip_ruff = True
+    if not args.skip_ruff and importlib.util.find_spec("ruff") is None:
+        print(
+            "[precommit_lint] ruff is missing from the active Python; "
+            "install the verification dependencies before committing.",
+            file=sys.stderr,
+        )
+        return 1
 
     ruff_code = 0
     if not args.skip_ruff:
