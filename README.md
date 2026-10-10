@@ -129,4 +129,5 @@ cd ..
 - **开发规范**（给开发者）→ [`AGENTS.md`](./AGENTS.md)
 - **工程政策与统一验收入口** → [`docs/engineering-guidelines.md`](docs/engineering-guidelines.md)
 - **活动技术债与优化顺序** → [`docs/tech-debt-backlog.md`](docs/tech-debt-backlog.md)
-- **2026-10-09 技术债执行记录** → [`docs/tech-debt-execution-20261009.md`](docs/tech-debt-execution-20261009.md)
+- **2026-10-09 技术债执行记录**（工程门禁首批） → [`docs/tech-debt-execution-20261009.md`](docs/tech-debt-execution-20261009.md)
+- **2026-10-11 技术债执行记录**（E9 策略冷读任务跟踪） → [`docs/tech-debt-execution-20261011.md`](docs/tech-debt-execution-20261011.md)

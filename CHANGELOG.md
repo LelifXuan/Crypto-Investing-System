@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-10-11 批次：E9 策略冷读任务跟踪（应用版本仍为 `2.3.1`）
+
+- `/strategy/unified` 冷读/发布边界对齐 AGENTS §九：冷缓存、stale 与强制刷新统一返回 targeted rebuild job 回执（`refresh_job`：job ID / 状态 / 轮询间隔 / error），同一品种重复请求经稳定 dedupe key 复用同一活动任务；stale 先服务 LKG 再后台重建；`force=true` 不再在 GET 内同步执行 10-18s 全量重算，也不再用 writer session 承载纯读请求——重建任务读会话构建、短 writer 会话发布，writer 锁只覆盖一次 upsert。
+- 实时价格 guard 迁至服务层 `strategy_unified/price_guard.py`，读路径与后台 job 共用同一裁决；端点按原名 re-export，历史导入方不变。
+- AI 策略详情抽屉改为消费任务回执：有活动任务时轮询 `/refresh-jobs/{job_id}`（面板关闭即中断，不留孤儿 timer），任务成功后一次 bypass 重读并核对快照身份；「重新推演」两段化，移除 60s 阻塞超时。`StrategyUnifiedRead.refresh_job` 入 OpenAPI。
+- 附带修复：stress 脚本 `pending scan -> SPA exit` 场景的选择器歧义——监控摘要等待态会渲染第二条「查看策略页扫描状态」引导链接（UI3-JOUR-001，正确行为），裸 `.click()` 撞 Playwright strict mode；点击改限定 `.app-sidebar` 作用域。该缺陷由源库数据漂移（快照过期→等待态）暴露，与 E9 无关，页面行为符合「冷缓存不是市场结论」。
+- 顺带统一 `pages/strategy/adapter.js` 的 8 处 `?v=` 导入标记（原 4 个不一致 tag），消除 4 份重复模块实例。
+- 门禁：终验同版代码一次通过——全量 pytest **2346 passed、3 skipped、0 failed**；Playwright **11/11 冷启动、10/10 SPA、0 slow**；压力 **8 场景 8 PASS**（pending-navigation 233ms）；改动范围 Ruff/format/compileall/64 JS 语法通过。空库自有实例真实闭环实测：冷读回执 → job success（真实会话发布）→ 重读 `cache_state=fresh`；双 force 同一 job。验证实例与临时库已回收；记录见 `docs/tech-debt-execution-20261011.md`。云端 CI/3.11 尚未实际运行。
+
 ## 2026-10-09 批次：技术债审查与工程门禁整改（应用版本仍为 `2.3.1`）
 
 - 重建活动技术债清单与分批验收计划，归档旧清单；只读审计现存 stash 的 34 个文件，保留原 stash。新增策略 unified 冷读/发布边界 P1、18 组核心 token 对比度基线及后续定位计划。见 `docs/tech-debt-backlog.md` 与 `docs/tech-debt-execution-20261009.md`。
