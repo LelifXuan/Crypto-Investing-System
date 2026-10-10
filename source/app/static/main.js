@@ -1,6 +1,6 @@
 import { setRoot, bindTooltipEscape, renderNavSkeleton, revealStagger, updatePageContext } from "./core/dom.js";
 import { createCommandRegistry } from "./core/commandRegistry.js";
-import { dataQualityTracker } from "./core/api.js";
+import { api, dataQualityTracker } from "./core/api.js";
 import { registerDataQualityTracker, startShellHealth } from "./core/shellHealth.js";
 
 // P1-STATE-001: shell health chips start as "unknown" and turn truthful on
@@ -177,6 +177,54 @@ function prefetchPage(pageId) {
   void Promise.all([ensureAssetsForPage(pageId), loadModule()]).catch((error) => {
     console.debug("page:prefetch:skipped", pageId, error);
   });
+}
+
+// 解耦批 2（2026-10-11）：数据层 idle 预取。模块预载解决"点第一下不等代码"，
+// 这里解决"切过去才开始抓数据"——首屏稳定后按页把【默认视图】的已发布快照
+// 在空闲槽里拉进客户端缓存（各方法 ttl 8-300s），切页时页面自身的请求直接
+// 命中缓存；TTL 过期后的重取落在服务端发布快照读上（10-80ms），不再是计算。
+// 只列参数稳定的默认视图：payload 由用户输入构成的（ETF simulation）不预取，
+// 由服务端 memo + 页面自有加载兜底；ttl=0 的方法（strategy/scan force 语义）
+// 预取无意义，同样不列。每轮空闲槽只取一页，hidden 时不发。
+const IDLE_DATA_PREFETCH = {
+  "monitoring-overview": (a) => [a.getMacroOverview(), a.getMonitoringDashboard("btc-usdt-perp", "1d")],
+  "market-analysis": (a) => [a.getAnalysisBundle("btc-usdt-perp", "1d", "default")],
+  "market-structure": (a) => [a.getStructureBundle("btc-usdt-perp", "1d", { candlesLimit: 180 })],
+  "market-events": (a) => [a.getMarketEvents(50, false), a.getSupplyEventCalendar()],
+  "macro-calendar": (a) => [a.getMacroCalendar(300)],
+  "ashare-etf": (a) => [a.getEtfQuotes("all")],
+  "btc-derivatives": (a) => [a.getBtcDerivativesDashboard({})],
+  "gold-allocation": (a) => [a.getGoldWorkbench()],
+};
+
+let idleDataPrefetchScheduled = false;
+function scheduleIdleDataPrefetch() {
+  if (idleDataPrefetchScheduled) return;
+  idleDataPrefetchScheduled = true;
+  const entries = Object.entries(IDLE_DATA_PREFETCH);
+  let index = 0;
+  const step = () => {
+    if (index >= entries.length) return;
+    const [pageId, make] = entries[index++];
+    if (!document.hidden && pageId !== activePageId) {
+      for (const task of make(api)) {
+        task.catch((error) => {
+          console.debug("page:idle-data-prefetch:skipped", pageId, error?.message || error);
+        });
+      }
+    }
+    if ("requestIdleCallback" in window) {
+      window.requestIdleCallback(step, { timeout: 5000 });
+    } else {
+      window.setTimeout(step, 1500);
+    }
+  };
+  // 晚于模块预取启动，避免与首屏资源抢带宽。
+  if ("requestIdleCallback" in window) {
+    window.requestIdleCallback(step, { timeout: 8000 });
+  } else {
+    window.setTimeout(step, 5000);
+  }
 }
 
 // P3 切页预载：hover 预取已覆盖"有意向"的路径；这里在首屏稳定后按导航
@@ -477,6 +525,7 @@ async function boot() {
     if (!idlePrefetchScheduled) {
       idlePrefetchScheduled = true;
       scheduleIdleModulePrefetch();
+      scheduleIdleDataPrefetch();
     }
   } catch (error) {
     console.error("page:render:error", pageId, error);

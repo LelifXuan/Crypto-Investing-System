@@ -437,17 +437,25 @@ function _buildEquityPayload() {
   };
 }
 
+function _equityHistoryMissing(summary, meta) {
+  // 2026-09-04 (ui-audit P1#5) / 解耦批视觉修缮：missing 的判定单处维护，
+  // 摘要卡与图表占位共用，避免两处口径漂移。
+  const missingSymbols = meta?.symbols_missing?.length ?? 0;
+  const totalSymbols = (meta?.symbols?.length) || (missingSymbols > 0 ? missingSymbols : 0);
+  return (
+    meta?.source_status === "missing" ||
+    (missingSymbols > 0 && totalSymbols > 0 && missingSymbols >= totalSymbols) ||
+    ((summary?.months_simulated ?? 0) === 0 && Number(summary?.final_total_value ?? 0) === 0 && Number(summary?.final_cost_value ?? 0) === 0)
+  );
+}
+
 function _renderEquitySummaryCards(summary, meta, mode) {
   // 2026-09-04 (ui-audit P1#5): when history is missing the summary must
   // not present fabricated zeros as if a simulation ran (§1.2/§7.10).
   // Missing = every tracked symbol lacks data, or the backend marked the
   // source missing/unavailable with no simulated months at all.
   const missingSymbols = meta?.symbols_missing?.length ?? 0;
-  const totalSymbols = (meta?.symbols?.length) || (missingSymbols > 0 ? missingSymbols : 0);
-  const historyMissing =
-    meta?.source_status === "missing" ||
-    (missingSymbols > 0 && totalSymbols > 0 && missingSymbols >= totalSymbols) ||
-    ((summary?.months_simulated ?? 0) === 0 && Number(summary?.final_total_value ?? 0) === 0 && Number(summary?.final_cost_value ?? 0) === 0);
+  const historyMissing = _equityHistoryMissing(summary, meta);
   if (historyMissing) {
     return `
       <div class="etf-equity-awaiting">
@@ -547,8 +555,13 @@ function _renderEquitySummaryCards(summary, meta, mode) {
 
 function _renderEquityCaption(meta, warnings, mode) {
   const source = escapeHtml(meta.data_source || "eastmoney_kline");
-  const fetched = escapeHtml(formatDateTime(meta.fetched_at));
-  const coverage = `${meta.coverage_start} → ${meta.coverage_end}`;
+  // 解耦批视觉修缮（2026-10-11）：预热态 meta 还没有 coverage/fetched，
+  // 直接插值会把原始 `undefined` 渲染给用户；缺省时显式给"—"。
+  const coverage =
+    meta.coverage_start && meta.coverage_end
+      ? `${meta.coverage_start} → ${meta.coverage_end}`
+      : "—";
+  const fetched = meta.fetched_at ? escapeHtml(formatDateTime(meta.fetched_at)) : "—";
   const missing = meta.missing_dates?.length
     ? ` · 缺失 ${meta.missing_dates.length} 个交易日(沿用前日净值)`
     : "";
@@ -709,7 +722,17 @@ function renderEquityCurve(data, mode) {
         ${_renderEquitySummaryCards(summary, meta, mode)}
       </div>
       <div class="etf-equity-canvas-wrap">
-        <canvas id="etf-equity-canvas" height="300" role="img" aria-label="ETF 定投与一次性投入净值对比图"></canvas>
+        ${
+          // 解耦批视觉修缮（2026-10-11）：历史未就绪时不再渲染一块 450px 的
+          // 空白画布（用户看到的是"死白"），改为与摘要卡同一 missing 口径的
+          // 等待占位；数据落地后这里恢复为真实 canvas。
+          _equityHistoryMissing(summary, meta)
+            ? `<div class="etf-equity-canvas-awaiting" role="status">
+                 <p class="etf-equity-awaiting-title">图表等待历史数据</p>
+                 <p class="etf-equity-awaiting-copy">历史净值落地后将在此绘制策略权益与一次性投入对比；不为空数据渲染空坐标系。</p>
+               </div>`
+            : `<canvas id="etf-equity-canvas" height="300" role="img" aria-label="ETF 定投与一次性投入净值对比图"></canvas>`
+        }
       </div>
       <p class="etf-equity-caption">${_renderEquityCaption(meta, data?.warnings || [], mode)}${statusHint ? ` · <strong>${escapeHtml(statusHint)}</strong>` : ""}</p>
       <div id="etf-equity-status"></div>

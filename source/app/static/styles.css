@@ -3824,6 +3824,44 @@ tr.is-supply-event td {
   animation: skeletonShimmer var(--dur-shimmer, 1.6s) ease-in-out infinite;
 }
 
+/* 解耦批视觉修缮（2026-10-11）：结构页右侧摘要卡的数据骨架。
+ * 复用 shimmer 动画语言（§7.10），宽度工具类 w-* 只在本占位内生效。 */
+.structure-summary-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.skeleton-line {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  height: 14px;
+  border-radius: 6px;
+  background: var(--info-ghost-soft);
+}
+
+.skeleton-line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--info-tint-em) 50%, transparent 100%);
+  animation: skeletonShimmer var(--dur-shimmer, 1.6s) ease-in-out infinite;
+}
+
+.skeleton-line.w-40 { width: 40%; }
+.skeleton-line.w-60 { width: 60%; }
+.skeleton-line.w-70 { width: 70%; }
+.skeleton-line.w-80 { width: 80%; }
+
+.structure-summary-skeleton .skeleton-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 8px 0;
+}
+
 /* Enhanced loading state with shimmer */
 .data-state-loading {
   flex-direction: column;
@@ -6948,6 +6986,61 @@ body[data-page="monitoring-overview"] .monitoring-cold-governance {
    border matches the system's insufficient-data language. */
 .terminal-summary-vote.is-placeholder {
   opacity: 0.74;
+}
+
+/* 解耦批视觉修缮（2026-10-11）A7：可用态构图——空态/预热态的画布必须
+ * 撑起视口主区并让状态内容居中，禁止"一小块状态卡 + 整屏死白"（§7.10）。 */
+
+/* 市场事件：信息流卡撑满首屏剩余高度，空态/加载态垂直居中 */
+.events-feed-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.events-feed-card .compact-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46vh;
+  text-align: center;
+}
+
+.events-feed-card.events-feed-loading .event-feed {
+  min-height: 46vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* AI 策略扫描页的满高布局由 editorial.css 既有规则承担
+ *（body[data-page="ai-strategy"] .strategy-scan-page/.strategy-scan-grid，
+ *  min-height + flex + stretch 全套）。此处不重复添加——2026-10-11 实测
+ *  styles.css 侧的重复规则与既有布局相互作用产生 hero 拉伸副作用，已回退。
+ *  等待态下方留白在满载数据下自然消失，列入真实满载走查（U6）核对项。 */
+
+/* BTC 衍生品：warming 面板自身给足高度并居中内容。
+ * 注意不做整页 flex 重排——与 hero 内部布局相互作用会产生意外拉伸
+ * （2026-10-11 首版实测回退），只对 warming 面板设定最小高度。 */
+.btc-derivatives-page > .btc-warming-panel {
+  min-height: min(560px, 52vh);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* 解耦批视觉修缮（2026-10-11）A6：模块格主结论（状态文本）着语义色——
+ * 只动文本颜色，不加底色/边框/大面积着色（§8 状态语言：低饱和、克制）。
+ * 中性/占位格保持默认 ink，多空格在扫视中可辨。占位降权规则保持在后，
+ * 数据不足的格子不会被多空色覆盖。 */
+.terminal-summary-vote[data-vote-tone="chip-bullish"] > strong,
+.terminal-summary-vote[data-vote-tone="chip-bullish-soft"] > strong {
+  color: var(--bullish-chip-ink, #3730a3);
+}
+
+.terminal-summary-vote[data-vote-tone="chip-bearish"] > strong,
+.terminal-summary-vote[data-vote-tone="chip-bearish-soft"] > strong {
+  color: var(--bearish-chip-ink, #9f1239);
 }
 
 .terminal-summary-vote.is-placeholder strong {
@@ -12811,6 +12904,29 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   gap: 22px;
   margin-top: 22px;
 }
+
+/* 解耦批视觉修缮（2026-10-11）A8：图表空态条带不再掉进两列网格的左列
+ * （右侧留整条死空间），空态占满整行并给出居中的等待内容。 */
+.gold-chart-grid.gold-chart-grid-empty {
+  grid-template-columns: 1fr;
+}
+
+.gold-chart-grid-empty .gold-chart-card.is-empty {
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+}
+
+.gold-chart-grid-empty .gold-chart-empty-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--muted);
+  border-top: 1px dashed rgba(196, 188, 168, 0.32);
+}
+
 .gold-chart-card { padding: 0; }
 .gold-chart-card .card-head-inline {
   padding: 18px 18px 12px;
@@ -13277,6 +13393,36 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   display: block;
   width: 100% !important;
   height: 100% !important;
+}
+
+/* 解耦批视觉修缮（2026-10-11）：历史未就绪时 canvas 位置渲染等待占位，
+ * 消除 460px 死白（§7.10 可用态构图——不渲染空坐标系，也不留整块空白）。 */
+.etf-equity-canvas-awaiting {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  padding: 24px;
+  border: 1px dashed rgba(26, 47, 55, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.etf-equity-canvas-awaiting .etf-equity-awaiting-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.etf-equity-canvas-awaiting .etf-equity-awaiting-copy {
+  margin: 0;
+  max-width: 46ch;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .etf-equity-caption {

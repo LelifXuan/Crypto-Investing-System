@@ -712,7 +712,20 @@ function renderShellFallback(message, pending = false) {
         <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
         <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
         <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
+        <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
+        <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
+        <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
+        <div class="monitoring-cold-placeholder"><span></span><span></span><span></span></div>
       </div>
+    </article>
+    <article class="card macro-indicator-group is-collapsed is-cold" aria-hidden="true">
+      <div class="monitoring-cold-placeholder"><span></span><span></span></div>
+    </article>
+    <article class="card macro-indicator-group is-collapsed is-cold" aria-hidden="true">
+      <div class="monitoring-cold-placeholder"><span></span><span></span></div>
+    </article>
+    <article class="card macro-indicator-group is-collapsed is-cold" aria-hidden="true">
+      <div class="monitoring-cold-placeholder"><span></span><span></span></div>
     </article>
   `;
   const governancePlaceholder = `
@@ -1012,7 +1025,7 @@ function renderTerminalSummary(data) {
         relatedIds,
       };
       return `
-        <article class="terminal-summary-vote ${placeholderClass}" ${inspectionAttrs(inspection)}>
+        <article class="terminal-summary-vote ${placeholderClass}" data-vote-tone="${escapeHtml(meta.className || "")}" ${inspectionAttrs(inspection)}>
           <div class="terminal-summary-vote-head">
             <span>${escapeHtml(moduleLabels[key] || key)}</span>
             <small class="terminal-summary-vote-score">${escapeHtml(score)}</small>
@@ -1201,10 +1214,15 @@ function renderMacroIndicatorGrid(macro, data) {
     if (!orderedGroups.find(([l]) => l === label)) orderedGroups.push([label, items]);
   }
 
-  // 默认折叠：新发现的组自动折叠，已保留状态的沿用旧值
-  for (const [label] of orderedGroups) {
-    if (!macroGroupCollapsed.has(label)) macroGroupCollapsed.set(label, true);
-  }
+  // 默认折叠：新发现的组自动折叠，已保留状态的沿用旧值。
+  // 解耦批视觉修缮（2026-10-11）：首个组默认展开——全部折叠时明细区
+  // 近一整屏只有重复的"展开"按钮，首屏扫不到任何指标内容（§7.10 密度）。
+  // 用户显式展开/收起过的组沿用其偏好，不受默认值影响。
+  orderedGroups.forEach(([label], groupIndex) => {
+    if (!macroGroupCollapsed.has(label)) {
+      macroGroupCollapsed.set(label, groupIndex > 0);
+    }
+  });
   // 记录当前顺序用于 diff 更新定位
   macroGroupOrder = orderedGroups.map(([label]) => label);
 

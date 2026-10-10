@@ -226,7 +226,21 @@ function renderShell() {
           <div id="structure-chart-panel" class="structure-chart-panel loading">正在加载结构快照…</div>
         </article>
 
-        <article class="card structure-summary-card" id="structure-summary-panel"></article>
+        <!-- 解耦批视觉修缮（2026-10-11）：右侧系统摘要卡在快照到达前渲染
+             骨架占位，不再是一张纯空白卡片（§7.10 可用态构图）。 -->
+        <article class="card structure-summary-card" id="structure-summary-panel" aria-busy="true">
+          <div class="structure-summary-skeleton" aria-hidden="true">
+            <span class="skeleton-line w-40"></span>
+            <span class="skeleton-line w-80"></span>
+            <div class="skeleton-grid">
+              <span class="skeleton-line w-60"></span>
+              <span class="skeleton-line w-60"></span>
+              <span class="skeleton-line w-60"></span>
+              <span class="skeleton-line w-60"></span>
+            </div>
+            <span class="skeleton-line w-70"></span>
+          </div>
+        </article>
       </section>
 
     </section>
