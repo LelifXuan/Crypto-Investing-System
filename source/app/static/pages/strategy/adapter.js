@@ -375,6 +375,10 @@ export function normalizeUnifiedStrategy(payload = {}, extras = {}) {
     degraded: safe.degraded ?? false,
     degraded_components: ensureArray(safe.degraded_components),
     prewarm_status: safe.prewarm_status || "idle",
+    // 2026-10-11 (E9): targeted rebuild-job receipt on cold/stale/forced
+    // reads. The detail drawer polls /refresh-jobs/{job_id} against it and
+    // only re-reads the payload once the job publishes; absent on fresh reads.
+    refresh_job: safe.refresh_job || null,
     active_model_version: safe.active_model_version || safe.model_version || "legacy-cross-horizon-v2",
     candidate_model_version: safe.candidate_model_version || "auditable-rules-v3-shadow",
     strategy_as_of: safe.strategy_as_of || safe.generated_at || null,

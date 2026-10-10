@@ -1,4 +1,4 @@
-import { cleanUserText } from "./adapter.js?v=compact-v3";
+import { cleanUserText } from "./adapter.js?v=e9-refresh-job-v1";
 
 const PERIOD_LABEL = { "1w": "周线", "1d": "日线", "4h": "4H" };
 

@@ -63,10 +63,11 @@ def test_invalidation_reason_does_not_promise_a_recompute():
 
 def test_read_path_enqueues_only_for_cache_staleness():
     source = ENDPOINT.read_text(encoding="utf-8")
-    cached_branch = source[
-        source.index('payload["prewarm_status"] = "ready"'):
-        source.index('response = await precompute_service.enqueue_hint')
+    unified = source[
+        source.index('@router.get("/unified"') : source.index('@router.get("/shadow-validation"')
     ]
+    branch_start = unified.index('payload["prewarm_status"] = "ready"')
+    cached_branch = unified[branch_start : unified.index("return payload", branch_start)]
 
     assert 'if status != "fresh":' in cached_branch, (
         "the cached read path must rebuild only when the cache row itself is stale"
@@ -75,5 +76,30 @@ def test_read_path_enqueues_only_for_cache_staleness():
         "the live-price guard's invalidation flag must be discarded: a structural "
         "invalidation reproduces the same plan and the same verdict"
     )
-    assert "strategy_unified_price_invalidated" not in cached_branch
+    assert "strategy_unified_price_invalidated" not in unified
     assert 'reason="strategy_unified_stale_read"' in cached_branch
+
+
+def test_unified_request_path_never_builds_or_writes_and_stays_trackable():
+    """2026-10-11 (E9, AGENTS §九): the request path of /strategy/unified only
+    reads published snapshots and hands rebuilds to tracked jobs. Comment
+    lines are stripped before the assertions so historical narrative comments
+    naming the builder cannot trip the code-level contract."""
+    source = ENDPOINT.read_text(encoding="utf-8")
+    unified = source[
+        source.index('@router.get("/unified"') : source.index('@router.get("/shadow-validation"')
+    ]
+    code_only = "\n".join(
+        line for line in unified.splitlines() if not line.lstrip().startswith("#")
+    )
+
+    assert "build_unified_strategy" not in code_only, (
+        "the GET must not run the 10-18 s rebuild synchronously (§九.3)"
+    )
+    assert "get_db_writer_session" not in code_only, (
+        "the GET is a pure read: it must not acquire the SQLite writer session"
+    )
+    assert "enqueue_unified_rebuild" in code_only, (
+        "cold/stale/forced reads must attach a tracked rebuild-job receipt (§九.2)"
+    )
+    assert "refresh_job" in code_only

@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import (
     CurrentUser,
     get_db_session,
-    get_db_writer_session,
     require_roles,
 )
 from app.core.db import db_manager
@@ -27,18 +26,26 @@ from app.schemas.strategy_unified import StrategyUnifiedRead
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
     cache_status,
-    expires_at_for_page,
     expires_at_for_scan,
     strategy_scan_cache_key,
     strategy_unified_cache_key,
 )
-from app.services.market import MarketService
 from app.services.precompute import precompute_service
 from app.services.strategy_signal.review_engine import ReviewEngine
 from app.services.strategy_signal.service import StrategySignalService, StrategySignalUnavailable
+from app.services.strategy_unified.price_guard import (  # noqa: F401  (re-export)
+    _block_cached_strategy_for_price as _block_cached_strategy_for_price,
+)
+from app.services.strategy_unified.price_guard import (
+    _guard_cached_strategy,
+)
+from app.services.strategy_unified.rebuild_job import enqueue_unified_rebuild
 from app.services.strategy_unified.shadow_validation import ShadowValidationService
-from app.services.strategy_unified.trade_decision import reconcile_cached_strategy
-from app.services.strategy_unified.unified_service import UnifiedStrategyService
+
+# 2026-10-11 (E9): the live mark-price guard moved to the service layer so the
+# background rebuild job and this read path share one implementation. The
+# imports above keep the historical names bound in this module for their
+# existing import sites (including tests).
 
 logger = logging.getLogger(__name__)
 
@@ -51,130 +58,6 @@ def _instrument(value: str) -> str:
 
 def _timeframe(value: str) -> str:
     return normalize_timeframe_for_cache(value)
-
-
-def _block_cached_strategy_for_price(
-    payload: dict[str, object], *, status: str, message: str
-) -> dict[str, object]:
-    payload["price_freshness"] = status.lower()
-    payload["recompute_status"] = "enqueued"
-    state = payload.setdefault("unified_state", {})
-    if isinstance(state, dict):
-        state.update(
-            {
-                "permission": "no_trade",
-                "position_cap": "no_trade",
-                "instruction": message,
-            }
-        )
-    decision = payload.get("trade_decision")
-    if isinstance(decision, dict):
-        decision.update(
-            {
-                "status": status,
-                "permission": "no_trade",
-                "order_type": "NONE",
-                "order_status": status,
-                "recommended_leverage": 0.0,
-                "max_leverage": 0.0,
-                "levels_active": False,
-                "primary_reason": {"code": status, "message": message},
-            }
-        )
-    opportunities = payload.get("opportunity_decisions")
-    if isinstance(opportunities, dict):
-        for opportunity in opportunities.values():
-            if not isinstance(opportunity, dict):
-                continue
-            opportunity.update(
-                {
-                    "status": status,
-                    "permission": "observe",
-                    "order_type": "NONE",
-                    "order_status": status,
-                    "levels_active": False,
-                    "entry_zone": [],
-                    "invalidation_price": None,
-                    "take_profit_1": None,
-                    "horizon_target": None,
-                    "expected_move_pct": None,
-                    "stop_distance_pct": None,
-                    "first_risk_reward": None,
-                    "risk_reward": {"value": None, "passed": False},
-                    "recommended_leverage": 0,
-                    "planned_leverage": 0,
-                    "max_leverage": 0,
-                    "primary_reason": {"code": status, "message": message},
-                }
-            )
-    for plan in payload.get("trade_plans") or []:
-        if not isinstance(plan, dict):
-            continue
-        plan.update(
-            {
-                "permission": "no_trade",
-                "order_type": "NONE",
-                "order_status": status,
-                "recommended_leverage": 0.0,
-                "max_leverage": 0.0,
-                "levels_active": False,
-            }
-        )
-    return payload
-
-
-async def _guard_cached_strategy(
-    repository: MarketRepository,
-    instrument_id: str,
-    payload: dict[str, object],
-) -> tuple[dict[str, object], bool]:
-    """Reconcile an otherwise valid page cache with the freshest mark price."""
-    try:
-        mark = await MarketService(repository).get_best_mark(instrument_id, prefer_live=True)
-    except Exception as exc:
-        logger.warning("strategy_price_guard_unavailable: %s", exc)
-        return (
-            _block_cached_strategy_for_price(
-                payload,
-                status="PRICE_UNAVAILABLE",
-                message="无法取得实时价格，旧策略已暂停执行并等待重新推演。",
-            ),
-            False,
-        )
-    if mark is None:
-        return (
-            _block_cached_strategy_for_price(
-                payload,
-                status="PRICE_UNAVAILABLE",
-                message="实时价格不可用，旧策略已暂停执行并等待重新推演。",
-            ),
-            False,
-        )
-    ts = mark.ts_event
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    age_seconds = max(0, int((datetime.now(timezone.utc) - ts).total_seconds()))
-    if age_seconds > 60:
-        payload["price_as_of"] = ts.isoformat()
-        payload["price_source"] = str(mark.source or "market_mark")
-        payload["price_age_seconds"] = age_seconds
-        return (
-            _block_cached_strategy_for_price(
-                payload,
-                status="PRICE_STALE",
-                message="实时价格超过 60 秒未更新，暂停执行并等待重新推演。",
-            ),
-            False,
-        )
-    guarded, invalidated = reconcile_cached_strategy(
-        payload,
-        latest_price=mark.mark_price,
-        price_as_of=ts.isoformat(),
-        price_source=str(mark.source or "market_mark"),
-    )
-    guarded["price_freshness"] = "fresh"
-    guarded["price_age_seconds"] = age_seconds
-    return guarded, invalidated
 
 
 @router.get("/bundle", response_model=StrategyBundleRead)
@@ -285,190 +168,137 @@ def _degraded_payload(instrument_id: str, reason: str) -> dict[str, object]:
 async def get_unified_strategy(
     instrument_id: str = Query(default="btc-usdt-perp"),
     force: bool = Query(default=False),
-    session: AsyncSession = Depends(get_db_writer_session),
+    session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
+    # 2026-10-11 (E9, AGENTS §九.3): this handler only reads published
+    # snapshots — pure reads use the shared read session; every write happens
+    # inside the tracked rebuild job's own short writer session.
     normalized_instrument = _instrument(instrument_id)
     repository = MarketRepository(session)
     cache_key = strategy_unified_cache_key(normalized_instrument)
-    if not force:
-        cache = await repository.get_page_snapshot_cache(cache_key)
-        status = cache_status(cache)
-        # 2026-07-25: the cache row may say "fresh" while the cached
-        # payload's status is "degraded" (e.g. row was written during a
-        # cold prewarm, or older rebuild races). Returning a degraded
-        # payload as if it were ready means the frontend renders a panel
-        # full of empty-state copies ("暂无周期证据 / 数据不足") with no
-        # signal that the system is still working. We treat such rows as
-        # "stale" so the read-path falls through to the cold-read branch
-        # below, which enqueues a rebuild and returns a payload with
-        # refresh_limitations + the proper banner-visible prewarm_status.
-        if cache is not None and cache.payload_json:
-            cached_payload_status = (cache.payload_json or {}).get("status")
-            if not all(
+    if force:
+        # A forced rebuild used to run the 10-18 s unified synthesis
+        # synchronously inside this GET while holding the writer session. It
+        # is now a tracked background job: the caller gets a stable receipt
+        # back immediately, polls /refresh-jobs/{job_id}, and re-reads with
+        # bypassCache once the job publishes. Repeated force calls for the
+        # same instrument dedupe onto the same job (§九.2).
+        receipt = enqueue_unified_rebuild(
+            normalized_instrument, reason="strategy_unified_forced_rebuild"
+        )
+        payload = _degraded_payload(normalized_instrument, reason="strategy_unified_forced_rebuild")
+        payload["prewarm_status"] = "enqueued"
+        payload["refresh_state"] = "requested"
+        payload["refresh_limitations"] = [
+            "强制刷新已转入后台任务；请携带 refresh_job.job_id 轮询进度，"
+            "完成后 bypass 缓存重读并核对快照身份。"
+        ]
+        payload["refresh_job"] = receipt.model_dump(mode="json")
+        return payload
+    cache = await repository.get_page_snapshot_cache(cache_key)
+    status = cache_status(cache)
+    # 2026-07-25: the cache row may say "fresh" while the cached
+    # payload's status is "degraded" (e.g. row was written during a
+    # cold prewarm, or older rebuild races). Returning a degraded
+    # payload as if it were ready means the frontend renders a panel
+    # full of empty-state copies ("暂无周期证据 / 数据不足") with no
+    # signal that the system is still working. We treat such rows as
+    # "stale" so the read-path falls through to the cold-read branch
+    # below, which enqueues a tracked rebuild and returns a payload with
+    # refresh_limitations + the proper banner-visible prewarm_status.
+    if cache is not None and cache.payload_json:
+        cached_payload_status = (cache.payload_json or {}).get("status")
+        if not all(
+            tf in ((cache.payload_json or {}).get("opportunity_decisions") or {})
+            for tf in ("1w", "1d", "4h")
+        ):
+            status = "stale"
+        if cached_payload_status == "degraded" and status not in {
+            "missing",
+            "error",
+            "warming",
+            "stale",
+        }:
+            logger.info(
+                "strategy_unified_cache_stale_degraded: instrument=%s, "
+                "row_state=%s, components=%s — falling through to cold read",
+                normalized_instrument,
+                status,
+                (cache.payload_json or {}).get("degraded_components"),
+            )
+            status = "stale"
+    # A degraded payload (empty shell) is never worth serving even as
+    # LKG — it carries no operation cards / evidence, so the panel
+    # would render empty-state copies either way. LKG-serving applies
+    # only to complete snapshots whose TTL simply lapsed. A "ready"
+    # payload with partial degraded_components is still LKG-worthy
+    # (the frontend banner lists the failing components).
+    payload_is_degraded = bool(
+        cache is not None
+        and (
+            (cache.payload_json or {}).get("status") == "degraded"
+            or not all(
                 tf in ((cache.payload_json or {}).get("opportunity_decisions") or {})
                 for tf in ("1w", "1d", "4h")
-            ):
-                status = "stale"
-            if cached_payload_status == "degraded" and status not in {
-                "missing",
-                "error",
-                "warming",
-                "stale",
-            }:
-                logger.info(
-                    "strategy_unified_cache_stale_degraded: instrument=%s, "
-                    "row_state=%s, components=%s — falling through to cold read",
-                    normalized_instrument,
-                    status,
-                    (cache.payload_json or {}).get("degraded_components"),
-                )
-                status = "stale"
-        # A degraded payload (empty shell) is never worth serving even as
-        # LKG — it carries no operation cards / evidence, so the panel
-        # would render empty-state copies either way. LKG-serving applies
-        # only to complete snapshots whose TTL simply lapsed. A "ready"
-        # payload with partial degraded_components is still LKG-worthy
-        # (the frontend banner lists the failing components).
-        payload_is_degraded = bool(
-            cache is not None
-            and (
-                (cache.payload_json or {}).get("status") == "degraded"
-                or not all(
-                    tf in ((cache.payload_json or {}).get("opportunity_decisions") or {})
-                    for tf in ("1w", "1d", "4h")
-                )
             )
         )
-        if (
-            cache is not None
-            and cache.payload_json
-            and status in {"fresh", "stale"}
-            and not payload_is_degraded
-        ):
-            payload = dict(cache.payload_json)
-            payload.setdefault("instrument_id", normalized_instrument)
-            payload["cache_state"] = status
-            # 2026-08-07 (AGENTS.md §九.2): an expired-but-present cache row
-            # serves its last-known-good payload with a stale_revalidating
-            # marker instead of falling through to an empty degraded shell.
-            # The old behaviour (status in {"missing","error","stale"} →
-            # cold-read) blanked the strategy detail panel every TTL period;
-            # when external data sources were slow the panel stayed stuck on
-            # "统一策略服务暂时不可用" even though a complete snapshot existed.
-            payload["refresh_state"] = payload.get("refresh_state") or (
-                "stale_revalidating" if status == "stale" else "cache_only"
-            )
-            payload["prewarm_status"] = "ready" if status == "fresh" else "enqueued"
-            # The live-price guard's invalidation flag is deliberately dropped.
-            #
-            # The guard also reports an invalidation when the plan's own levels
-            # have been left behind by the mark price. Those levels are
-            # structural — they come from the candles, not from the current
-            # price — so `build_unified_strategy` reproduces the same geometry
-            # and the guard invalidates it again. Enqueueing on every read
-            # therefore re-derived the same dead plan forever (a full rebuild is
-            # 10-18 s per instrument) while the payload kept claiming a
-            # recompute was in flight. The scheduled precompute refresh (120 s /
-            # 600 s per timeframe) already re-derives on new candles, and the
-            # detail drawer offers an explicit rebuild button.
-            payload, _ = await _guard_cached_strategy(repository, normalized_instrument, payload)
-            # Only a cache-freshness problem is worth a rebuild here.
-            if status != "fresh":
-                await precompute_service.enqueue_hint(
-                    PrecomputeHintRequest(
-                        current_page="strategy",
-                        instrument_id=normalized_instrument,
-                        timeframe="1d",
-                        reason="strategy_unified_stale_read",
-                        visible=False,
-                        candidates=[
-                            "strategy_unified",
-                            "strategy",
-                            "market_context",
-                            "monitoring",
-                            "macro",
-                            "btc_derivatives",
-                        ],
-                        priority=3,
-                    )
-                )
-            return payload
-        response = await precompute_service.enqueue_hint(
-            PrecomputeHintRequest(
-                current_page="strategy",
-                instrument_id=normalized_instrument,
-                timeframe="1d",
-                reason="strategy_unified_cold_read",
-                visible=False,
-                candidates=[
-                    "strategy_unified",
-                    "strategy",
-                    "market_context",
-                    "monitoring",
-                    "macro",
-                    "btc_derivatives",
-                ],
-                priority=2,
-            )
+    )
+    if (
+        cache is not None
+        and cache.payload_json
+        and status in {"fresh", "stale"}
+        and not payload_is_degraded
+    ):
+        payload = dict(cache.payload_json)
+        payload.setdefault("instrument_id", normalized_instrument)
+        payload["cache_state"] = status
+        # 2026-08-07 (AGENTS.md §九.2): an expired-but-present cache row
+        # serves its last-known-good payload with a stale_revalidating
+        # marker instead of falling through to an empty degraded shell.
+        # The old behaviour (status in {"missing","error","stale"} →
+        # cold-read) blanked the strategy detail panel every TTL period;
+        # when external data sources were slow the panel stayed stuck on
+        # "统一策略服务暂时不可用" even though a complete snapshot existed.
+        payload["refresh_state"] = payload.get("refresh_state") or (
+            "stale_revalidating" if status == "stale" else "cache_only"
         )
-        payload = _degraded_payload(normalized_instrument, reason="strategy_unified_cache_missing")
-        payload["prewarm_status"] = "enqueued" if response.status != "disabled" else "disabled"
-        payload["refresh_state"] = "missing"
-        payload["refresh_limitations"] = [
-            "Unified strategy snapshot is missing; background prewarm has been queued."
-        ]
+        payload["prewarm_status"] = "ready" if status == "fresh" else "enqueued"
+        # The live-price guard's invalidation flag is deliberately dropped.
+        #
+        # The guard also reports an invalidation when the plan's own levels
+        # have been left behind by the mark price. Those levels are
+        # structural — they come from the candles, not from the current
+        # price — so `build_unified_strategy` reproduces the same geometry
+        # and the guard invalidates it again. Enqueueing on every read
+        # therefore re-derived the same dead plan forever (a full rebuild is
+        # 10-18 s per instrument) while the payload kept claiming a
+        # recompute was in flight. The scheduled precompute refresh (120 s /
+        # 600 s per timeframe) already re-derives on new candles, and the
+        # detail drawer offers an explicit rebuild button.
+        payload, _ = await _guard_cached_strategy(repository, normalized_instrument, payload)
+        # Only a cache-freshness problem is worth a rebuild here. Since E9 the
+        # rebuild is a tracked job: the served LKG payload carries the receipt
+        # so the drawer polls /refresh-jobs/{job_id} instead of blind re-reads.
+        if status != "fresh":
+            receipt = enqueue_unified_rebuild(
+                normalized_instrument, reason="strategy_unified_stale_read"
+            )
+            payload["refresh_job"] = receipt.model_dump(mode="json")
         return payload
-    try:
-        payload = await UnifiedStrategyService(repository).build_unified_strategy(
-            normalized_instrument,
-            force=force,
-        )
-        # A forced rebuild is still not executable until it passes the same live
-        # mark-price guard as a cached response.  This closes the refresh-path gap
-        # where a newly calculated strategy could be returned with a stale mark.
-        payload, price_invalidated = await _guard_cached_strategy(
-            repository, normalized_instrument, payload
-        )
-        if price_invalidated or payload.get("price_freshness") in {
-            "stale",
-            "price_stale",
-            "price_unavailable",
-        }:
-            await precompute_service.enqueue_hint(
-                PrecomputeHintRequest(
-                    current_page="strategy",
-                    instrument_id=normalized_instrument,
-                    timeframe="1d",
-                    reason=(
-                        "strategy_unified_price_invalidated"
-                        if price_invalidated
-                        else "strategy_unified_price_guard_failed"
-                    ),
-                    visible=False,
-                    candidates=["strategy_unified", "market_context"],
-                    priority=1,
-                )
-            )
-        now = datetime.now(timezone.utc)
-        await repository.upsert_page_snapshot_cache(
-            cache_key=cache_key,
-            page_type="strategy_unified",
-            instrument_id=normalized_instrument,
-            payload_json=payload,
-            status="ready",
-            cache_state="fresh" if payload.get("status") != "degraded" else "stale",
-            snapshot_at=now,
-            data_ts=now,
-            expires_at=expires_at_for_page("strategy_unified", now, timeframe="1d"),
-            source_updated_at=now,
-            source_version=CACHE_SOURCE_VERSION,
-            meta_json={"force": force},
-        )
-        return payload
-    except Exception as exc:
-        logger.warning("strategy_unified_service_failed: %s", exc, exc_info=True)
-        return _degraded_payload(normalized_instrument, reason=f"{type(exc).__name__}: {exc}")
+    # Cold / degraded cache (§九.2): enqueueing a bare precompute hint does not
+    # make the cold read trackable. Answer with a tracked rebuild job receipt;
+    # the shell keeps its system-availability semantics — no price, direction
+    # or risk is manufactured from a missing snapshot.
+    receipt = enqueue_unified_rebuild(normalized_instrument, reason="strategy_unified_cold_read")
+    payload = _degraded_payload(normalized_instrument, reason="strategy_unified_cache_missing")
+    payload["prewarm_status"] = "enqueued"
+    payload["refresh_state"] = "missing"
+    payload["refresh_limitations"] = [
+        "统一策略快照尚未发布；后台重建任务已排队，refresh_job.job_id 可轮询进度。"
+    ]
+    payload["refresh_job"] = receipt.model_dump(mode="json")
+    return payload
 
 
 @router.get("/shadow-validation")

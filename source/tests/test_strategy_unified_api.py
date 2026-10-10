@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_db_session, get_db_writer_session
 from app.main import create_app
-from app.schemas.market import PrecomputeHintResponse
+from app.schemas.refresh import RefreshReceipt
 
 
 async def _dummy_db_session():
@@ -23,8 +23,10 @@ async def test_cached_strategy_fails_closed_when_live_price_unavailable(monkeypa
     async def unavailable(self, instrument_id: str, prefer_live: bool = True):  # noqa: ARG001
         raise RuntimeError("price feed down")
 
+    # 2026-10-11 (E9): the guard moved to the service layer; patch it there.
     monkeypatch.setattr(
-        "app.api.v1.endpoints.strategy.MarketService.get_best_mark", unavailable
+        "app.services.strategy_unified.price_guard.MarketService.get_best_mark",
+        unavailable,
     )
     payload, invalidated = await _guard_cached_strategy(
         object(),
@@ -57,8 +59,10 @@ async def test_cached_strategy_rejects_stale_mark_before_level_reconciliation(mo
             ts_event=datetime.now(UTC) - timedelta(seconds=61),
         )
 
+    # 2026-10-11 (E9): the guard moved to the service layer; patch it there.
     monkeypatch.setattr(
-        "app.api.v1.endpoints.strategy.MarketService.get_best_mark", stale
+        "app.services.strategy_unified.price_guard.MarketService.get_best_mark",
+        stale,
     )
     payload, invalidated = await _guard_cached_strategy(
         object(),
@@ -78,99 +82,49 @@ async def test_cached_strategy_rejects_stale_mark_before_level_reconciliation(mo
     assert payload["trade_decision"]["lifecycle_state"] == "SETUP_DETECTED"
 
 
-def test_strategy_unified_endpoint_returns_unified_payload(monkeypatch) -> None:
-    calls: list[tuple[str, bool]] = []
+def test_strategy_unified_force_read_returns_receipt_without_sync_build(monkeypatch) -> None:
+    """2026-10-11 (E9, AGENTS §九): a forced rebuild must NOT run
+    build_unified_strategy (10-18 s) synchronously inside the GET while
+    holding a session. The request returns a degraded shell carrying a
+    tracked refresh-job receipt; the actual build happens in the job."""
+    build_calls: list[tuple[str, bool]] = []
 
-    async def fake_build(self, instrument_id: str = "btc-usdt-perp", *, force: bool = False):
-        calls.append((instrument_id, force))
-        return {
-            "instrument_id": instrument_id,
-            "generated_at": "2026-07-01T00:00:00+00:00",
-            "status": "ready",
-            "refresh_state": "requested",
-            "refresh_limitations": ["底层缓存仍可能返回 partial_ready"],
-            "snapshot_key": "btc-usdt-perp:abc",
-            "payload_hash": "abc",
-            "unified_state": {
-                "code": "STRATEGIC_LONG_TACTICAL_SHORT",
-                "label": "短空长多",
-                "instruction": "战略方向看多，战术方向看空。",
-                "permission": "conditional",
-                "risk_level": "medium",
-                "current_price": 61000,
-                "primary_symbol": "BTC",
-                "next_check_time": "2026-07-01T08:00:00+00:00",
-            },
-            "horizon_views": {},
-            "horizon_governance": {"position_cap": "reduced"},
-            "market_operation": {"chain": {}},
-            "timeframe_stack": [],
-            "trade_plans": [],
-            "risk_alerts": [
-                {
-                    "category": "data",
-                    "severity": "warning",
-                    "label": "部分周期数据缺失",
-                    "message": "部分周期策略缓存缺失。",
-                    "action": "等待刷新。",
-                    "affected_horizons": ["tactical"],
-                    "source_module": "UnifiedDataLoader",
-                }
-            ],
-            "monitoring_focus": [],
-            "event_watch": [],
-            "evidence_trace": [
-                {
-                    "conclusion_key": "unified_state.code",
-                    "source_modules": ["CrossHorizonSynthesisEngine"],
-                    "source_timeframes": ["1d"],
-                    "calculation_rule": "strategic_direction + tactical_direction",
-                    "input_features": ["horizon_views"],
-                    "confidence": 70,
-                    "freshness": "mixed",
-                }
-            ],
-            "narrative": {
-                "headline": "短空长多: 1M/1w 看多，1d/4h 看空，执行层等待空头触发。",
-                "layers": [
-                    {
-                        "key": "strategic",
-                        "label": "战略层",
-                        "timeframes": ["1M", "1w"],
-                        "direction": "LONG",
-                        "basis": "1M/1w 综合分数偏多",
-                        "required_signal": "不直接触发短线入场",
-                    }
-                ],
-                "watchlist": [
-                    {
-                        "timeframe": "1H",
-                        "indicator": "触发信号",
-                        "condition": "反抽失败 / 跌破确认",
-                    }
-                ],
-                "action": "等待 1H/15M 触发确认。",
-            },
-        }
+    async def fail_build(self, instrument_id: str = "btc-usdt-perp", *, force: bool = False):
+        build_calls.append((instrument_id, force))
+        raise AssertionError("force read must not build synchronously in the request path")
 
-    monkeypatch.setattr(
-        "app.services.strategy_unified.unified_service.UnifiedStrategyService.build_unified_strategy",
-        fake_build,
-    )
+    async def fail_upsert_snapshot(self, **kwargs):  # noqa: ARG001
+        raise AssertionError("force read must not write the snapshot; the rebuild job does")
+
+    enqueue_calls: list[str] = []
+
+    def fake_enqueue(instrument_id: str, *, reason: str):  # noqa: ANN001
+        enqueue_calls.append((instrument_id, reason))
+        return RefreshReceipt(
+            job_id="job-e9-force",
+            scope="strategy_unified",
+            status="queued",
+            created_at=datetime.now(UTC),
+        )
 
     async def no_cached_snapshot(self, cache_key: str):  # noqa: ARG001
         return None
 
-    async def fake_upsert_snapshot(self, **kwargs):  # noqa: ARG001
-        return object()
-
     monkeypatch.setattr(
-        "app.repositories.market_repository.MarketRepository.get_page_snapshot_cache",
-        no_cached_snapshot,
+        "app.services.strategy_unified.unified_service.UnifiedStrategyService.build_unified_strategy",
+        fail_build,
     )
     monkeypatch.setattr(
         "app.repositories.market_repository.MarketRepository.upsert_page_snapshot_cache",
-        fake_upsert_snapshot,
+        fail_upsert_snapshot,
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.strategy.enqueue_unified_rebuild",
+        fake_enqueue,
+    )
+    monkeypatch.setattr(
+        "app.repositories.market_repository.MarketRepository.get_page_snapshot_cache",
+        no_cached_snapshot,
     )
 
     app = create_app(enable_lifespan=False)
@@ -181,24 +135,16 @@ def test_strategy_unified_endpoint_returns_unified_payload(monkeypatch) -> None:
             "/api/v1/strategy/unified",
             params={"instrument_id": "btc-usdt-perp", "force": "true"},
         )
-        legacy_response = client.get(
-            "/api/v1/strategy/bundle",
-            params={"instrument_id": "btc-usdt-perp", "timeframe": "1d"},
-        )
 
     assert response.status_code == 200
     payload = response.json()
+    assert payload["status"] == "degraded"
     assert payload["refresh_state"] == "requested"
-    assert payload["horizon_governance"]["position_cap"] == "reduced"
-    assert payload["risk_alerts"][0]["label"]
-    assert payload["risk_alerts"][0]["action"]
-    assert payload["evidence_trace"][0]["conclusion_key"] == "unified_state.code"
-    assert payload["unified_state"]["code"] == "STRATEGIC_LONG_TACTICAL_SHORT"
-    assert payload["unified_state"]["label"] == "短空长多"
-    assert payload["narrative"]["layers"][0]["key"] == "strategic"
-    assert payload["narrative"]["watchlist"][0]["timeframe"] == "1H"
-    assert calls == [("btc-usdt-perp", True)]
-    assert legacy_response.status_code in {200, 500}
+    assert payload["prewarm_status"] == "enqueued"
+    assert payload["refresh_job"]["job_id"] == "job-e9-force"
+    assert payload["refresh_job"]["scope"] == "strategy_unified"
+    assert build_calls == [], "force read must not build synchronously in the request path"
+    assert enqueue_calls == [("btc-usdt-perp", "strategy_unified_forced_rebuild")]
 
 
 def test_strategy_unified_cold_read_returns_shell_without_build(monkeypatch) -> None:
@@ -211,8 +157,16 @@ def test_strategy_unified_cold_read_returns_shell_without_build(monkeypatch) -> 
     async def fail_build(self, instrument_id: str = "btc-usdt-perp", *, force: bool = False):
         raise AssertionError("cold read should not synchronously build unified strategy")
 
-    async def fake_enqueue(payload):  # noqa: ANN001
-        return PrecomputeHintResponse(status="accepted", accepted=1, queued=1)
+    enqueue_calls: list[str] = []
+
+    def fake_enqueue(instrument_id: str, *, reason: str):  # noqa: ANN001
+        enqueue_calls.append((instrument_id, reason))
+        return RefreshReceipt(
+            job_id="job-e9-cold",
+            scope="strategy_unified",
+            status="queued",
+            created_at=datetime.now(UTC),
+        )
 
     monkeypatch.setattr(
         "app.repositories.market_repository.MarketRepository.get_page_snapshot_cache",
@@ -227,7 +181,7 @@ def test_strategy_unified_cold_read_returns_shell_without_build(monkeypatch) -> 
         fail_build,
     )
     monkeypatch.setattr(
-        "app.api.v1.endpoints.strategy.precompute_service.enqueue_hint",
+        "app.api.v1.endpoints.strategy.enqueue_unified_rebuild",
         fake_enqueue,
     )
 
@@ -245,3 +199,8 @@ def test_strategy_unified_cold_read_returns_shell_without_build(monkeypatch) -> 
     assert payload["status"] == "degraded"
     assert payload["prewarm_status"] == "enqueued"
     assert payload["refresh_state"] == "missing"
+    # E9: the cold read is trackable — it carries the targeted rebuild-job
+    # receipt instead of a bare precompute hint (AGENTS §九.2).
+    assert payload["refresh_job"]["job_id"] == "job-e9-cold"
+    assert payload["refresh_job"]["scope"] == "strategy_unified"
+    assert enqueue_calls == [("btc-usdt-perp", "strategy_unified_cold_read")]

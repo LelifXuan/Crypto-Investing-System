@@ -5,7 +5,7 @@ import {
   escapeHtml, formatNumber, formatDateTime, setRoot,
   errorState, loadingState,
 } from "../../core/dom.js";
-import { normalizeUnifiedStrategy } from "./adapter.js?v=trade-4h-v1";
+import { normalizeUnifiedStrategy } from "./adapter.js?v=e9-refresh-job-v1";
 import { renderScanMatrix, bindScanMatrix, summarizeMatrixCells } from "./renderScanMatrix.js?v=opportunity-matrix-v2";
 import { renderScanRanked, bindScanRanked } from "./renderScanRanked.js";
 import { openDetailPanel } from "./renderDetailPanel.js";

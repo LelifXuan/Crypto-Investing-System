@@ -3,7 +3,7 @@ import {
   directionLabel,
   permissionLabel,
   planLabel,
-} from "./adapter.js?v=trade-4h-v1";
+} from "./adapter.js?v=e9-refresh-job-v1";
 import {
   formatEntryDistance,
   formatNextCheck,

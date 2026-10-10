@@ -1,4 +1,4 @@
-import { directionLabel } from "./adapter.js?v=trade-4h-v1";
+import { directionLabel } from "./adapter.js?v=e9-refresh-job-v1";
 
 const MODEL_VERSION_LABELS = {
   "legacy-cross-horizon-v2": "传统跨周期模型 v2",

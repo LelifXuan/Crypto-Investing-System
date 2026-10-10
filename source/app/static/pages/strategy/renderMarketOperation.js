@@ -1,5 +1,5 @@
 import { formatNextCheck } from "./formatHelpers.js?v=iso-v1";
-import { cleanUserText, directionLabel } from "./adapter.js?v=range-direction-v1";
+import { cleanUserText, directionLabel } from "./adapter.js?v=e9-refresh-job-v1";
 
 function formatConfidence(value) {
   if (value === null || value === undefined || value === "") return "数据不足";

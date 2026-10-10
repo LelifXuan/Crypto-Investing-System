@@ -1,8 +1,9 @@
 import { escapeHtml, loadingState, errorState, formatNumber, formatDateTime, emptyState } from "../../core/dom.js";
+import { api } from "../../core/api.js";
 import { renderEventWatch } from "./renderEventWatch.js?v=compact-v3";
 import { renderTimeframeFocus } from "./renderTimeframeFocus.js?v=period-v1";
 import { renderPeriodOpportunity } from "./renderPeriodOpportunity.js?v=period-v1";
-import { buildDataDegradedCard } from "./adapter.js?v=trade-4h-v1";
+import { buildDataDegradedCard } from "./adapter.js?v=e9-refresh-job-v1";
 import { registerOverlay, LAYER, isTopOverlay } from "../../ui/overlayCoordinator.js";
 
 const helpers = {
@@ -233,6 +234,10 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   let forcePending = false;
   let refreshTimer = null;
   let refreshAttempts = 0;
+  // 2026-10-11 (E9): AbortController for the tracked rebuild-job poll. The
+  // backend returns a refresh_job receipt on cold/stale/forced reads; the
+  // panel closes must abort that poll too (§九.2 — no orphan timers).
+  let jobController = null;
 
   // A stale/unpublished snapshot resolves on its own once the queued precompute
   // finishes, so the panel re-reads instead of leaving the user to guess
@@ -271,6 +276,18 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       setRefreshNote("后台仍在重算，可点击「重新推演」");
       return;
     }
+    // 2026-10-11 (E9): when the served payload carries an active rebuild-job
+    // receipt, poll the cheap job endpoint instead of blind full-payload
+    // re-reads; the payload is fetched once after the job publishes.
+    const receipt = lastModel?.refresh_job;
+    if (receipt?.job_id && ["queued", "running"].includes(String(receipt.status || "").toLowerCase())) {
+      setRefreshNote("后台重建任务进行中，本面板会自动跟踪");
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void pollRefreshJob(receipt);
+      }, Math.max(250, Number(receipt.poll_after_ms) || 750));
+      return;
+    }
     if (refreshAttempts === 0) {
       // Say it before the first tick: a panel that shows a stale plan with no
       // hint of activity is what made the user wait minutes on nothing.
@@ -280,6 +297,61 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       refreshTimer = null;
       void refreshDetail();
     }, REFRESH_INTERVAL_MS);
+  }
+
+  // 2026-10-11 (E9): track a targeted rebuild job to completion, then do
+  // exactly one bypass re-read so the drawer converges on the published
+  // snapshot (loadStrategy re-checks snapshot identity). Bounded like the
+  // payload poll; aborted when the panel closes (no orphan timers, §九.2).
+  async function pollRefreshJob(receipt) {
+    if (!receipt?.job_id) return;
+    if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+    if (refreshAttempts >= REFRESH_MAX_ATTEMPTS) {
+      setRefreshNote("后台仍在重算，可点击「重新推演」");
+      return;
+    }
+    refreshAttempts += 1;
+    jobController?.abort();
+    const controller = new AbortController();
+    jobController = controller;
+    let state = receipt;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (controller.signal.aborted) return;
+      if (String(state.status) === "success") {
+        if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+        setRefreshNote("后台任务完成，正在读取新快照…");
+        await refreshDetail();
+        return;
+      }
+      if (state.status === "failed" || state.status === "missing") {
+        setRefreshNote(`后台任务失败：${state.error || "未知错误"}，可点击「重新推演」`);
+        return;
+      }
+      const delay = Math.max(250, Number(state.poll_after_ms) || 750);
+      const aborted = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve(false);
+        }, delay);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        if (controller.signal.aborted) onAbort();
+        else controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+      if (aborted) return;
+      try {
+        state = await api.getRefreshJob(receipt.job_id, { signal: controller.signal });
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+        // Transient status-query failure: fall back to the payload poll
+        // instead of abandoning the wait.
+        scheduleRefreshPoll();
+        return;
+      }
+    }
+    setRefreshNote("后台任务等待超时，可点击「重新推演」");
   }
 
   async function refreshDetail() {
@@ -417,15 +489,31 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       headerBtn.disabled = true;
       headerBtn.textContent = "正在推演...";
     }
-    setRefreshNote("正在基于最新数据重新推演...");
+    setRefreshNote("已转入后台推演，本面板会自动跟踪进度...");
     try {
+      // 2026-10-11 (E9): the forced rebuild moved server-side to a tracked
+      // job, so this call returns quickly with a shell + refresh_job receipt
+      // instead of blocking the request for the full 10-18 s rebuild.
+      // Repeat clicks are safe: the backend dedupes onto the same active
+      // job (§九.2). forcePending stays true through applyModel so the
+      // model application does not also schedule a payload poll; the job
+      // poll below owns the wait from here.
       const next = await loadStrategy(instrumentId, timeframe, {
         force: true,
-        timeoutMs: 60000,
+        timeoutMs: 30000,
       });
       if (!body?.isConnected) return; // panel was closed during the wait
-      forcePending = false;
       applyModel(next);
+      forcePending = false;
+      const receipt = next?.refresh_job;
+      if (
+        receipt?.job_id
+        && ["queued", "running"].includes(String(receipt.status || "").toLowerCase())
+      ) {
+        await pollRefreshJob(receipt);
+      } else {
+        scheduleRefreshPoll();
+      }
     } catch (err) {
       forcePending = false;
       if (btn) {
@@ -454,6 +542,10 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   const close = () => {
     if (!panel.isConnected && !overlay.isConnected) return;
     stopRefreshPoll();
+    // 2026-10-11 (E9): the tracked-job poll must die with the panel too —
+    // no orphan timers or requests after the drawer is dismissed (§九.2).
+    jobController?.abort();
+    jobController = null;
     panel.classList.remove("is-open");
     overlay.classList.remove("is-visible");
     // Detach immediately after the close intent. The visual exit is brief,

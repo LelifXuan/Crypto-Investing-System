@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.refresh import RefreshReceipt
+
 
 class StrategyUnifiedRead(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -48,6 +50,17 @@ class StrategyUnifiedRead(BaseModel):
     prewarm_status: str = Field(
         default="idle",
         description="Background prewarm state: 'idle' | 'enqueued' | 'running' | 'ready'.",
+    )
+    refresh_job: RefreshReceipt | None = Field(
+        default=None,
+        description=(
+            "2026-10-11 (E9, AGENTS §九.2): targeted rebuild-job receipt attached by "
+            "the cold / stale / forced read branches. Poll GET /refresh-jobs/{job_id} "
+            "with it, then re-read this endpoint with bypassCache and verify the "
+            "snapshot identity once the job reports success. Absent on fresh reads. "
+            "Repeated cold/forced requests for the same instrument return the same "
+            "active job (stable dedupe key)."
+        ),
     )
     market_decision_snapshot: dict[str, Any] = Field(default_factory=dict)
     price_as_of: datetime | str | None = None

@@ -1,4 +1,4 @@
-import { cleanUserText, directionLabel, riskLevelLabel } from "./adapter.js?v=compact-v3";
+import { cleanUserText, directionLabel, riskLevelLabel } from "./adapter.js?v=e9-refresh-job-v1";
 import { rangeStateLabel } from "../../core/rangeState.js";
 import { formatNextCheck } from "./formatHelpers.js?v=iso-v1";
 
