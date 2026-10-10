@@ -895,7 +895,24 @@ async function loadDerivativesEnhancement(baseData, version, signal) {
   try {
     const derivatives = await api.getGoldDerivatives({ signal, timeoutMs: 25000 });
     if (!isActiveLoad(version, signal)) return;
-    patchDerivatives(mergeDerivatives(latestData || baseData, derivatives), version, signal);
+    const merged = mergeDerivatives(latestData || baseData, derivatives);
+    patchDerivatives(merged, version, signal);
+    // 2026-10-11（UI 全局审查）：方向卡的衍生品票在 workbench 首渲时可能因
+    // 后端 LKG 缺失而"待数据"；本函数的并行刷新拿到 OI/资金费率后，若方向
+    // 卡的衍生品驱动仍是 missing，则重取一次 workbench 让后端把该票计入
+    // （方向合成是轻量计算，重取只多一次已发布快照读取）。
+    const needsDirectionRefresh =
+      derivatives?.oi_change_4w != null &&
+      derivatives?.funding_rate != null &&
+      (latestData?.market_direction?.drivers || []).some(
+        (driver) => driver?.name === "衍生品" && driver?.vote === "missing",
+      );
+    if (needsDirectionRefresh) {
+      const refreshed = await api.getGoldWorkbench({ force: true, signal, timeoutMs: 8000 });
+      if (!isActiveLoad(version, signal)) return;
+      latestData = refreshed;
+      await renderGoldSnapshot(refreshed, version, signal);
+    }
   } catch (error) {
     if (error?.name !== "AbortError") console.warn("[gold_v5] derivatives enhancement failed", error);
   }

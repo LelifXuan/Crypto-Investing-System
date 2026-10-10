@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-10-11 批次：UI 全局审查（11 页满载走查 + 交互测试）（应用版本仍为 `2.3.1`）
+
+全部 11 页 2560×1600 全页截图逐一审查（满载数据态）+ 交互逐项测试（stress 7 页快速交互 + 真实选择器补测：宏观日历展开/月导航、知识章节展开、事件翻译开关往返、BTC 窗口下拉 5 项选择、黄金方向卡 tooltip）。页面级 console/pageerror 均为 0（alert-center 404 为探针 URL 笔误，该页已退役重定向 strategy）。
+
+- **修复 1（市场事件）**：超长 RSS 摘要（NewsBTC 全文式 summary）把双列卡片撑成数屏文字墙。信息流摘要按 4 行钳制（`-webkit-line-clamp`），悬停/聚焦展开全文；实测最长摘要 647px→92px。设计手册 §页面矩阵同步更新。
+- **修复 2（黄金配置）**：方向卡衍生品票的一致性缺口——workbench 首渲时后端 LKG 未就绪则显示"待数据"，但页面并行 `/gold/derivatives` 刷新拿到 OI/资金费率后方向卡不更新（contract-ref 卡却已显示数值）。现在增强数据落地后若衍生品驱动仍 missing 且数据可用，自动重取一次 workbench 让后端把该票计入（oi_change_4w 需 4 周历史，冷实例如实保持待数据，守卫防无效重取）。
+- **压测两项失败定性（非产品缺陷）**：① events `ACTION_FAILED: Element is not attached` —— 用户点击有事件委托（父容器级）+ disabled 双保护，automation 持旧 ElementHandle 的竞态；② ai-strategy `LOADING_STUCK` 一次未复现（重跑 PASS）。
+- 门禁：verify_pages 全量 11 页 + SPA 10 页 0 失败；stress structure/btc/monitoring 3 PASS；受影响套件 82 项全过；ruff 0 错。验证实例已回收，`cftc/gold_history.json` 运行时污染已还原。
+
 ## 2026-10-11 批次：新闻事件页翻译提效与信息源扩展（应用版本仍为 `2.3.1`）
 
 翻译"效率"问题的实机归因（任务级堆栈 dump + 写锁持有者追踪）最终定位为一整条 **§九.4 写锁违规链 + 一处自死锁**，而非翻译本身慢——翻译 worker 在 writer session 内做 LLM 网络调用只是链条第一环。全部修复后冷实例端到端实测：**130 条事件翻译积压从启动起 ~9 分钟稳定排空（0.4-0.6 条/s），全程无停滞**；旧路径约 0.1 条/s 且因下述死锁周期性全局卡死。

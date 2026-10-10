@@ -635,7 +635,7 @@ TTL→措辞映射表（唯一口径，修改需同步 `core/freshness.js` 注�
 | 页面 | 路由 | Layout | 关键模式 |
 |---|---|---|---|
 | 监控总览 | `/monitoring-page` | overview | 宏观概览、分类折叠、缺口说明 |
-| 市场事件 | `/market-events-page` | overview | 全宽信息流、解锁日历、翻译状态；事件卡直接呈现完整摘要与关联品种，不使用重复的右侧详情栏 |
+| 市场事件 | `/market-events-page` | overview | 全宽信息流、解锁日历、翻译状态；事件卡摘要按 4 行钳制（超长 RSS 全文悬停展开，2026-10-11 UI 全局审查），关联品种内联呈现，不使用重复的右侧详情栏 |
 | 宏观日历 | `/macro-calendar-page` | overview | 月历、事件明细、状态底栏 |
 | 技术指标 | `/indicators-page` | analysis | 标的切换、指标快照、图表网格 |
 | 形态结构 | `/structure-page` | analysis | 工具栏、结构图、形态证据 |
