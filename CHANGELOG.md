@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-10-09 批次：技术债审查与工程门禁整改（应用版本仍为 `2.3.1`）
+
+- 重建活动技术债清单与分批验收计划，归档旧清单；只读审计现存 stash 的 34 个文件，保留原 stash。新增策略 unified 冷读/发布边界 P1、18 组核心 token 对比度基线及后续定位计划。见 `docs/tech-debt-backlog.md` 与 `docs/tech-debt-execution-20261009.md`。
+- CI 迁至仓库根目录，补 Python 3.11/3.14 quality 与全站 Playwright/压力门禁；缺少 Ruff 改为失败，提交时检查改动文件格式。恢复权威工程规范，补 Python 包 README 和 verification 依赖组。
+- 新增统一隔离验证入口：自有后端、拒绝占用端口、禁 worker/warmup、精简发布快照、失败证据保存及实例/临时数据库自动回收；CFTC 缓存支持验证专用目录，避免写回源码基线。
+- 恢复失效筹码合同测试，修正 ETF 缓存路径分叉；宏观概览测试隔离所有 registry provider，断言没有外部网络请求，消除旧 mock 未覆盖的新请求路径。
+- 本地 Python 3.14 同版全量 pytest **2333 passed、3 skipped、0 failed**；维护范围 Ruff、compileall/import、62 个 JS 语法检查通过；Playwright **11/11 冷启动、10/10 SPA、0 slow**，7 页 8 个压力场景全部通过。验证后端及临时数据库已回收；完整证据见执行记录。云端 CI/3.11 尚未实际运行。
+
 ## 2026-10-09 批次：仓库清理 + 便携包自动轮转（应用版本仍为 `2.3.1`，未发布新交付包）
 
 ### 便携包版本管理

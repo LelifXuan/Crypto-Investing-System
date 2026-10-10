@@ -127,3 +127,6 @@ cd ..
 - **设计手册**（视觉与交互的单一权威）→ [`docs/design-guidelines.md`](./docs/design-guidelines.md)
 - **审查与整改记录索引** → [`docs/design-guidelines.md`](./docs/design-guidelines.md) §16
 - **开发规范**（给开发者）→ [`AGENTS.md`](./AGENTS.md)
+- **工程政策与统一验收入口** → [`docs/engineering-guidelines.md`](docs/engineering-guidelines.md)
+- **活动技术债与优化顺序** → [`docs/tech-debt-backlog.md`](docs/tech-debt-backlog.md)
+- **2026-10-09 技术债执行记录** → [`docs/tech-debt-execution-20261009.md`](docs/tech-debt-execution-20261009.md)
