@@ -1,42 +1,665 @@
 {
-  "knowledge-base": {
+  "market-structure": {
     "nav": {
-      "ttfb": 41,
-      "dcl": 171,
-      "load": 172
+      "ttfb": 27,
+      "dcl": 130,
+      "load": 131
     },
     "paints": {
-      "first-paint": 184,
-      "first-contentful-paint": 184
+      "first-paint": 128,
+      "first-contentful-paint": 128
     },
-    "lcp": 508,
+    "lcp": 212,
     "lcpEl": "h2",
-    "longtasks": [
+    "longtasks": [],
+    "shifts": [
       {
-        "start": 97,
-        "dur": 66,
-        "attr": [
-          "window:"
+        "start": 143,
+        "value": 0,
+        "src": [
+          "div#app-shell-health.app-sidebar-foot"
         ]
       },
       {
-        "start": 291,
-        "dur": 118,
-        "attr": [
-          "window:"
-        ]
-      },
-      {
-        "start": 410,
-        "dur": 62,
-        "attr": [
-          "window:"
+        "start": 458,
+        "value": 0.004,
+        "src": [
+          "div#structure-chart-panel.structure-chart-panel"
         ]
       }
     ],
+    "resources": [
+      {
+        "n": "/static/styles.css?v=1791658820",
+        "t": "link",
+        "start": 29,
+        "d": 34,
+        "kb": 287.5
+      },
+      {
+        "n": "/static/editorial.css?v=1791658820",
+        "t": "link",
+        "start": 29,
+        "d": 33,
+        "kb": 152.6
+      },
+      {
+        "n": "/static/main.js?v=1791658820",
+        "t": "script",
+        "start": 29,
+        "d": 32,
+        "kb": 27.1
+      },
+      {
+        "n": "/static/core/dom.js",
+        "t": "script",
+        "start": 112,
+        "d": 9,
+        "kb": 29.3
+      },
+      {
+        "n": "/static/core/commandRegistry.js",
+        "t": "script",
+        "start": 112,
+        "d": 8,
+        "kb": 4.6
+      },
+      {
+        "n": "/static/core/api.js",
+        "t": "script",
+        "start": 112,
+        "d": 9,
+        "kb": 25.6
+      },
+      {
+        "n": "/static/core/shellHealth.js",
+        "t": "script",
+        "start": 112,
+        "d": 9,
+        "kb": 4.2
+      },
+      {
+        "n": "/static/ui/overlayCoordinator.js",
+        "t": "script",
+        "start": 112,
+        "d": 9,
+        "kb": 3.2
+      },
+      {
+        "n": "/static/ui/commandPalette.js",
+        "t": "script",
+        "start": 112,
+        "d": 9,
+        "kb": 5.5
+      },
+      {
+        "n": "/static/core/knowledge.js",
+        "t": "script",
+        "start": 121,
+        "d": 3,
+        "kb": 93.2
+      },
+      {
+        "n": "/static/core/freshness.js",
+        "t": "script",
+        "start": 121,
+        "d": 2,
+        "kb": 3.7
+      },
+      {
+        "n": "/health",
+        "t": "fetch",
+        "start": 128,
+        "d": 3,
+        "kb": 0.4
+      },
+      {
+        "n": "/static/pages/structure/index.js?v=1791658820",
+        "t": "script",
+        "start": 130,
+        "d": 2,
+        "kb": 0.8
+      },
+      {
+        "n": "/static/pages/structure.js?v=1791658820",
+        "t": "script",
+        "start": 135,
+        "d": 3,
+        "kb": 79.8
+      },
+      {
+        "n": "/static/core/rangeState.js",
+        "t": "script",
+        "start": 144,
+        "d": 5,
+        "kb": 0.9
+      },
+      {
+        "n": "/static/core/state.js",
+        "t": "script",
+        "start": 144,
+        "d": 6,
+        "kb": 3.8
+      },
+      {
+        "n": "/static/ui/dropdown.js",
+        "t": "script",
+        "start": 144,
+        "d": 5,
+        "kb": 19.4
+      },
+      {
+        "n": "/static/ui/charts.js",
+        "t": "script",
+        "start": 144,
+        "d": 5,
+        "kb": 51.7
+      },
+      {
+        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1791658820",
+        "t": "script",
+        "start": 153,
+        "d": 2,
+        "kb": 0.4
+      },
+      {
+        "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
+        "t": "script",
+        "start": 155,
+        "d": 2,
+        "kb": 23.8
+      },
+      {
+        "n": "/static/pages/strategy/adapter.js?v=e9-refresh-job-v1",
+        "t": "script",
+        "start": 182,
+        "d": 7,
+        "kb": 22
+      },
+      {
+        "n": "/static/pages/strategy/renderDetailPanel.js",
+        "t": "script",
+        "start": 182,
+        "d": 8,
+        "kb": 26.4
+      },
+      {
+        "n": "/static/ui/pageGuideFab.js",
+        "t": "script",
+        "start": 182,
+        "d": 9,
+        "kb": 6.2
+      },
+      {
+        "n": "/static/pages/strategy/renderScanRanked.js",
+        "t": "script",
+        "start": 182,
+        "d": 9,
+        "kb": 8.8
+      },
+      {
+        "n": "/static/pages/strategy/opportunityUrl.js",
+        "t": "script",
+        "start": 182,
+        "d": 9,
+        "kb": 1.4
+      },
+      {
+        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
+        "t": "script",
+        "start": 182,
+        "d": 9,
+        "kb": 10.4
+      },
+      {
+        "n": "/static/pages/analysis.js?v=1791658820",
+        "t": "script",
+        "start": 182,
+        "d": 16,
+        "kb": 87.1
+      },
+      {
+        "n": "/api/v1/monitoring/macro-overview",
+        "t": "fetch",
+        "start": 184,
+        "d": 53,
+        "kb": 53.3,
+        "end": 237
+      },
+      {
+        "n": "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d",
+        "t": "fetch",
+        "start": 184,
+        "d": 55,
+        "kb": 1.4,
+        "end": 239
+      },
+      {
+        "n": "/static/ui/governanceLedger.js",
+        "t": "script",
+        "start": 190,
+        "d": 16,
+        "kb": 7.1
+      },
+      {
+        "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
+        "t": "script",
+        "start": 196,
+        "d": 17,
+        "kb": 1.8
+      },
+      {
+        "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
+        "t": "script",
+        "start": 196,
+        "d": 16,
+        "kb": 6.2
+      },
+      {
+        "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
+        "t": "script",
+        "start": 196,
+        "d": 17,
+        "kb": 3.2
+      },
+      {
+        "n": "/static/pages/monitoring.js?v=1791658820",
+        "t": "script",
+        "start": 203,
+        "d": 14,
+        "kb": 72.2
+      },
+      {
+        "n": "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default",
+        "t": "fetch",
+        "start": 204,
+        "d": 36,
+        "kb": 1,
+        "end": 240
+      },
+      {
+        "n": "/static/core/precompute.js",
+        "t": "script",
+        "start": 218,
+        "d": 5,
+        "kb": 8.2
+      },
+      {
+        "n": "/static/core/judgement.js",
+        "t": "script",
+        "start": 218,
+        "d": 5,
+        "kb": 2.6
+      },
+      {
+        "n": "/static/ui/disclosure.js",
+        "t": "script",
+        "start": 218,
+        "d": 5,
+        "kb": 2.8
+      },
+      {
+        "n": "/static/core/workbenchState.js?v=operator-core-1",
+        "t": "script",
+        "start": 218,
+        "d": 22,
+        "kb": 4.1
+      },
+      {
+        "n": "/static/core/workbenchUrlState.js",
+        "t": "script",
+        "start": 218,
+        "d": 22,
+        "kb": 3.2
+      },
+      {
+        "n": "/static/ui/inspector.js?v=operator-core-1",
+        "t": "script",
+        "start": 218,
+        "d": 22,
+        "kb": 9.1
+      },
+      {
+        "n": "/static/ui/semanticMotion.js?v=operator-core-1",
+        "t": "script",
+        "start": 218,
+        "d": 30,
+        "kb": 3.1
+      },
+      {
+        "n": "/static/pages/market_events.js?v=1791658820",
+        "t": "script",
+        "start": 223,
+        "d": 27,
+        "kb": 31.3
+      },
+      {
+        "n": "/api/v1/marketevents?limit=50&translate=false",
+        "t": "fetch",
+        "start": 224,
+        "d": 28,
+        "kb": 0.3,
+        "end": 252
+      },
+      {
+        "n": "/api/v1/market-events/supply-event-calendar?limit=100",
+        "t": "fetch",
+        "start": 224,
+        "d": 539,
+        "kb": 6.9,
+        "end": 763
+      },
+      {
+        "n": "/static/pages/macro_calendar.js?v=1791658820",
+        "t": "script",
+        "start": 240,
+        "d": 11,
+        "kb": 28.5
+      },
+      {
+        "n": "/api/v1/macro/calendar?limit=300",
+        "t": "fetch",
+        "start": 240,
+        "d": 522,
+        "kb": 19.9,
+        "end": 762
+      },
+      {
+        "n": "/static/ui/inspectorResize.js",
+        "t": "script",
+        "start": 241,
+        "d": 13,
+        "kb": 4.7
+      },
+      {
+        "n": "/static/pages/knowledge.js?v=1791658820",
+        "t": "script",
+        "start": 256,
+        "d": 515,
+        "kb": 31.5
+      },
+      {
+        "n": "/api/v1/etf/quotes?group=all&force=false",
+        "t": "fetch",
+        "start": 256,
+        "d": 3421,
+        "kb": 3.7,
+        "end": 3677
+      },
+      {
+        "n": "/static/pages/ashare_etf.js?v=1791658820",
+        "t": "script",
+        "start": 273,
+        "d": 505,
+        "kb": 67
+      },
+      {
+        "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30",
+        "t": "fetch",
+        "start": 273,
+        "d": 506,
+        "kb": 15,
+        "end": 779
+      },
+      {
+        "n": "/api/v1/gold/workbench",
+        "t": "fetch",
+        "start": 290,
+        "d": 988,
+        "kb": 1.4,
+        "end": 1278
+      },
+      {
+        "n": "/static/pages/gold_v5.js?v=1791658820",
+        "t": "script",
+        "start": 306,
+        "d": 468,
+        "kb": 42.9
+      },
+      {
+        "n": "/static/pages/btc_derivatives.js?v=1791658820",
+        "t": "script",
+        "start": 324,
+        "d": 457,
+        "kb": 94
+      },
+      {
+        "n": "/api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180",
+        "t": "fetch",
+        "start": 456,
+        "d": 1476,
+        "kb": 56.1,
+        "end": 1932
+      },
+      {
+        "n": "/static/core/knowledgeExtended.js",
+        "t": "script",
+        "start": 772,
+        "d": 490,
+        "kb": 195.3
+      },
+      {
+        "n": "/api/v1/structure/tab/refresh?instrument_id=btc-usdt-perp&timeframe=1d",
+        "t": "fetch",
+        "start": 1933,
+        "d": 15,
+        "kb": 0.5,
+        "end": 1948
+      }
+    ],
+    "domNodes": 215,
+    "contentFirstSeen": null,
+    "clickT": null,
+    "goto_dcl_ms": 136,
+    "real_content_ms": 194,
+    "console_errors": [],
+    "pageerrors": [],
+    "chain": {
+      "calls": [
+        {
+          "n": "/api/v1/monitoring/macro-overview",
+          "t": "fetch",
+          "start": 184,
+          "d": 53,
+          "kb": 53.3,
+          "end": 237
+        },
+        {
+          "n": "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d",
+          "t": "fetch",
+          "start": 184,
+          "d": 55,
+          "kb": 1.4,
+          "end": 239
+        },
+        {
+          "n": "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default",
+          "t": "fetch",
+          "start": 204,
+          "d": 36,
+          "kb": 1,
+          "end": 240
+        },
+        {
+          "n": "/api/v1/marketevents?limit=50&translate=false",
+          "t": "fetch",
+          "start": 224,
+          "d": 28,
+          "kb": 0.3,
+          "end": 252
+        },
+        {
+          "n": "/api/v1/market-events/supply-event-calendar?limit=100",
+          "t": "fetch",
+          "start": 224,
+          "d": 539,
+          "kb": 6.9,
+          "end": 763
+        },
+        {
+          "n": "/api/v1/macro/calendar?limit=300",
+          "t": "fetch",
+          "start": 240,
+          "d": 522,
+          "kb": 19.9,
+          "end": 762
+        },
+        {
+          "n": "/api/v1/etf/quotes?group=all&force=false",
+          "t": "fetch",
+          "start": 256,
+          "d": 3421,
+          "kb": 3.7,
+          "end": 3677
+        },
+        {
+          "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30",
+          "t": "fetch",
+          "start": 273,
+          "d": 506,
+          "kb": 15,
+          "end": 779
+        },
+        {
+          "n": "/api/v1/gold/workbench",
+          "t": "fetch",
+          "start": 290,
+          "d": 988,
+          "kb": 1.4,
+          "end": 1278
+        },
+        {
+          "n": "/api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180",
+          "t": "fetch",
+          "start": 456,
+          "d": 1476,
+          "kb": 56.1,
+          "end": 1932
+        },
+        {
+          "n": "/api/v1/structure/tab/refresh?instrument_id=btc-usdt-perp&timeframe=1d",
+          "t": "fetch",
+          "start": 1933,
+          "d": 15,
+          "kb": 0.5,
+          "end": 1948
+        }
+      ],
+      "serial_chains": [
+        "/api/v1/monitoring/macro-overview → /api/v1/macro/calendar?limit=300 (wait 3ms)",
+        "/api/v1/monitoring/macro-overview → /api/v1/etf/quotes?group=all&force=false (wait 19ms)",
+        "/api/v1/monitoring/macro-overview → /api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30 (wait 36ms)",
+        "/api/v1/monitoring/macro-overview → /api/v1/gold/workbench (wait 53ms)",
+        "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d → /api/v1/macro/calendar?limit=300 (wait 1ms)",
+        "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d → /api/v1/etf/quotes?group=all&force=false (wait 17ms)",
+        "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d → /api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30 (wait 34ms)",
+        "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d → /api/v1/gold/workbench (wait 51ms)",
+        "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default → /api/v1/macro/calendar?limit=300 (wait 0ms)",
+        "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default → /api/v1/etf/quotes?group=all&force=false (wait 16ms)",
+        "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default → /api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30 (wait 33ms)",
+        "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default → /api/v1/gold/workbench (wait 50ms)",
+        "/api/v1/marketevents?limit=50&translate=false → /api/v1/etf/quotes?group=all&force=false (wait 4ms)",
+        "/api/v1/marketevents?limit=50&translate=false → /api/v1/btc-derivatives/dashboard?expiry_mode=constant_maturity&maturity_bucket=60D&strike_range_pct=30 (wait 21ms)",
+        "/api/v1/marketevents?limit=50&translate=false → /api/v1/gold/workbench (wait 38ms)",
+        "/api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180 → /api/v1/structure/tab/refresh?instrument_id=btc-usdt-perp&timeframe=1d (wait 1ms)"
+      ]
+    },
+    "sizes": {
+      "js_kb": 1158.1,
+      "js_files": [
+        {
+          "n": "/static/core/knowledgeExtended.js",
+          "kb": 195.3,
+          "start": 772,
+          "d": 490
+        },
+        {
+          "n": "/static/pages/btc_derivatives.js?v=1791658820",
+          "kb": 94,
+          "start": 324,
+          "d": 457
+        },
+        {
+          "n": "/static/core/knowledge.js",
+          "kb": 93.2,
+          "start": 121,
+          "d": 3
+        },
+        {
+          "n": "/static/pages/analysis.js?v=1791658820",
+          "kb": 87.1,
+          "start": 182,
+          "d": 16
+        },
+        {
+          "n": "/static/pages/structure.js?v=1791658820",
+          "kb": 79.8,
+          "start": 135,
+          "d": 3
+        },
+        {
+          "n": "/static/pages/monitoring.js?v=1791658820",
+          "kb": 72.2,
+          "start": 203,
+          "d": 14
+        },
+        {
+          "n": "/static/pages/ashare_etf.js?v=1791658820",
+          "kb": 67,
+          "start": 273,
+          "d": 505
+        },
+        {
+          "n": "/static/ui/charts.js",
+          "kb": 51.7,
+          "start": 144,
+          "d": 5
+        },
+        {
+          "n": "/static/pages/gold_v5.js?v=1791658820",
+          "kb": 42.9,
+          "start": 306,
+          "d": 468
+        },
+        {
+          "n": "/static/pages/knowledge.js?v=1791658820",
+          "kb": 31.5,
+          "start": 256,
+          "d": 515
+        },
+        {
+          "n": "/static/pages/market_events.js?v=1791658820",
+          "kb": 31.3,
+          "start": 223,
+          "d": 27
+        },
+        {
+          "n": "/static/core/dom.js",
+          "kb": 29.3,
+          "start": 112,
+          "d": 9
+        }
+      ],
+      "css_kb": 440.1,
+      "total_requests": 58
+    }
+  },
+  "btc-derivatives": {
+    "nav": {
+      "ttfb": 3,
+      "dcl": 74,
+      "load": 87
+    },
+    "paints": {
+      "first-paint": 64,
+      "first-contentful-paint": 64
+    },
+    "lcp": 172,
+    "lcpEl": "h2",
+    "longtasks": [],
     "shifts": [
       {
-        "start": 195,
+        "start": 93,
         "value": 0,
         "src": [
           "div#app-shell-health.app-sidebar-foot"
@@ -45,424 +668,611 @@
     ],
     "resources": [
       {
-        "n": "/static/styles.css?v=1790946012",
+        "n": "/static/styles.css?v=1791658820",
         "t": "link",
-        "start": 43,
-        "d": 14,
-        "kb": 281.7
+        "start": 5,
+        "d": 5,
+        "kb": 287.5
       },
       {
-        "n": "/static/editorial.css?v=1790946012",
-        "t": "link",
-        "start": 44,
-        "d": 14,
-        "kb": 152.2
-      },
-      {
-        "n": "/static/main.js?v=1790946012",
+        "n": "/static/main.js?v=1791658820",
         "t": "script",
-        "start": 44,
-        "d": 11,
-        "kb": 24.9
+        "start": 5,
+        "d": 4,
+        "kb": 27.1
+      },
+      {
+        "n": "/static/editorial.css?v=1791658820",
+        "t": "link",
+        "start": 5,
+        "d": 5,
+        "kb": 152.6
       },
       {
         "n": "/static/core/dom.js",
         "t": "script",
-        "start": 64,
-        "d": 14,
+        "start": 57,
+        "d": 7,
         "kb": 29.3
       },
       {
         "n": "/static/core/commandRegistry.js",
         "t": "script",
-        "start": 64,
-        "d": 16,
+        "start": 57,
+        "d": 7,
         "kb": 4.6
+      },
+      {
+        "n": "/static/core/shellHealth.js",
+        "t": "script",
+        "start": 57,
+        "d": 8,
+        "kb": 4.2
       },
       {
         "n": "/static/core/api.js",
         "t": "script",
-        "start": 64,
-        "d": 14,
+        "start": 57,
+        "d": 8,
         "kb": 25.6
       },
       {
         "n": "/static/ui/commandPalette.js",
         "t": "script",
-        "start": 64,
-        "d": 15,
+        "start": 57,
+        "d": 8,
         "kb": 5.5
-      },
-      {
-        "n": "/static/core/shellHealth.js",
-        "t": "script",
-        "start": 64,
-        "d": 15,
-        "kb": 4.2
       },
       {
         "n": "/static/ui/overlayCoordinator.js",
         "t": "script",
-        "start": 64,
-        "d": 15,
+        "start": 57,
+        "d": 8,
         "kb": 3.2
-      },
-      {
-        "n": "/static/core/freshness.js",
-        "t": "script",
-        "start": 78,
-        "d": 19,
-        "kb": 3.7
       },
       {
         "n": "/static/core/knowledge.js",
         "t": "script",
-        "start": 78,
-        "d": 37,
-        "kb": 136.9
+        "start": 65,
+        "d": 3,
+        "kb": 93.2
+      },
+      {
+        "n": "/static/core/freshness.js",
+        "t": "script",
+        "start": 65,
+        "d": 3,
+        "kb": 3.7
       },
       {
         "n": "/health",
         "t": "fetch",
-        "start": 168,
-        "d": 4,
+        "start": 72,
+        "d": 2,
         "kb": 0.4
       },
       {
-        "n": "/static/pages/knowledge.js?v=1790946012",
+        "n": "/static/vendor/chart.umd.js?v=1791658820",
         "t": "script",
-        "start": 171,
-        "d": 14,
-        "kb": 31.5
+        "start": 74,
+        "d": 2,
+        "kb": 202.1
       },
       {
-        "n": "/static/ui/dropdown.js",
+        "n": "/static/pages/btc_derivatives.js?v=1791658820",
         "t": "script",
-        "start": 192,
-        "d": 32,
-        "kb": 19.4
-      },
-      {
-        "n": "/static/ui/disclosure.js",
-        "t": "script",
-        "start": 193,
-        "d": 31,
-        "kb": 2.8
-      },
-      {
-        "n": "/static/core/knowledgeExtended.js",
-        "t": "script",
-        "start": 225,
-        "d": 63,
-        "kb": 161.1
-      },
-      {
-        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1790946012",
-        "t": "script",
-        "start": 479,
-        "d": 19,
-        "kb": 0.4
-      },
-      {
-        "n": "/static/pages/analysis.js?v=1790946012",
-        "t": "script",
-        "start": 480,
-        "d": 21,
-        "kb": 87.1
-      },
-      {
-        "n": "/static/pages/monitoring.js?v=1790946012",
-        "t": "script",
-        "start": 484,
-        "d": 15,
-        "kb": 70.1
-      },
-      {
-        "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 502,
-        "d": 20,
-        "kb": 23.8
-      },
-      {
-        "n": "/static/core/judgement.js",
-        "t": "script",
-        "start": 503,
-        "d": 18,
-        "kb": 2.6
-      },
-      {
-        "n": "/static/core/precompute.js",
-        "t": "script",
-        "start": 503,
-        "d": 19,
-        "kb": 8.2
-      },
-      {
-        "n": "/static/core/rangeState.js",
-        "t": "script",
-        "start": 503,
-        "d": 19,
-        "kb": 0.9
-      },
-      {
-        "n": "/static/ui/governanceLedger.js",
-        "t": "script",
-        "start": 503,
-        "d": 20,
-        "kb": 7.1
-      },
-      {
-        "n": "/static/ui/pageGuideFab.js",
-        "t": "script",
-        "start": 503,
-        "d": 20,
-        "kb": 5.3
-      },
-      {
-        "n": "/static/core/workbenchUrlState.js",
-        "t": "script",
-        "start": 503,
-        "d": 45,
-        "kb": 3.2
-      },
-      {
-        "n": "/static/core/workbenchState.js?v=operator-core-1",
-        "t": "script",
-        "start": 503,
-        "d": 45,
-        "kb": 4.1
-      },
-      {
-        "n": "/static/ui/inspector.js?v=operator-core-1",
-        "t": "script",
-        "start": 503,
-        "d": 45,
-        "kb": 9.1
-      },
-      {
-        "n": "/static/ui/semanticMotion.js?v=operator-core-1",
-        "t": "script",
-        "start": 503,
-        "d": 45,
-        "kb": 3.1
-      },
-      {
-        "n": "/static/pages/structure/index.js?v=1790946012",
-        "t": "script",
-        "start": 504,
-        "d": 43,
-        "kb": 0.8
-      },
-      {
-        "n": "/static/pages/market_events.js?v=1790946012",
-        "t": "script",
-        "start": 515,
-        "d": 33,
-        "kb": 31.3
-      },
-      {
-        "n": "/static/core/state.js",
-        "t": "script",
-        "start": 523,
-        "d": 36,
-        "kb": 3.8
-      },
-      {
-        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
-        "t": "script",
-        "start": 523,
-        "d": 36,
-        "kb": 10.4
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=trade-4h-v1",
-        "t": "script",
-        "start": 523,
-        "d": 36,
-        "kb": 21.7
-      },
-      {
-        "n": "/static/pages/strategy/renderScanRanked.js",
-        "t": "script",
-        "start": 523,
-        "d": 36,
-        "kb": 8.8
-      },
-      {
-        "n": "/static/pages/strategy/renderDetailPanel.js",
-        "t": "script",
-        "start": 523,
-        "d": 35,
-        "kb": 22.3
-      },
-      {
-        "n": "/static/pages/strategy/opportunityUrl.js",
-        "t": "script",
-        "start": 523,
-        "d": 36,
-        "kb": 1.4
-      },
-      {
-        "n": "/static/ui/inspectorResize.js",
-        "t": "script",
-        "start": 549,
-        "d": 19,
-        "kb": 4.7
-      },
-      {
-        "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
-        "t": "script",
-        "start": 560,
-        "d": 8,
-        "kb": 1.8
-      },
-      {
-        "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
-        "t": "script",
-        "start": 560,
-        "d": 8,
-        "kb": 3.3
-      },
-      {
-        "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
-        "t": "script",
-        "start": 560,
-        "d": 8,
-        "kb": 6.2
-      },
-      {
-        "n": "/static/pages/macro_calendar.js?v=1790946012",
-        "t": "script",
-        "start": 566,
-        "d": 6,
-        "kb": 28.5
-      },
-      {
-        "n": "/static/pages/strategy/adapter.js?v=compact-v3",
-        "t": "script",
-        "start": 569,
-        "d": 4,
-        "kb": 21.7
-      },
-      {
-        "n": "/static/pages/ashare_etf.js?v=1790946012",
-        "t": "script",
-        "start": 686,
-        "d": 607,
-        "kb": 65.7
-      },
-      {
-        "n": "/static/pages/gold_v5.js?v=1790946012",
-        "t": "script",
-        "start": 813,
-        "d": 481,
-        "kb": 42.9
-      },
-      {
-        "n": "/static/pages/btc_derivatives.js?v=1790946012",
-        "t": "script",
-        "start": 875,
-        "d": 419,
+        "start": 86,
+        "d": 2,
         "kb": 94
       },
       {
         "n": "/static/ui/charts.js",
         "t": "script",
-        "start": 1295,
+        "start": 90,
         "d": 5,
         "kb": 51.7
+      },
+      {
+        "n": "/static/core/rangeState.js",
+        "t": "script",
+        "start": 90,
+        "d": 6,
+        "kb": 0.9
+      },
+      {
+        "n": "/static/ui/governanceLedger.js",
+        "t": "script",
+        "start": 90,
+        "d": 7,
+        "kb": 7.1
+      },
+      {
+        "n": "/static/ui/pageGuideFab.js",
+        "t": "script",
+        "start": 90,
+        "d": 6,
+        "kb": 6.2
+      },
+      {
+        "n": "/static/ui/dropdown.js",
+        "t": "script",
+        "start": 90,
+        "d": 6,
+        "kb": 19.4
+      },
+      {
+        "n": "/static/ui/disclosure.js",
+        "t": "script",
+        "start": 90,
+        "d": 6,
+        "kb": 2.8
+      },
+      {
+        "n": "/static/ui/inspector.js?v=operator-core-1",
+        "t": "script",
+        "start": 90,
+        "d": 10,
+        "kb": 9.1
+      },
+      {
+        "n": "/static/ui/semanticMotion.js?v=operator-core-1",
+        "t": "script",
+        "start": 90,
+        "d": 11,
+        "kb": 3.1
+      },
+      {
+        "n": "/static/core/workbenchUrlState.js",
+        "t": "script",
+        "start": 90,
+        "d": 11,
+        "kb": 3.2
+      },
+      {
+        "n": "/static/core/workbenchState.js?v=operator-core-1",
+        "t": "script",
+        "start": 90,
+        "d": 11,
+        "kb": 4.1
+      },
+      {
+        "n": "/static/core/state.js",
+        "t": "script",
+        "start": 96,
+        "d": 4,
+        "kb": 3.8
+      },
+      {
+        "n": "/static/ui/inspectorResize.js",
+        "t": "script",
+        "start": 101,
+        "d": 16,
+        "kb": 4.7
+      },
+      {
+        "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
+        "t": "fetch",
+        "start": 120,
+        "d": 5,
+        "kb": 15,
+        "end": 125
+      },
+      {
+        "n": "/static/pages/strategy.js?v=opportunity-matrix-v2&v=1791658820",
+        "t": "script",
+        "start": 120,
+        "d": 3,
+        "kb": 0.4
+      },
+      {
+        "n": "/static/pages/strategy/index.js?v=opportunity-matrix-v2",
+        "t": "script",
+        "start": 124,
+        "d": 2,
+        "kb": 23.8
+      },
+      {
+        "n": "/api/v1/btc-derivatives/dashboard/refresh?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
+        "t": "fetch",
+        "start": 148,
+        "d": 3419,
+        "kb": 0.5,
+        "end": 3567
+      },
+      {
+        "n": "/static/pages/strategy/renderScanRanked.js",
+        "t": "script",
+        "start": 150,
+        "d": 3425,
+        "kb": 8.8
+      },
+      {
+        "n": "/static/pages/strategy/renderScanMatrix.js?v=opportunity-matrix-v2",
+        "t": "script",
+        "start": 150,
+        "d": 3425,
+        "kb": 10.4
+      },
+      {
+        "n": "/static/pages/strategy/adapter.js?v=e9-refresh-job-v1",
+        "t": "script",
+        "start": 150,
+        "d": 3425,
+        "kb": 22
+      },
+      {
+        "n": "/static/pages/strategy/opportunityUrl.js",
+        "t": "script",
+        "start": 151,
+        "d": 3424,
+        "kb": 1.4
+      },
+      {
+        "n": "/static/pages/strategy/renderDetailPanel.js",
+        "t": "script",
+        "start": 151,
+        "d": 3425,
+        "kb": 26.4
+      },
+      {
+        "n": "/static/pages/analysis.js?v=1791658820",
+        "t": "script",
+        "start": 151,
+        "d": 3427,
+        "kb": 87.1
+      },
+      {
+        "n": "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d",
+        "t": "fetch",
+        "start": 152,
+        "d": 3435,
+        "kb": 1.4,
+        "end": 3587
+      },
+      {
+        "n": "/api/v1/monitoring/macro-overview",
+        "t": "fetch",
+        "start": 152,
+        "d": 3476,
+        "kb": 53.3,
+        "end": 3628
+      },
+      {
+        "n": "/static/pages/monitoring.js?v=1791658820",
+        "t": "script",
+        "start": 171,
+        "d": 3414,
+        "kb": 72.2
+      },
+      {
+        "n": "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default",
+        "t": "fetch",
+        "start": 171,
+        "d": 3415,
+        "kb": 1,
+        "end": 3586
+      },
+      {
+        "n": "/static/pages/structure/index.js?v=1791658820",
+        "t": "script",
+        "start": 185,
+        "d": 3397,
+        "kb": 0.8
+      },
+      {
+        "n": "/api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180",
+        "t": "fetch",
+        "start": 186,
+        "d": 3422,
+        "kb": 88.1,
+        "end": 3608
+      },
+      {
+        "n": "/static/pages/market_events.js?v=1791658820",
+        "t": "script",
+        "start": 200,
+        "d": 3390,
+        "kb": 31.3
+      },
+      {
+        "n": "/api/v1/marketevents?limit=50&translate=false",
+        "t": "fetch",
+        "start": 200,
+        "d": 3398,
+        "kb": 0.3,
+        "end": 3598
+      },
+      {
+        "n": "/api/v1/market-events/supply-event-calendar?limit=100",
+        "t": "fetch",
+        "start": 200,
+        "d": 3401,
+        "kb": 6.9,
+        "end": 3601
+      },
+      {
+        "n": "/static/pages/macro_calendar.js?v=1791658820",
+        "t": "script",
+        "start": 214,
+        "d": 3379,
+        "kb": 28.5
+      },
+      {
+        "n": "/api/v1/macro/calendar?limit=300",
+        "t": "fetch",
+        "start": 214,
+        "d": 3378,
+        "kb": 19.9,
+        "end": 3592
+      },
+      {
+        "n": "/static/pages/knowledge.js?v=1791658820",
+        "t": "script",
+        "start": 228,
+        "d": 3372,
+        "kb": 31.5
+      },
+      {
+        "n": "/api/v1/etf/quotes?group=all&force=false",
+        "t": "fetch",
+        "start": 228,
+        "d": 3367,
+        "kb": 3.7,
+        "end": 3595
+      },
+      {
+        "n": "/static/pages/ashare_etf.js?v=1791658820",
+        "t": "script",
+        "start": 244,
+        "d": 3359,
+        "kb": 67
+      },
+      {
+        "n": "/api/v1/gold/workbench",
+        "t": "fetch",
+        "start": 260,
+        "d": 3386,
+        "kb": 1.4,
+        "end": 3646
+      },
+      {
+        "n": "/static/pages/gold_v5.js?v=1791658820",
+        "t": "script",
+        "start": 277,
+        "d": 3339,
+        "kb": 42.9
+      },
+      {
+        "n": "/static/pages/strategy/renderEventWatch.js?v=compact-v3",
+        "t": "script",
+        "start": 3576,
+        "d": 50,
+        "kb": 1.8
+      },
+      {
+        "n": "/static/pages/strategy/renderTimeframeFocus.js?v=period-v1",
+        "t": "script",
+        "start": 3576,
+        "d": 52,
+        "kb": 3.2
+      },
+      {
+        "n": "/static/pages/strategy/renderPeriodOpportunity.js?v=period-v1",
+        "t": "script",
+        "start": 3576,
+        "d": 53,
+        "kb": 6.2
+      },
+      {
+        "n": "/static/core/precompute.js",
+        "t": "script",
+        "start": 3586,
+        "d": 45,
+        "kb": 8.2
+      },
+      {
+        "n": "/static/core/judgement.js",
+        "t": "script",
+        "start": 3586,
+        "d": 45,
+        "kb": 2.6
+      },
+      {
+        "n": "/static/core/knowledgeExtended.js",
+        "t": "script",
+        "start": 3601,
+        "d": 31,
+        "kb": 195.3
       }
     ],
-    "domNodes": 4122,
+    "domNodes": 185,
     "contentFirstSeen": null,
     "clickT": null,
-    "goto_dcl_ms": 181,
-    "real_content_ms": 497,
+    "goto_dcl_ms": 75,
+    "real_content_ms": 176,
     "console_errors": [],
     "pageerrors": [],
     "chain": {
-      "calls": [],
-      "serial_chains": []
+      "calls": [
+        {
+          "n": "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
+          "t": "fetch",
+          "start": 120,
+          "d": 5,
+          "kb": 15,
+          "end": 125
+        },
+        {
+          "n": "/api/v1/btc-derivatives/dashboard/refresh?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30",
+          "t": "fetch",
+          "start": 148,
+          "d": 3419,
+          "kb": 0.5,
+          "end": 3567
+        },
+        {
+          "n": "/api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d",
+          "t": "fetch",
+          "start": 152,
+          "d": 3435,
+          "kb": 1.4,
+          "end": 3587
+        },
+        {
+          "n": "/api/v1/monitoring/macro-overview",
+          "t": "fetch",
+          "start": 152,
+          "d": 3476,
+          "kb": 53.3,
+          "end": 3628
+        },
+        {
+          "n": "/api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default",
+          "t": "fetch",
+          "start": 171,
+          "d": 3415,
+          "kb": 1,
+          "end": 3586
+        },
+        {
+          "n": "/api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180",
+          "t": "fetch",
+          "start": 186,
+          "d": 3422,
+          "kb": 88.1,
+          "end": 3608
+        },
+        {
+          "n": "/api/v1/marketevents?limit=50&translate=false",
+          "t": "fetch",
+          "start": 200,
+          "d": 3398,
+          "kb": 0.3,
+          "end": 3598
+        },
+        {
+          "n": "/api/v1/market-events/supply-event-calendar?limit=100",
+          "t": "fetch",
+          "start": 200,
+          "d": 3401,
+          "kb": 6.9,
+          "end": 3601
+        },
+        {
+          "n": "/api/v1/macro/calendar?limit=300",
+          "t": "fetch",
+          "start": 214,
+          "d": 3378,
+          "kb": 19.9,
+          "end": 3592
+        },
+        {
+          "n": "/api/v1/etf/quotes?group=all&force=false",
+          "t": "fetch",
+          "start": 228,
+          "d": 3367,
+          "kb": 3.7,
+          "end": 3595
+        },
+        {
+          "n": "/api/v1/gold/workbench",
+          "t": "fetch",
+          "start": 260,
+          "d": 3386,
+          "kb": 1.4,
+          "end": 3646
+        }
+      ],
+      "serial_chains": [
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/btc-derivatives/dashboard/refresh?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 (wait 23ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/monitoring/dashboard?instrument_id=btc-usdt-perp&timeframe=1d (wait 27ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/monitoring/macro-overview (wait 27ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/analysis/bundle?instrument_id=btc-usdt-perp&timeframe=1d&view_window=default (wait 46ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/structure/tab/bundle?instrument_id=btc-usdt-perp&timeframe=1d&include_geometry=true&candles_limit=180 (wait 61ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/marketevents?limit=50&translate=false (wait 75ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/market-events/supply-event-calendar?limit=100 (wait 75ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/macro/calendar?limit=300 (wait 89ms)",
+        "/api/v1/btc-derivatives/dashboard?expiry_mode=fixed&maturity_bucket=60D&strike_range_pct=30 → /api/v1/etf/quotes?group=all&force=false (wait 103ms)"
+      ]
     },
     "sizes": {
-      "js_kb": 1098.7,
+      "js_kb": 1280.4,
       "js_files": [
         {
+          "n": "/static/vendor/chart.umd.js?v=1791658820",
+          "kb": 202.1,
+          "start": 74,
+          "d": 2
+        },
+        {
           "n": "/static/core/knowledgeExtended.js",
-          "kb": 161.1,
-          "start": 225,
-          "d": 63
+          "kb": 195.3,
+          "start": 3601,
+          "d": 31
+        },
+        {
+          "n": "/static/pages/btc_derivatives.js?v=1791658820",
+          "kb": 94,
+          "start": 86,
+          "d": 2
         },
         {
           "n": "/static/core/knowledge.js",
-          "kb": 136.9,
-          "start": 78,
-          "d": 37
+          "kb": 93.2,
+          "start": 65,
+          "d": 3
         },
         {
-          "n": "/static/pages/btc_derivatives.js?v=1790946012",
-          "kb": 94,
-          "start": 875,
-          "d": 419
-        },
-        {
-          "n": "/static/pages/analysis.js?v=1790946012",
+          "n": "/static/pages/analysis.js?v=1791658820",
           "kb": 87.1,
-          "start": 480,
-          "d": 21
+          "start": 151,
+          "d": 3427
         },
         {
-          "n": "/static/pages/monitoring.js?v=1790946012",
-          "kb": 70.1,
-          "start": 484,
-          "d": 15
+          "n": "/static/pages/monitoring.js?v=1791658820",
+          "kb": 72.2,
+          "start": 171,
+          "d": 3414
         },
         {
-          "n": "/static/pages/ashare_etf.js?v=1790946012",
-          "kb": 65.7,
-          "start": 686,
-          "d": 607
+          "n": "/static/pages/ashare_etf.js?v=1791658820",
+          "kb": 67,
+          "start": 244,
+          "d": 3359
         },
         {
           "n": "/static/ui/charts.js",
           "kb": 51.7,
-          "start": 1295,
+          "start": 90,
           "d": 5
         },
         {
-          "n": "/static/pages/gold_v5.js?v=1790946012",
+          "n": "/static/pages/gold_v5.js?v=1791658820",
           "kb": 42.9,
-          "start": 813,
-          "d": 481
+          "start": 277,
+          "d": 3339
         },
         {
-          "n": "/static/pages/knowledge.js?v=1790946012",
+          "n": "/static/pages/knowledge.js?v=1791658820",
           "kb": 31.5,
-          "start": 171,
-          "d": 14
+          "start": 228,
+          "d": 3372
         },
         {
-          "n": "/static/pages/market_events.js?v=1790946012",
+          "n": "/static/pages/market_events.js?v=1791658820",
           "kb": 31.3,
-          "start": 515,
-          "d": 33
+          "start": 200,
+          "d": 3390
         },
         {
           "n": "/static/core/dom.js",
           "kb": 29.3,
-          "start": 64,
-          "d": 14
-        },
-        {
-          "n": "/static/pages/macro_calendar.js?v=1790946012",
-          "kb": 28.5,
-          "start": 566,
-          "d": 6
+          "start": 57,
+          "d": 7
         }
       ],
-      "css_kb": 433.9,
-      "total_requests": 47
+      "css_kb": 440.1,
+      "total_requests": 58
     }
   }
 }

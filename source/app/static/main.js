@@ -193,7 +193,11 @@ const IDLE_DATA_PREFETCH = {
   "market-events": (a) => [a.getMarketEvents(50, false), a.getSupplyEventCalendar()],
   "macro-calendar": (a) => [a.getMacroCalendar(300)],
   "ashare-etf": (a) => [a.getEtfQuotes("all")],
-  "btc-derivatives": (a) => [a.getBtcDerivativesDashboard({})],
+  // 2026-10-11（加载归因批）：BTC 页初始 filters.expiryMode 锁定 "fixed"，
+  // 预取必须对齐同一变体——此前预取 constant_maturity 而页面首个 GET 打
+  // fixed，命中无已发布快照的变体时服务端 read_rebuild 同步构建
+  // （实测 TTFB 3.4s），预取等于白做。
+  "btc-derivatives": (a) => [a.getBtcDerivativesDashboard({ expiryMode: "fixed" })],
   "gold-allocation": (a) => [a.getGoldWorkbench()],
 };
 

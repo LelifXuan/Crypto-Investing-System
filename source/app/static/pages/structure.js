@@ -56,6 +56,7 @@ const state = {
   requestToken: 0,
   recoveryKeys: new Set(),
   bundle: null,
+  fetchInFlight: false,
 };
 
 if (!VIEWPORT_LABELS[state.viewMode]) {
@@ -1646,17 +1647,31 @@ export async function renderStructure() {
     const requestKey = `${instrumentId}:${timeframe}`;
     lastRequestedKey = requestKey;
 
-    return new Promise((resolve) => {
-    debounceTimer = setTimeout(async () => {
-      if (disposed || lastRequestedKey !== requestKey) { resolve(); return; }
+    const run = async () => {
+      if (disposed || lastRequestedKey !== requestKey) return;
       await _fetchAndRender(requestKey, forceRefresh);
-      resolve();
-    }, 300);
+    };
+    // 2026-10-11（加载归因批）：300ms debounce 只用于合并连点——有 pending
+    // 计时器或请求在途时才走延迟路径。首次加载与空闲切换立即执行，去掉每次
+    // 固定的 300ms 起步延迟；慢请求不覆盖新渲染仍由 requestToken +
+    // AbortController 保证。
+    if (!debounceTimer && !state.fetchInFlight) {
+      void run();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      debounceTimer = setTimeout(async () => {
+        debounceTimer = null;
+        if (disposed || lastRequestedKey !== requestKey) { resolve(); return; }
+        await run();
+        resolve();
+      }, 300);
     });
   }
 
   async function _fetchAndRender(requestKey, forceRefresh) {
     const requestToken = ++state.requestToken;
+    state.fetchInFlight = true;
     const [instrumentId, timeframe] = requestKey.split(":");
     const limit = timeframe === "1h" ? 220 : 180;
 
@@ -1731,6 +1746,8 @@ export async function renderStructure() {
         </article>
       `;
       renderStatus("结构快照读取失败，请稍后重试。", "danger");
+    } finally {
+      state.fetchInFlight = false;
     }
   }
 

@@ -1,16 +1,26 @@
 {
-  "base_url": "http://127.0.0.1:8002",
+  "base_url": "http://127.0.0.1:8003",
   "viewport": "2560x1600",
   "cold": {
-    "knowledge-base": {
-      "real_content_ms": 497,
-      "lcp": 508,
-      "dcl": 171,
-      "longtask_total_ms": 246,
-      "longtask_max_ms": 118,
+    "market-structure": {
+      "real_content_ms": 194,
+      "lcp": 212,
+      "dcl": 130,
+      "longtask_total_ms": 0,
+      "longtask_max_ms": 0,
+      "cls": 0.004,
+      "dom": 215,
+      "api_calls": 11
+    },
+    "btc-derivatives": {
+      "real_content_ms": 176,
+      "lcp": 172,
+      "dcl": 74,
+      "longtask_total_ms": 0,
+      "longtask_max_ms": 0,
       "cls": 0,
-      "dom": 4122,
-      "api_calls": 0
+      "dom": 185,
+      "api_calls": 11
     }
   }
 }

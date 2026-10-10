@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 2026-10-11 批次：形态结构页与 BTC 衍生品页加载卡顿归因修复（应用版本仍为 `2.3.1`）
+
+Playwright 实机归因（分段时间 + CDP CPU profile + 请求堆栈捕获 + 响应状态捕获）确认卡顿不在服务端热路径（结构 bundle 6.5ms/88KB、BTC dashboard 4.8ms/82KB），在三处前端/预取层错位；后端「GET 从 collector 缓存构建一次并发布」契约有测试钉住且构建后发布（`read_rebuild`），保持不变。
+
+- **BTC 预取变体错位（主因）**：页面初始 `filters.expiryMode` 锁定 `fixed`，而空闲数据预取走 api.js 默认 `constant_maturity`——预取永远预热错变体，页面首个 GET 命中无已发布快照的变体时服务端 `read_rebuild` 同步构建，实测 TTFB **3.4s**（SPA 切页 4.2s 才出图）。预取对齐同一变体后，首切落到已发布快照（**实测 258ms**）。
+- **结构页固定 300ms debounce**：2026-08-11 防连点修复让每次加载（含首载）都先等 300ms。改为仅在有 pending 计时器或请求在途时走 debounce（连点合并语义保留，`requestToken` + AbortController 防覆盖不变），首次加载/空闲切换立即执行——首切 **1096ms → 285ms**，回切 151ms。
+- **BTC 切回 stale-while-revalidate**：渲染尾部抽成 `renderCurrentDashboard`（SWR 复用）；切页返回时先用内存快照立即重绘（无空白、无整页图表重建等待），后台拉新，`generated_at` 未变则跳过第二次 teardown/重建（**切回 224ms**）；筛选项变更路径禁用 SWR（`swr: false`），避免表单被旧筛选值短暂弹回。卸载竞态由 `pageRoot.isConnected` 守卫。
+- 门禁：定向静态守卫 91 项 + btc/结构浏览器与 API 契约 22 项全过；`verify_pages` 全量 11 页 + SPA 10 页 0 失败；stress_test `market-structure`/`btc-derivatives`/`monitoring-overview` 全 PASS；ruff 0 错。`test_stagger_skeleton_handoff` 顺序守卫随渲染尾部迁移更新（语义不变：图表渲染先于 reveal）。归因探针与计时脚本为一次性诊断，不入库。
+
 ## 2026-10-11 批次：跨页多空结论闭环（应用版本仍为 `2.3.1`）
 
 审计跨页结论数据流后闭环收口。**数据流地图**：监控全局摘要的证据层由技术指标（权重 0.30/0.20/0.10 三模块）、宏观（0.20）、形态结构（0.10，StructureSummaryAdapter 消费与结构页同一 structure_bundle 发布快照）、事件风险（0.10）合成（TerminalSummaryEngine）；canonical 方向由统一策略已发布快照裁决（`compare_published_conclusions` + `apply_check_to_monitoring_summary`，同周期比对、双方 fresh 且发布偏差 ≤6h 才下结论），监控消费的缓存行与 AI 策略页 `/strategy/unified` 为同一 `strategy_unified:{instrument}` 行——两页同源由构造保证；策略矩阵 15 格是同一发布快照的投影（scan 单元携带 `source_snapshot_key`，NONE→WAIT 为投影器显示口径）。BTC 衍生品与宏观 regime 经统一策略构建（derivatives_regime/macro_regime）间接进入 canonical。

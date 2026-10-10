@@ -68,9 +68,12 @@ def test_key_pages_reveal_only_when_async_content_lands() -> None:
     assert "calc(var(--event-row) * 28ms)" in EDITORIAL
     assert "calc(var(--event-row) * 35ms)" not in EDITORIAL
 
-    load_dashboard = BTC_DERIVATIVES.index("async function loadDashboard")
-    chart_render = BTC_DERIVATIVES.index("  renderCharts();", load_dashboard)
-    dashboard_reveal = BTC_DERIVATIVES.index("  revealInitialDashboard();")
+    # 2026-10-11（加载归因批）：渲染尾部抽成 renderCurrentDashboard（SWR
+    # 切页立即重绘复用同一函数），图表渲染先于 reveal 的顺序守卫随结构
+    # 迁移到该函数内，语义不变。
+    render_current = BTC_DERIVATIVES.index("async function renderCurrentDashboard")
+    chart_render = BTC_DERIVATIVES.index("  renderCharts();", render_current)
+    dashboard_reveal = BTC_DERIVATIVES.index("  revealInitialDashboard();", render_current)
     assert chart_render < dashboard_reveal
     assert "let initialDashboardRevealPlayed = false;" in BTC_DERIVATIVES
     assert "initialDashboardRevealPlayed = true;" in BTC_DERIVATIVES

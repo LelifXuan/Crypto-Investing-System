@@ -487,7 +487,9 @@ function mountBtcChartDropdowns() {
         // re-use existing form-change handler
         const form = document.getElementById("btc-chart-controls");
         if (form) updateFiltersFromControls(form);
-        loadDashboard().catch(handleLoadError);
+        // 筛选变更目标快照与内存快照不同，禁用 SWR 立即重绘，
+        // 避免表单被旧筛选值短暂弹回。
+        loadDashboard({ swr: false }).catch(handleLoadError);
       },
     });
   });
@@ -1947,7 +1949,8 @@ function bindEvents() {
   });
   document.getElementById("btc-chart-controls")?.addEventListener("change", (event) => {
     updateFiltersFromControls(event.currentTarget);
-    loadDashboard().catch(handleLoadError);
+    // 筛选变更：目标快照与内存快照不同，禁用 SWR 立即重绘（同上）。
+    loadDashboard({ swr: false }).catch(handleLoadError);
   });
   mountBtcChartDropdowns();
   document.querySelector(".btc-protection-toggle")?.addEventListener("click", () => {
@@ -2051,7 +2054,32 @@ function showError(error) {
   workbenchUrl?.dataReady();
 }
 
-async function loadDashboard({ refresh = false } = {}) {
+// 2026-10-11（加载归因批）：把"快照 → 整页 DOM + 图表"的渲染尾部抽成独立
+// 函数，供两条路径复用：SWR 切页立即重绘（后台再拉新数据），以及数据落地
+// 后的正式渲染。原实现里这段只在 fetch 之后执行，切页时先空白等待。
+async function renderCurrentDashboard({ banner = "", freshness = "" } = {}) {
+  syncFiltersFromDashboard();
+  destroyChartsForPage("btc-derivatives-");
+  setRoot(renderPageShell(banner, freshness), { pageTransition: true });
+  const pageRoot = document.getElementById("page-root");
+  mountBtcWorkbench(pageRoot);
+  await hydrateKnowledgeTooltips(pageRoot);
+  // 卸载竞态：hydrate 期间页面可能已被切走，DOM 已不在文档中。
+  if (!pageRoot.isConnected) return;
+  bindEvents();
+  renderCharts();
+  workbenchUrl?.dataReady();
+  // Initialize hedge form visibility based on current portfolio_type
+  const hedgeForm = document.getElementById("btc-hedge-form");
+  if (hedgeForm) {
+    const ptHidden = hedgeForm.querySelector("input[name=\"portfolio_type\"]");
+    if (ptHidden) updateHedgeFormForPortfolioType(ptHidden.value);
+  }
+  mountBtcHedgeDropdowns();
+  revealInitialDashboard();
+}
+
+async function loadDashboard({ refresh = false, swr = true } = {}) {
   requestController?.abort();
   const controller = new AbortController();
   requestController = controller;
@@ -2060,6 +2088,14 @@ async function loadDashboard({ refresh = false } = {}) {
   };
   if (!dashboard) {
     setRoot(renderWarmingShell(statusBanner("正在读取衍生品快照", "loading")));
+  }
+  // SWR：切页回来时内存里已有快照 → 先立即重绘旧内容（无空白等待、
+  // 无整页图表重建的感知卡顿），随后仍在下面拉取最新快照；只有快照
+  // 真的变化时才做第二次 teardown/重建。筛选项变更（swr=false）跳过。
+  const staleWhileRevalidate = Boolean(dashboard) && !refresh && swr;
+  if (staleWhileRevalidate) {
+    await renderCurrentDashboard({});
+    ensureCurrent();
   }
   let nextDashboard = dashboard;
   if (refresh) {
@@ -2102,25 +2138,20 @@ async function loadDashboard({ refresh = false } = {}) {
     }
   }
   ensureCurrent();
-  dashboard = nextDashboard;
-  syncFiltersFromDashboard();
-  destroyChartsForPage("btc-derivatives-");
-  setRoot(renderPageShell("", refresh ? "衍生品快照已刷新" : ""), { pageTransition: true });
-  const pageRoot = document.getElementById("page-root");
-  mountBtcWorkbench(pageRoot);
-  await hydrateKnowledgeTooltips(pageRoot);
-  ensureCurrent();
-  bindEvents();
-  renderCharts();
-  workbenchUrl?.dataReady();
-  // Initialize hedge form visibility based on current portfolio_type
-  const hedgeForm = document.getElementById("btc-hedge-form");
-  if (hedgeForm) {
-    const ptHidden = hedgeForm.querySelector("input[name=\"portfolio_type\"]");
-    if (ptHidden) updateHedgeFormForPortfolioType(ptHidden.value);
+  // SWR 命中：拉回的快照与内存快照同一份（generated_at 相同）→ 刚才的
+  // 立即重绘已对齐当前数据，跳过第二次整页 teardown/重建。
+  const unchanged = staleWhileRevalidate
+    && nextDashboard
+    && dashboard
+    && nextDashboard.generated_at
+    && nextDashboard.generated_at === dashboard.generated_at;
+  if (unchanged) {
+    dashboard = nextDashboard;
+    workbenchUrl?.dataReady();
+    return;
   }
-  mountBtcHedgeDropdowns();
-  revealInitialDashboard();
+  dashboard = nextDashboard;
+  await renderCurrentDashboard({ freshness: refresh ? "衍生品快照已刷新" : "" });
 }
 
 export async function renderBtcDerivatives({ commands } = {}) {
