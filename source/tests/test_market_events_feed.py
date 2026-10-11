@@ -343,3 +343,43 @@ async def test_add_market_event_reuses_existing_matching_event() -> None:
         assert count == 1
 
     await engine.dispose()
+
+
+class TestFeedWorkerRetryBackoff:
+    """2026-10-11（UI 全局审查）：全源空抓取快速重试退避。
+
+    启动窗口网络未就绪时 7 源可能瞬态全失败（count=0）；此前固定等满
+    1800s 轮询，事件页会空置半小时。退避必须是：成功复位到轮询间隔，
+    空抓起始 60s 并翻倍，上限轮询间隔。
+    """
+
+    def test_delay_resets_to_poll_interval_on_success(self):
+        from app.core.config import settings
+        from app.workers.market_events_feed import MarketEventFeedWorker
+
+        assert MarketEventFeedWorker._next_poll_delay(0) == float(
+            settings.market_events_poll_seconds
+        )
+
+    def test_delay_backs_off_exponentially_capped_at_poll_interval(self):
+        from app.core.config import settings
+        from app.workers.market_events_feed import MarketEventFeedWorker
+
+        assert MarketEventFeedWorker._next_poll_delay(1) == 60.0
+        assert MarketEventFeedWorker._next_poll_delay(2) == 120.0
+        assert MarketEventFeedWorker._next_poll_delay(3) == 240.0
+        # 封顶到轮询间隔，不会无限翻倍。
+        assert MarketEventFeedWorker._next_poll_delay(99) == float(
+            settings.market_events_poll_seconds
+        )
+
+    def test_zero_count_is_logged_as_empty_streak(self):
+        """count=0 必须记 warning 并进入空抓计数（可观测性守卫）。"""
+        from pathlib import Path
+
+        worker_src = (
+            Path(__file__).resolve().parents[1] / "app" / "workers" / "market_events_feed.py"
+        ).read_text(encoding="utf-8")
+        assert "empty_streak += 1" in worker_src
+        assert "synced 0 items" in worker_src
+        assert "_next_poll_delay(empty_streak)" in worker_src

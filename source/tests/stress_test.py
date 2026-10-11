@@ -441,30 +441,47 @@ def _rapid_dropdown_switch(page, action_cfg: dict, count: int, result: dict):
 
 
 def _rapid_buttons_click(page, action_cfg: dict, count: int, result: dict):
-    """Rapidly click a group of buttons (e.g., symbol selector buttons)."""
+    """Rapidly click a group of buttons (e.g., event feed refresh/translate).
+
+    Locator-based clicking re-resolves the target at click time: a button the
+    previous action's re-render replaced (the event feed rebuilds its action
+    buttons on every refresh/translate round-trip — the page binds them via
+    event delegation on the stable ``#events-feed`` shell) is clicked in its
+    new node instead of failing on a detached ElementHandle. A button that
+    disables itself while its work is in flight (refresh during sync) is
+    recorded as a skip — the same convention as ``_rapid_click`` — never as
+    an ACTION_FAILED.
+    """
     selector = action_cfg["selector"]
     label = action_cfg["label"]
 
-    buttons = page.query_selector_all(selector)
-    if not buttons:
+    locator = page.locator(selector)
+    try:
+        btn_count = locator.count()
+    except Exception:
+        btn_count = 0
+    if not btn_count:
         # Fallback: try to find any clickable elements in the control bar
         result["actions"].append(
             {"label": label, "status": "buttons-not-found", "selector": selector}
         )
         return
 
-    btn_count = len(buttons)
+    skipped = 0
     for i in range(min(count, btn_count * 2)):
+        target = locator.nth(i % btn_count)
+        try:
+            if target.is_disabled():
+                skipped += 1
+                continue
+        except Exception:
+            skipped += 1
+            continue
         try:
             t0 = time.monotonic()
-            buttons[i % btn_count].click(timeout=2000)
+            target.click(timeout=2000)
             elapsed = (time.monotonic() - t0) * 1000
             page.wait_for_timeout(100)  # very rapid
-
-            # Refresh handles
-            buttons = page.query_selector_all(selector)
-            if not buttons:
-                break
 
             result["actions"].append(
                 {
@@ -481,6 +498,9 @@ def _rapid_buttons_click(page, action_cfg: dict, count: int, result: dict):
                     "error": str(e)[:80],
                 }
             )
+
+    if skipped:
+        result["actions"].append({"label": label, "status": f"skipped-disabled[{skipped}/{count}]"})
 
 
 def _rapid_click(page, action_cfg: dict, count: int, result: dict):

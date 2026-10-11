@@ -7,6 +7,7 @@
 - **修复 1（市场事件）**：超长 RSS 摘要（NewsBTC 全文式 summary）把双列卡片撑成数屏文字墙。信息流摘要按 4 行钳制（`-webkit-line-clamp`），悬停/聚焦展开全文；实测最长摘要 647px→92px。设计手册 §页面矩阵同步更新。
 - **修复 2（黄金配置）**：方向卡衍生品票的一致性缺口——workbench 首渲时后端 LKG 未就绪则显示"待数据"，但页面并行 `/gold/derivatives` 刷新拿到 OI/资金费率后方向卡不更新（contract-ref 卡却已显示数值）。现在增强数据落地后若衍生品驱动仍 missing 且数据可用，自动重取一次 workbench 让后端把该票计入（oi_change_4w 需 4 周历史，冷实例如实保持待数据，守卫防无效重取）。
 - **压测两项失败定性（非产品缺陷）**：① events `ACTION_FAILED: Element is not attached` —— 用户点击有事件委托（父容器级）+ disabled 双保护，automation 持旧 ElementHandle 的竞态；② ai-strategy `LOADING_STUCK` 一次未复现（重跑 PASS）。
+- **压测竞态修复 + 顺带健壮性缺口**：`_rapid_buttons_click` 改为 locator 重解析（点击时重新解析目标节点，重建中的按钮点新节点而非在失效句柄上失败）+ 自禁用按钮记 skip（与 `_rapid_click` 同一约定）——events 压测由确定性 FAIL 转 PASS。修复过程中实机复现了事件页一个真实缺口：启动窗口（~2s）首轮抓取 7 源瞬态全失败后要等满 1800s 轮询，事件页空置半小时；feed worker 增加空抓快速重试退避（60s 起步翻倍、上限轮询间隔、成功复位，count=0 记 warning）。全量压测 **8 PASS / 0 WARN / 0 FAIL**。
 - 门禁：verify_pages 全量 11 页 + SPA 10 页 0 失败；stress structure/btc/monitoring 3 PASS；受影响套件 82 项全过；ruff 0 错。验证实例已回收，`cftc/gold_history.json` 运行时污染已还原。
 
 ## 2026-10-11 批次：新闻事件页翻译提效与信息源扩展（应用版本仍为 `2.3.1`）
