@@ -80,6 +80,18 @@
   transition: transform 120ms ease;
 }
 
+/* 2026-11-17：接口未就绪时回落示例数据的可见提示（低饱和，不当错误告警）。 */
+.tws-degraded-banner {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
 .tws-retry {
   min-height: 40px;
   padding: 0 16px;

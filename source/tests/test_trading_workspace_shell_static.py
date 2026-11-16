@@ -478,3 +478,38 @@ def test_shell_render_contract_fixture_behavior(tmp_path: Path):
         f"harness 失败:\nstdout: {result.stdout}\nstderr: {result.stderr}"
     )
     assert "shell behavior ok" in result.stdout
+
+
+# --- 2026-11-17：真实 API 接线与降级路径 -------------------------------------
+
+
+def test_workspace_api_url_builder_targets_trading_workspace():
+    """真实 API 接线：地址必须指向 P05.2 端点，市场由路径决定。"""
+    js = _read(INDEX_JS)
+    assert '"use strict"' not in js  # ESM
+    assert "/api/v1/trading-workspace/opportunities" in js
+    assert "export function buildWorkspaceApiUrl" in js
+    # 市场判定必须来自路径，而不是硬编码 crypto
+    assert 'includes("traditional")' in js
+
+
+def test_degraded_fallback_is_visible_not_silent():
+    """真实 API 失败时必须回落 fixture 并在页面标注，不给用户假行情。"""
+    index_js = _read(INDEX_JS)
+    assert "export async function loadWorkspacePayload" in index_js
+    assert "degraded: true" in index_js
+    view_js = _read(VIEW_JS)
+    assert "tws-degraded-banner" in view_js
+    assert "不代表当前市场行情" in view_js
+    css = _read(WORKSPACE_CSS)
+    assert ".tws-degraded-banner" in css
+
+
+def test_degraded_banner_uses_design_tokens_only():
+    """降级提示不得硬编码颜色（设计手册：仅语义 token、字号 >= 11px）。"""
+    css = _read(WORKSPACE_CSS)
+    start = css.index(".tws-degraded-banner")
+    block = css[start : css.index("}", start)]
+    assert "#" not in block, "不得使用 hex 颜色"
+    assert "var(--" in block
+    assert "font-size: 12px" in block

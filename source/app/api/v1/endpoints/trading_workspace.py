@@ -204,12 +204,47 @@ async def read_workspace_opportunities(
 
 @router.get("/versions")
 async def read_workspace_versions(
+    instrument_id: str = Query("btc-usdt-perp"),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
-) -> dict[str, str]:
-    """口径版本（前端与验收报告引用；调参必须发新版本号）。"""
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """口径版本 + 能力清单（前端据此决定是否请求机会视图）。
+
+    能力清单避免前端用「先请求再吃 409」的方式探测：浏览器会把 409 记成
+    console error，污染页面门禁（AGENTS §六.1 要求 console 0 错误）。
+
+    能力必须反映**当前实例的实际可产性**，而不是静态声明：
+    - traditional：交易所日历未接入（W0-A G-X1）→ 恒不可用；
+    - crypto：还要求该标的在目录里有完整身份（venue/product/乘数/日历）
+      且库里有已收盘行情。缺任一项即声明不可用并给出 reason，
+      前端因此不会发出注定失败的请求。
+    """
+    instrument = await _instrument_contract(session, "crypto", instrument_id)
+    crypto_reason: str | None = None
+    if instrument is None:
+        crypto_reason = "instrument_identity_incomplete"
+    else:
+        candles = await _load_candles(session, instrument_id, "1d", 1)
+        if not candles:
+            crypto_reason = "no_closed_candles"
+
+    crypto_ready = crypto_reason is None
     return {
         "service": SERVICE_VERSION,
         "setups": SETUP_RULES_VERSION,
         "features": FORMULA_VERSION,
         "projection": PROJECTION_VERSION,
+        "capabilities": {
+            "crypto": {
+                "weekly": crypto_ready,
+                "daily": crypto_ready,
+                "h4": crypto_ready,
+                **({"reason": crypto_reason} if crypto_reason else {}),
+            },
+            "traditional": {
+                "weekly": False,
+                "daily": False,
+                "reason": _TRADITIONAL_UNSUPPORTED,
+            },
+        },
     }

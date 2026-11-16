@@ -51,14 +51,33 @@ function ensureWorkspaceStyles() {
   document.head.appendChild(link);
 }
 
+/** 真实工作区 API（P05.2）：只读已收盘行情组装，与 fixture 同形状。 */
+export const WORKSPACE_API_PATH = "/api/v1/trading-workspace/opportunities";
+
 /**
- * 取合同 payload。真实 API 接入后替换本函数即可（保持返回同形状对象）。
+ * 构造工作区 API 地址（纯函数，便于测试断言）。
+ * 市场由路径区分：/crypto 得 crypto，/traditional 得 traditional。
+ */
+export function buildWorkspaceApiUrl({ pathname, horizon, instrument, product } = {}) {
+  const market = String(pathname || "").includes("traditional") ? "traditional" : "crypto";
+  const params = new URLSearchParams();
+  params.set("market", market);
+  if (horizon) params.set("horizon", horizon);
+  if (instrument) params.set("instrument_id", instrument);
+  if (product) params.set("product", product);
+  return `${WORKSPACE_API_PATH}?${params.toString()}`;
+}
+
+/**
+ * 取合同 payload。真实 API 失败时**降级到 fixture 并标注来源**，
+ * 让页面仍可展示结构而不是空白（AGENTS「永远保留缓存降级路径」）。
  * 失败抛出带 code 的错误：network / http / payload，不携带内部 URL 或异常栈。
  */
-export async function loadContractPayload({ url = DEFAULT_CONTRACT_URL, signal } = {}) {
+export async function loadContractPayload({ url, signal, apiUrl } = {}) {
+  const target = url || apiUrl || DEFAULT_CONTRACT_URL;
   let response;
   try {
-    response = await fetch(url, { signal, cache: "no-store" });
+    response = await fetch(target, { signal, cache: "no-store" });
   } catch (error) {
     if (error && error.name === "AbortError") throw error;
     const failure = new Error("contract fetch failed");
@@ -68,15 +87,87 @@ export async function loadContractPayload({ url = DEFAULT_CONTRACT_URL, signal }
   if (!response || !response.ok) {
     const failure = new Error("contract fetch not ok");
     failure.code = "http";
+    failure.status = response ? response.status : null;
     throw failure;
   }
+  let payload;
   try {
-    return await response.json();
+    payload = await response.json();
   } catch (error) {
     if (error && error.name === "AbortError") throw error;
     const failure = new Error("contract payload invalid");
     failure.code = "payload";
     throw failure;
+  }
+  payload.__source = url ? "fixture" : "api";
+  return payload;
+}
+
+/**
+ * 先读真实 API；失败（含 409 未接入/无行情）降级到 fixture 并保留降级原因。
+ * 返回 { payload, degraded, reason }——降级不静默，调用方必须展示。
+ */
+export const WORKSPACE_VERSIONS_PATH = "/api/v1/trading-workspace/versions";
+
+/**
+ * 查能力清单（先探测再请求，避免用 409 探测污染 console）。
+ * 探测本身失败也返回 null——由调用方按「未就绪」降级。
+ */
+export async function loadWorkspaceCapabilities({ instrument, signal } = {}) {
+  const query = instrument ? `?instrument_id=${encodeURIComponent(instrument)}` : "";
+  try {
+    const response = await fetch(`${WORKSPACE_VERSIONS_PATH}${query}`, {
+      signal,
+      cache: "no-store",
+    });
+    if (!response || !response.ok) return null;
+    const payload = await response.json();
+    return payload && typeof payload === "object" ? payload.capabilities || null : null;
+  } catch (error) {
+    if (error && error.name === "AbortError") throw error;
+    return null;
+  }
+}
+
+function capabilityReady(capabilities, market, horizon) {
+  if (!capabilities) return false;
+  const branch = capabilities[market];
+  if (!branch || branch[horizon] !== true) return false;
+  return true;
+}
+
+export async function loadWorkspacePayload({
+  pathname,
+  horizon,
+  instrument,
+  product,
+  signal,
+  capabilities,
+} = {}) {
+  const market = String(pathname || "").includes("traditional") ? "traditional" : "crypto";
+  const fallbackToFixture = async (reason) => {
+    const payload = await loadContractPayload({ signal });
+    return { payload, degraded: true, reason };
+  };
+  // 能力未就绪时不发机会请求：直接降级并给出明确原因。
+  if (!capabilityReady(capabilities, market, horizon)) {
+    const branch = capabilities ? capabilities[market] : null;
+    const reason = (branch && branch.reason) || "workspace_capability_unavailable";
+    return fallbackToFixture(reason);
+  }
+  const apiUrl = buildWorkspaceApiUrl({ pathname, horizon, instrument, product });
+  try {
+    const payload = await loadContractPayload({ apiUrl, signal });
+    return { payload, degraded: false, reason: null };
+  } catch (error) {
+    if (error && error.name === "AbortError") throw error;
+    const reason = error && error.code ? error.code : "unknown";
+    try {
+      return await fallbackToFixture(reason);
+    } catch (fallbackError) {
+      if (fallbackError && fallbackError.name === "AbortError") throw fallbackError;
+      throw error;
+    }
   }
 }
 
@@ -145,6 +236,10 @@ export async function renderPage({ commands } = {}) {
   let abortController = null;
   let payload = null;
   let loadFailed = false;
+  // 降级状态（2026-11-17）：真实 API 不可用时回落到 fixture，必须让用户看见，
+  // 不得把示例数据当真实行情。
+  let degraded = false;
+  let degradeReason = null;
   let focusSelector = null;
 
   const render = () => {
@@ -160,7 +255,10 @@ export async function renderPage({ commands } = {}) {
     } else {
       selection = selectionFromUrlState(urlState);
     }
-    const root = setRoot(renderWorkspaceShell(body, selection, { phase }), { layout: "workspace" });
+    const root = setRoot(
+      renderWorkspaceShell(body, selection, { phase, degraded, degradeReason }),
+      { layout: "workspace" },
+    );
     updatePageContext({
       instrument: selection.instrument ? selection.instrument.instrument_id : "",
       timeframe: horizonLabelOf(selection.horizon),
@@ -169,9 +267,11 @@ export async function renderPage({ commands } = {}) {
           ? "数据准备中"
           : phase === "error"
             ? "数据源暂不可用"
-            : selection.publishedView
-              ? availabilityLabel(selection.publishedView.system_availability)
-              : "未发布",
+            : degraded
+              ? "示例数据（接口未就绪）"
+              : selection.publishedView
+                ? availabilityLabel(selection.publishedView.system_availability)
+                : "未发布",
       updatedAt:
         phase === "ready" && selection.publishedView && selection.publishedView.as_of
           ? selection.publishedView.as_of
@@ -190,7 +290,23 @@ export async function renderPage({ commands } = {}) {
     loadFailed = false;
     render();
     try {
-      payload = await loadContractPayload({ signal });
+      const urlStateForRead = readUrlState();
+      // 先探测能力：未就绪的视图直接降级，不发失败请求（避免 console 错误）。
+      const capabilities = await loadWorkspaceCapabilities({
+        instrument: urlStateForRead.instrument,
+        signal,
+      });
+      const loaded = await loadWorkspacePayload({
+        pathname: window.location.pathname,
+        horizon: urlStateForRead.horizon,
+        instrument: urlStateForRead.instrument,
+        product: urlStateForRead.product,
+        signal,
+        capabilities,
+      });
+      payload = loaded.payload;
+      degraded = loaded.degraded;
+      degradeReason = loaded.reason;
       if (destroyed) return;
       // 首次拿到数据后把默认选择写回 URL（replace，不制造历史项），刷新即可恢复。
       const urlState = readUrlState();

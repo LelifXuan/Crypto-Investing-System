@@ -938,8 +938,16 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
       ? '<button type="button" class="tws-retry" data-ws-retry>重新加载</button>'
       : "";
 
+  // 2026-11-17：真实 API 不可用时回落到示例合同，必须在页面顶部明说，
+  // 不得让用户把示例数据当真实行情（与「冷缓存不是市场结论」同源）。
+  const degraded = Boolean(options.degraded);
+  const degradeReason = options.degradeReason ? String(options.degradeReason) : "";
+  const degradedBanner = degraded
+    ? `<p class="tws-degraded-banner" role="status" data-ws-degraded="${escapeHtml(degradeReason || "unknown")}">接口尚未就绪${degradeReason ? `（${escapeHtml(degradeReason)}）` : ""}；下列为结构示例，不代表当前市场行情。</p>`
+    : "";
+
   return `
-    <div class="tws-root" data-ws-phase="${escapeHtml(phase)}">
+    <div class="tws-root" data-ws-phase="${escapeHtml(phase)}"${degraded ? ' data-ws-degraded="true"' : ""}>
       <header class="tws-header">
         <div class="tws-header__text">
           <p class="eyebrow">TRADING WORKSPACE</p>
@@ -948,6 +956,7 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
         ${renderHorizonSwitcher(sel)}
         ${retryButton}
       </header>
+      ${degradedBanner}
       ${renderNotices(sel.notices)}
       <div class="tws-grid">
         <aside class="tws-panel tws-left" data-region="left-list" aria-label="自选与机会列表">${left}</aside>

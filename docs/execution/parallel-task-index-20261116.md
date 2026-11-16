@@ -38,8 +38,12 @@
 | 证据审查报告 | 完成（M 补写） | `docs/trading-validity-audit-20261116-evidence.md`：五页 P1×3/P2×2；前序代理留 40 张截图 |
 | **P1-1 MACD 空态** | 完成（已修） | 平盘残差 ~2e-10 曾当有效动量渲染科学计数法刻度；相对尺度归零 + 无判别力不挂图 + 摘要降级；6 守卫（含 Node 实执行）+ 浏览器实证 |
 | W2-A P01.2 周K发布 | 完成（待集成） | series_publication 1291 行 + 43 测（M 复核 101/101）；复用 research_horizons 常量且零改既有文件；缺口语义细化（MISSING_DAYS/UNCLOSED/LEADING/TRAILING_PARTIAL）；traditional 三方法全部 raise 明确未接入；乘数=0 绝不按 1 处理 |
-| W2-B P03.1 两类规则 | 运行 | setups.py（趋势回调/突破复测 × 多空，G-O01 ≥80 组） |
-| W2-B2 P04 预算风险 | 运行 | budget.py（50/30/10/10 分池 + 数量求解 + 缺参数降级，G-R01—R03） |
+| W2-B P03.1 两类规则 | 完成 | setups.py 207 测（主控复核） |
+| W2-B2 P04 预算风险 | 完成 | budget.py 87 测 / 全套 434；修复逆势 retry 误伤；强化为 §15 恒等式 + 双向绑定 |
+| P03.3 唯一发布投影 | 完成 | projection.py 12 测；内容寻址 snapshot_id、不凑目标、限制集不污染 invalidation |
+| P05.2 服务层 + REST | 完成 | service.py 13 测 + 端点 5 测；GET 不抓源；traditional/身份不全/无行情三态如实拒绝 |
+| W2-B3 P03.2 episode 生命周期 | 运行 | lifecycle.py（身份键/状态机/期限/中断语义，G-O02/O03） |
+| W2-A2 P02.2 结构接线 | 运行 | structure_bridge.py（摆动已确认锚点 → StructureContext，G-A03） |
 | 逐页审查 ×3 | 运行 | 策略衍生品 / 金融配置 / 证据事件 |
 | W1-M 合同冻结 | 完成 | `app/schemas/trading_workspace.py` + 反例 fixture + 12 项合同测试全绿 |
 | W0-A 来源与日历缺口盘点 | 完成 | 24 项来源能力 / 12 独立缺口；三大阻塞：大宗美股日历缺失、周K未发布+四币硬编码、乘数口径未登记 |
