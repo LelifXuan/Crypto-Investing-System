@@ -17,8 +17,9 @@ Design rules (all enforced here, never delegated to UI):
    series) are reported in ``meta.symbols_missing`` and contribute zero
    value across the window — the user is told explicitly rather than
    getting a misleading flat line.
-4. ``summary`` is computed on the resolved ``total_value`` series, not on
-   per-symbol segments.
+4. The portfolio series starts only on a date when every covered holding
+   has a same-day price. Earlier missing holdings are not valued at zero.
+   ``summary`` is computed on the resolved ``total_value`` series.
 """
 
 from __future__ import annotations
@@ -29,7 +30,14 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Iterable
 
-from app.services.ashare_etf_history import EtfHistoryService
+from app.services.ashare_etf_history import (
+    EtfHistoryService,
+    history_price_basis,
+    history_source_metadata,
+    normalize_etf_code,
+)
+from app.services.ashare_etf_live_valuation import LiveEtfValuation
+from app.services.ashare_etf_quotes import market_for_code
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +68,12 @@ def _position_from_request(req) -> PositionRequest:  # noqa: ANN001
         code = str(req.get("code") or symbol.split(".")[0])
         shares = int(req["shares"])
         cost = req.get("cost_price")
+    code = normalize_etf_code(code)
+    parts = symbol.split(".")
+    if normalize_etf_code(parts[0]) != code:
+        raise ValueError("etf_position_code_mismatch")
+    if len(parts) > 2 or (len(parts) == 2 and parts[1].upper() != market_for_code(code)):
+        raise ValueError("etf_position_market_mismatch")
     if cost is None:
         cost_dec = Decimal("0")
     else:
@@ -89,6 +103,7 @@ async def build_equity_curve(
     from_date: date | None = None,
     to_date: date | None = None,
     now: datetime | None = None,
+    live_valuation: LiveEtfValuation | None = None,
 ) -> dict:
     """Build the equity-curve response payload.
 
@@ -114,6 +129,7 @@ async def build_equity_curve(
     coverage_per_symbol: dict[str, tuple[date, date]] = {}
     missing_symbols: list[str] = []
     present_symbols: list[str] = []
+    snapshots = {}
 
     for pos in positions:
         if pos.shares == 0:
@@ -132,16 +148,21 @@ async def build_equity_curve(
                 exc,
             )
             missing_symbols.append(pos.symbol)
-            present_symbols.append(pos.symbol)
             warnings.append(f"etf_equity_curve:symbol_fetch_failed:{pos.symbol}:{exc}")
             continue
         if not snap.points:
             missing_symbols.append(pos.symbol)
-            present_symbols.append(pos.symbol)
             continue
-        per_symbol_nav[pos.symbol] = {
-            p.trade_date: Decimal(str(p.close)) for p in snap.points
+        nav_map = {
+            p.trade_date: Decimal(str(p.close))
+            for p in snap.points
+            if p.close is not None and Decimal(str(p.close)) > 0
         }
+        if not nav_map:
+            missing_symbols.append(pos.symbol)
+            continue
+        snapshots[pos.code] = snap
+        per_symbol_nav[pos.symbol] = nav_map
         coverage_per_symbol[pos.symbol] = (snap.coverage_start, snap.coverage_end)
         present_symbols.append(pos.symbol)
 
@@ -163,7 +184,25 @@ async def build_equity_curve(
         )
 
     sorted_dates = sorted(d for d in all_dates if from_date <= d <= to_date)
-    if not sorted_dates:
+    valuation_start: date | None = None
+    no_common_date = False
+    truncated_history = False
+    if per_symbol_nav:
+        in_window = set(sorted_dates)
+        common = set.intersection(
+            *(set(nav_map) & in_window for nav_map in per_symbol_nav.values())
+        )
+        if not common:
+            sorted_dates = []
+            no_common_date = True
+            warnings.append("持仓没有共同可用行情日期，暂无法计算组合收益和回撤")
+        else:
+            valuation_start = min(common)
+            truncated_history = bool(sorted_dates and valuation_start > sorted_dates[0])
+            if truncated_history:
+                warnings.append(f"部分持仓起始行情缺失，估值从 {valuation_start} 开始")
+            sorted_dates = [day for day in sorted_dates if day >= valuation_start]
+    elif not sorted_dates:
         sorted_dates = [from_date]
 
     # Per-symbol series (Decimal or None for missing dates).
@@ -190,7 +229,7 @@ async def build_equity_curve(
     for i in range(len(sorted_dates)):
         day_total = cash
         for sym, series in per_symbol_series.items():
-            shares = next((p.shares for p in positions if p.symbol == sym), 0)
+            shares = sum(p.shares for p in positions if p.symbol == sym)
             if shares == 0:
                 continue
             v = series[i]
@@ -198,6 +237,36 @@ async def build_equity_curve(
                 continue
             day_total += Decimal(shares) * v
         total_series.append(day_total)
+
+    # Current quotes never become historical bars. Only a complete basket
+    # on the same unadjusted basis may add a temporary current valuation.
+    held = [position for position in positions if position.shares > 0]
+    live_applied = bool(
+        live_valuation is not None
+        and held
+        and sorted_dates
+        and not missing_symbols
+        and snapshots
+        and history_price_basis(snapshots.values()) == "unadjusted"
+        and sorted_dates[-1] < live_valuation.day <= to_date
+        and {position.code for position in held} <= set(live_valuation.prices)
+    )
+    if live_applied:
+        assert live_valuation is not None
+        sorted_dates.append(live_valuation.day)
+        for symbol, series in per_symbol_series.items():
+            position = next(p for p in positions if p.symbol == symbol)
+            series.append(live_valuation.prices[position.code])
+        total_series.append(
+            cash
+            + sum(
+                (
+                    Decimal(position.shares) * live_valuation.prices[position.code]
+                    for position in held
+                ),
+                start=Decimal("0"),
+            )
+        )
 
     # Summary stats.
     summary = _summarize(
@@ -207,26 +276,53 @@ async def build_equity_curve(
         positions=positions,
     )
 
-    coverage_start = min(
-        (c[0] for c in coverage_per_symbol.values()), default=from_date
-    )
-    coverage_end = max(
-        (c[1] for c in coverage_per_symbol.values()), default=to_date
-    )
+    coverage_start = min((c[0] for c in coverage_per_symbol.values()), default=from_date)
+    coverage_end = max((c[1] for c in coverage_per_symbol.values()), default=to_date)
 
-    if missing_symbols:
+    if no_common_date:
+        source_status = "unavailable"
+    elif missing_symbols:
         source_status = "partial" if total_series and any(total_series) else "unavailable"
-        warnings.append(
-            f"以下 ETF 缺少历史净值数据,贡献值按 0 处理: {', '.join(missing_symbols)}"
-        )
+        warnings.append(f"以下 ETF 缺少历史净值数据,贡献值按 0 处理: {', '.join(missing_symbols)}")
     elif not per_symbol_nav:
         # No symbols had any data at all — distinguish this from "ok" so
         # the UI can show a "waiting for upstream" state.
         source_status = "unavailable"
-    elif any(v is None for series in per_symbol_series.values() for v in series):
+    elif (
+        truncated_history
+        or missing_dates
+        or any(v is None for series in per_symbol_series.values() for v in series)
+    ):
         source_status = "partial"
     else:
         source_status = "ok"
+
+    price_basis = history_price_basis(snapshots.values())
+    source_names = {snap.source for snap in snapshots.values()}
+    source = (
+        next(iter(source_names))
+        if len(source_names) == 1
+        else "mixed"
+        if source_names
+        else "unknown"
+    )
+    source_meta = {code: history_source_metadata(snap) for code, snap in snapshots.items()}
+    source_clocks = [item["cache_updated_at"] for item in source_meta.values()]
+    fetched_at = (
+        min(source_clocks) if source_clocks and not missing_symbols and all(source_clocks) else None
+    )
+    if price_basis == "mixed":
+        # Do not publish a portfolio valuation combining different adjustment
+        # bases. The original series remain in their respective caches.
+        sorted_dates = []
+        total_series = []
+        per_symbol_series = {}
+        summary = _summarize(sorted_dates=[], total_series=[], cash=cash, positions=positions)
+        valuation_start = None
+        source_status = "unavailable"
+        warnings.append("etf_history_mixed_price_basis")
+    elif snapshots and price_basis != "unadjusted" and source_status == "ok":
+        source_status = "stale"
 
     return {
         "scope": "ashare-etf",
@@ -237,10 +333,17 @@ async def build_equity_curve(
         "per_symbol": per_symbol_series,
         "summary": summary,
         "meta": {
-            "data_source": "eastmoney_kline",
-            "fetched_at": now,
+            "calculation_version": "etf-holdings-static-common-start-v1",
+            "data_source": source,
+            "valuation_kind": "intraday_quote" if live_applied else "daily_close",
+            "valuation_observed_at": live_valuation.observed_at if live_applied else None,
+            "valuation_sources": list(live_valuation.sources) if live_applied else [],
+            "fetched_at": fetched_at,
+            "price_basis": price_basis,
+            "history_sources": source_meta,
             "coverage_start": coverage_start,
             "coverage_end": coverage_end,
+            "valuation_start": valuation_start,
             "missing_dates": sorted(set(missing_dates)),
             "symbols_with_data": present_symbols,
             "symbols_missing": missing_symbols,
@@ -265,6 +368,10 @@ def _summarize(
             "peak_total_value": zero,
             "trough_total_value": zero,
             "max_drawdown_pct": zero,
+            "drawdown_peak_value": None,
+            "drawdown_trough_value": None,
+            "drawdown_peak_date": None,
+            "drawdown_trough_date": None,
             "total_return_pct": zero,
             "cumulative_cost": zero,
             "days_observed": 0,
@@ -277,18 +384,22 @@ def _summarize(
 
     # Drawdown is computed against running peak, not global peak.
     running_peak = starting
+    running_peak_date = sorted_dates[0]
     max_dd = Decimal("0")
-    for v in total_series:
+    dd_peak = dd_trough = None
+    dd_peak_date = dd_trough_date = None
+    for day, v in zip(sorted_dates, total_series, strict=True):
         if v > running_peak:
             running_peak = v
+            running_peak_date = day
         if running_peak > 0:
             dd = (v - running_peak) / running_peak
             if dd < max_dd:
                 max_dd = dd
+                dd_peak, dd_trough = running_peak, v
+                dd_peak_date, dd_trough_date = running_peak_date, day
 
-    total_return_pct = (
-        (current - starting) / starting if starting > 0 else Decimal("0")
-    )
+    total_return_pct = (current - starting) / starting if starting > 0 else Decimal("0")
 
     # Cumulative cost = starting cost basis = cash + Σ shares × cost_price.
     cumulative_cost = cash + sum(
@@ -301,6 +412,10 @@ def _summarize(
         "peak_total_value": peak,
         "trough_total_value": trough,
         "max_drawdown_pct": max_dd,
+        "drawdown_peak_value": dd_peak,
+        "drawdown_trough_value": dd_trough,
+        "drawdown_peak_date": dd_peak_date,
+        "drawdown_trough_date": dd_trough_date,
         "total_return_pct": total_return_pct,
         "cumulative_cost": cumulative_cost,
         "days_observed": len(sorted_dates),

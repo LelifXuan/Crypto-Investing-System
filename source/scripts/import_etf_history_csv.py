@@ -22,13 +22,19 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import shutil
+import sys
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-CACHE_DIR = ROOT / "runtime" / "cache" / "fund_history"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.core.paths import app_paths  # noqa: E402
+
+CACHE_DIR = app_paths.cache_dir / "fund_history"
 SOURCE_DIR = CACHE_DIR / "source"
 
 # The strategy universe is FIXED at 6 ETFs (spec 表1).
@@ -37,13 +43,13 @@ HALO_CODES: tuple[str, ...] = ("561560", "159930", "512400", "516950", "512660",
 UTC = timezone.utc
 
 
-def _read_csv(path: Path) -> dict[str, list[tuple[date, float, float | None]]]:
+def _read_csv(path: Path) -> dict[str, list[tuple[date, Decimal, Decimal | None]]]:
     """Parse the CSV into per-code (date, close, volume) rows.
 
     Returns ``{code: [(date, close, volume|None), ...]}`` sorted by date.
     Rows where the code's close is empty are skipped for that code.
     """
-    per_code: dict[str, list[tuple[date, float, float | None]]] = {c: [] for c in HALO_CODES}
+    per_code: dict[str, list[tuple[date, Decimal, Decimal | None]]] = {c: [] for c in HALO_CODES}
     with path.open(encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
@@ -55,16 +61,31 @@ def _read_csv(path: Path) -> dict[str, list[tuple[date, float, float | None]]]:
                 close_raw = (row.get(f"{code}_close") or "").strip()
                 if not close_raw:
                     continue  # symbol not yet listed / data gap
-                close = float(close_raw)
+                try:
+                    close = Decimal(close_raw)
+                except InvalidOperation as error:
+                    raise ValueError(f"invalid_close:{code}:{d}") from error
+                if not close.is_finite() or close <= 0:
+                    raise ValueError(f"invalid_close:{code}:{d}")
                 vol_raw = (row.get(f"{code}_volume") or "").strip()
-                volume = float(vol_raw) if vol_raw else None
+                try:
+                    volume = Decimal(vol_raw) if vol_raw else None
+                except InvalidOperation as error:
+                    raise ValueError(f"invalid_volume:{code}:{d}") from error
+                if volume is not None and (not volume.is_finite() or volume < 0):
+                    raise ValueError(f"invalid_volume:{code}:{d}")
                 per_code[code].append((d, close, volume))
     for code in HALO_CODES:
         per_code[code].sort(key=lambda x: x[0])
     return per_code
 
 
-def _import_code(code: str, rows: list[tuple[date, float, float | None]]) -> tuple[int, int]:
+def _import_code(
+    code: str,
+    rows: list[tuple[date, Decimal, Decimal | None]],
+    *,
+    document_sha256: str | None = None,
+) -> tuple[int, int]:
     """Merge ``rows`` into ``{code}.json``; returns (added, total)."""
     path = CACHE_DIR / f"{code}.json"
     existing: dict[str, object] = {}
@@ -72,7 +93,19 @@ def _import_code(code: str, rows: list[tuple[date, float, float | None]]) -> tup
         existing = json.loads(path.read_text(encoding="utf-8"))
 
     by_date: dict[str, dict] = {p["date"]: p for p in existing.get("points", [])}
+    new_dates = {d.isoformat() for d, _, _ in rows} - by_date.keys()
+    if (
+        new_dates
+        and by_date
+        and (
+            existing.get("source") != "csv_import"
+            or not document_sha256
+            or any(p.get("source_document_sha256") != document_sha256 for p in by_date.values())
+        )
+    ):
+        raise ValueError("etf_history_import_source_conflict")
     added = 0
+    observed_at = datetime.now(tz=UTC).isoformat()
     for d, close, volume in rows:
         iso = d.isoformat()
         if iso in by_date:
@@ -80,18 +113,25 @@ def _import_code(code: str, rows: list[tuple[date, float, float | None]]) -> tup
         by_date[iso] = {
             "date": iso,
             "open": None,
-            "close": close,
+            "close": str(close),
             "high": None,
             "low": None,
-            "volume": volume,
+            "volume": str(volume) if volume is not None else None,
             "amount": None,
             "amplitude_pct": None,
+            "source": "csv_import",
+            "price_adjustment": "unknown",
+            "observed_at": observed_at,
         }
+        if document_sha256:
+            by_date[iso]["source_document_sha256"] = document_sha256
         added += 1
 
     points = sorted(by_date.values(), key=lambda p: p["date"])
     if not points:
         return 0, 0
+    if not added:
+        return 0, len(points)
 
     payload = {
         "code": code,
@@ -128,13 +168,19 @@ def main() -> int:
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     SOURCE_DIR.mkdir(parents=True, exist_ok=True)
-    archive = SOURCE_DIR / args.csv.name
-    shutil.copy2(args.csv, archive)
+    digest = hashlib.sha256(args.csv.read_bytes()).hexdigest()
+    archive = SOURCE_DIR / f"{args.csv.stem}-{digest}{args.csv.suffix}"
+    if archive.exists():
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            raise ValueError("etf_source_archive_hash_conflict")
+    else:
+        with args.csv.open("rb") as source, archive.open("xb") as target:
+            shutil.copyfileobj(source, target)
 
     per_code = _read_csv(args.csv)
     total_added = 0
     for code in HALO_CODES:
-        added, total = _import_code(code, per_code[code])
+        added, total = _import_code(code, per_code[code], document_sha256=digest)
         total_added += added
         print(f"{code}: +{added} bars (cache total {total})")
     print(f"archive: {archive}")

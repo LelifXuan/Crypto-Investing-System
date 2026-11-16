@@ -6,7 +6,7 @@ Covers:
 - run_simulation: monthly DCA only-buys, under-allocated first, HOLD rollover
 - run_simulation: quarter-end bandwidth review, sells-then-buys rebalance
 - New return convention: cash-on-cash on invested capital
-- Universe fixed at 6 ETFs (no cashflow ETF, no 159201)
+- Six HALO ETFs plus the separately funded cashflow ETF 159201
 - Invalid input validation + empty-state envelope
 """
 
@@ -110,7 +110,7 @@ def _build_minimal_nav(
     end: date = date(2026, 8, 4),
     start: date = date(2025, 8, 1),
 ) -> dict[str, NavSeries]:
-    """Build ~13 months of flat daily NAV for the 6 HALO symbols."""
+    """Build ~13 months of flat daily NAV for all seven symbols."""
 
     def gen(code: str, market: str) -> NavSeries:
         pts = []
@@ -128,12 +128,12 @@ def _build_minimal_nav(
         "516950": gen("516950", "SH"),
         "512660": gen("512660", "SH"),
         "563010": gen("563010", "SH"),
+        "159201": gen("159201", "SZ"),
     }
 
 
-def test_run_simulation_universe_is_six_etfs() -> None:
-    """The strategy universe is FIXED at 6 ETFs — no cashflow ETF (159201)
-    appears anywhere in events or snapshots."""
+def test_run_simulation_keeps_cashflow_outside_six_halo_etfs() -> None:
+    """The cashflow sleeve is held separately from the six HALO symbols."""
     nav = _build_minimal_nav()
     result = run_simulation(
         nav_by_code=nav,
@@ -141,18 +141,16 @@ def test_run_simulation_universe_is_six_etfs() -> None:
         to_date=date(2026, 8, 4),
         params=EtfSimulationParams(),
     )
-    assert set(nav) == set(ALL_HALO_CODES)
+    assert set(nav) == set(ALL_HALO_CODES) | {"159201"}
     for snap in result["series"]:
-        assert set(snap["per_symbol_shares"]) == set(ALL_HALO_CODES)
+        assert set(snap["per_symbol_shares"]) == set(ALL_HALO_CODES) | {"159201"}
     for e in result["events"]:
         assert "159201" not in e["halo_dca"]
         assert "159201" not in e["dca_trades"]
 
 
-def test_first_snapshot_is_zero_return_cost_anchor() -> None:
-    """The very first snapshot lands on the initial-build trading day (the
-    user's 起始日) and its cash-on-cash return is pinned to 0 — the curve
-    starts exactly at 0%, never a synthetic negative from same-day fees."""
+def test_first_snapshot_includes_actual_hypothetical_order_costs() -> None:
+    """Opening fees and slippage are visible from the first snapshot."""
     nav = _build_minimal_nav()
     result = run_simulation(
         nav_by_code=nav,
@@ -163,12 +161,12 @@ def test_first_snapshot_is_zero_return_cost_anchor() -> None:
     anchor = result["series"][0]
     # Anchor date = first trading day of from_month (2025-08-01 is a Friday).
     assert anchor["date"] == "2025-08-01"
-    assert Decimal(anchor["return_pct"]) == 0
-    assert Decimal(anchor["lump_sum_return_pct"]) == 0
+    assert Decimal(anchor["return_pct"]) < 0
+    assert Decimal(anchor["lump_sum_return_pct"]) < 0
     # total_value is the REAL mark-to-market (fees already paid), cost is
     # the invested capital — identical for the anchor by construction.
     assert Decimal(anchor["cost_value"]) == Decimal("100000")
-    # The honest fees-only dip appears on the NEXT snapshot, not the start.
+    # Subsequent prices remain flat, so costs still make returns negative.
     second = result["series"][1]
     assert Decimal(second["return_pct"]) < 0
 
@@ -188,12 +186,12 @@ def test_run_simulation_applies_initial_build_at_target_weights() -> None:
     # Anchor: the day money was deployed — cost = initial_capital only,
     # return pinned to 0, whole-lot shares at the target weights.
     assert Decimal(anchor["cost_value"]) == Decimal("100000")
-    assert Decimal(anchor["return_pct"]) == 0
+    assert Decimal(anchor["return_pct"]) < 0
     assert Decimal(anchor["cash_value"]) < Decimal("110")  # < one 100-share lot at ¥1
     for code in ALL_HALO_CODES:
         shares = int(anchor["per_symbol_shares"][code])
         assert shares % 100 == 0, code
-        target_lots = float(DEFAULT_TARGET_WEIGHTS[code]) * 100000 / 100.0
+        target_lots = float(DEFAULT_TARGET_WEIGHTS[code]) * (100000 * 6 / 7) / 100.0
         # Whole-lot + greedy under-allocation buying may leave the LAST
         # symbol up to ~3 lots short when cash runs out mid-build (the
         # first monthly DCA tops it up the same month).
@@ -215,9 +213,9 @@ def test_run_simulation_monthly_dca_increases_invested_capital() -> None:
         to_date=date(2026, 8, 4),
         params=EtfSimulationParams(),  # default period_amount=5000
     )
-    assert len(result["events"]) == 13
-    # 13 months × 5000 + 100000 initial = 165000
-    assert Decimal(result["summary"]["final_cost_value"]) == Decimal("165000")
+    assert len(result["events"]) == 12
+    # August 2026 has not finished at the requested August 4 cutoff.
+    assert Decimal(result["summary"]["final_cost_value"]) == Decimal("160000")
     # Every event records the cash contribution.
     for e in result["events"]:
         assert Decimal(e["dca_cash_added"]) == Decimal("5000")
@@ -344,6 +342,7 @@ def test_run_simulation_rebalances_at_quarter_end_when_drift_exceeds_bandwidth()
         "516950": gen("516950", "SH", 0.0),
         "512660": gen("512660", "SH", -0.10),
         "563010": gen("563010", "SH", 0.05),
+        "159201": gen("159201", "SZ", 0.0),
     }
     result = run_simulation(
         nav_by_code=nav,
@@ -433,6 +432,7 @@ def test_run_simulation_offset_shifts_rebalance_to_next_month() -> None:
         "516950": gen("516950", "SH", 0.0),
         "512660": gen("512660", "SH", -0.10),
         "563010": gen("563010", "SH", 0.05),
+        "159201": gen("159201", "SZ", 0.0),
     }
     result = run_simulation(
         nav_by_code=nav,
@@ -473,8 +473,8 @@ def test_return_pct_is_cash_on_cash_on_invested_capital() -> None:
         params=EtfSimulationParams(),
     )
     anchor = result["series"][0]
-    assert Decimal(anchor["return_pct"]) == 0
-    assert Decimal(anchor["lump_sum_return_pct"]) == 0
+    assert Decimal(anchor["return_pct"]) < 0
+    assert Decimal(anchor["lump_sum_return_pct"]) < 0
     # First month-end: invested = 105000, value = 105000 − fees → small dip.
     first_month_end = result["series"][1]
     assert Decimal(first_month_end["return_pct"]) < 0
@@ -507,6 +507,7 @@ def test_return_pct_negative_when_price_drops() -> None:
         return _build_nav(code, market, pts)
 
     nav = {c: gen(c, "SH" if c.startswith(("5", "6")) else "SZ", -0.05) for c in ALL_HALO_CODES}
+    nav["159201"] = gen("159201", "SZ", 0.0)
     result = run_simulation(
         nav_by_code=nav,
         from_month=date(2025, 8, 1),
@@ -785,8 +786,8 @@ def test_weekly_frequency_books_one_amount_per_week() -> None:
         to_date=date(2026, 8, 4),
         params=EtfSimulationParams(frequency="month"),
     )
-    # Monthly: 100000 + 13 × 5000 = 165000.
-    assert Decimal(r_month["summary"]["final_cost_value"]) == Decimal("165000")
+    # Monthly: 100000 + 12 completed months × 5000 = 160000.
+    assert Decimal(r_month["summary"]["final_cost_value"]) == Decimal("160000")
     # Weekly: strictly more funding events → strictly more invested capital.
     n_week = sum(1 for e in r_week["events"] if e["kind"] == "weekly_dca")
     n_month = sum(1 for e in r_month["events"] if e["kind"] == "monthly_dca_only")
@@ -828,6 +829,7 @@ def test_weekly_frequency_quarter_end_review_runs_once() -> None:
         "516950": gen("516950", "SH", -0.10),
         "512660": gen("512660", "SH", -0.10),
         "563010": gen("563010", "SH", -0.10),
+        "159201": gen("159201", "SZ", 0.0),
     }
     result = run_simulation(
         nav_by_code=nav,
@@ -1043,7 +1045,7 @@ def test_cashflow_leg_carves_dedicated_pool_and_buys_whole_lots() -> None:
         params=EtfSimulationParams(),
     )
     # Every DCA event books the cashflow share and the pool accumulates.
-    cf_cash_seen = Decimal("0")
+    cf_cash_seen = Decimal("14285.71")  # initial capital is also split 6:1
     for e in result["events"]:
         assert Decimal(e["cashflow_cash_added"]) == Decimal("714.29")
         cf_cash_seen += Decimal(e["cashflow_cash_added"])
@@ -1082,34 +1084,22 @@ def test_cashflow_leg_never_sells_or_rebalances() -> None:
         assert nxt >= prev, "cashflow shares decreased — sleeve must be buy-only"
 
 
-def test_cashflow_leg_inactive_when_nav_missing() -> None:
-    """When 159201 has no cached NAV at all (series absent), the cashflow
-    leg never activates (2026-08-07): every period's budget goes to the
-    HALO basket instead of sitting idle in a pool that can never buy."""
-    nav = _build_minimal_nav()  # 6 HALO symbols only, no 159201
+def test_simulation_waits_when_cashflow_nav_missing() -> None:
+    """A six-ETF replay must not masquerade as the seven-ETF strategy."""
+    nav = _build_minimal_nav()
+    nav.pop("159201")
     result = run_simulation(
         nav_by_code=nav,
         from_month=date(2025, 8, 1),
         to_date=date(2026, 8, 4),
         params=EtfSimulationParams(),
     )
-    for e in result["events"]:
-        assert Decimal(e["cashflow_cash_added"]) == 0
-        assert int(e["cashflow_shares_added"]) == 0
-    last = result["series"][-1]
-    assert int(last["cashflow_shares"]) == 0
-    assert Decimal(last["cashflow_cash_value"]) == 0
-    assert Decimal(last["cashflow_value"]) == 0
-    # The whole weekly budget reached the HALO basket (cost counts every
-    # period; nothing was parked).
-    assert Decimal(last["cost_value"]) > Decimal("100000")
+    assert result["events"] == [] and result["series"] == []
+    assert result["meta"]["replay_start"] is None
 
 
-def test_pre_listing_budget_goes_to_halo_then_split_after_listing() -> None:
-    """159201 listed 2025-08-01 (synthetic; real listing 2025-02-27):
-    DCA periods BEFORE the listing must NOT carve the 1/7 cashflow leg —
-    the whole budget buys HALO. From the listing week on, the 6:1 split
-    applies."""
+def test_replay_waits_for_seven_symbols_and_then_splits_every_period() -> None:
+    """A later first available cashflow price moves the replay start forward."""
     # HALO series run from 2025-03; 159201 only from 2025-08 (staggered
     # listing) — emulating the real pre-listing window.
     halo_start = date(2025, 3, 1)
@@ -1128,21 +1118,14 @@ def test_pre_listing_budget_goes_to_halo_then_split_after_listing() -> None:
     )
     pre = [e for e in result["events"] if date.fromisoformat(e["date"]) < listing]
     post = [e for e in result["events"] if date.fromisoformat(e["date"]) >= listing]
-    assert pre, "expected DCA events before the cashflow listing"
+    assert not pre, "the seven-ETF replay cannot start before the seventh price"
     assert post, "expected DCA events after the cashflow listing"
-    for e in pre:
-        assert Decimal(e["cashflow_cash_added"]) == 0, (
-            "pre-listing periods must not carve a cashflow leg"
-        )
     for e in post:
         assert Decimal(e["cashflow_cash_added"]) == Decimal("714.29"), (
             "post-listing periods must carve 1/7 (6:1 split)"
         )
         assert int(e["cashflow_shares_added"]) > 0
-    # No cashflow pool accumulated before the listing.
-    pre_last = [s for s in result["series"] if date.fromisoformat(s["date"]) < listing]
-    assert pre_last
-    assert Decimal(pre_last[-1]["cashflow_cash_value"]) == 0
+    assert result["series"][0]["date"] == listing.isoformat()
 
 
 def test_full_strategy_weekly_dca_cashflow_in_summary() -> None:
@@ -1310,24 +1293,23 @@ def test_lump_sum_is_current_total_principal_front_loaded() -> None:
         assert Decimal(snap["lump_sum_value"]) == pytest.approx(
             total_cash, abs=Decimal("0.03") * total_cash
         ), f"{snap['date']}: lump_sum {snap['lump_sum_value']} must stay ≈ total in flat market"
-    # 期初收益锚 = 0(一次性曲线从本金开始,与策略曲线同起点语义)。
-    assert Decimal(anchor["lump_sum_return_pct"]) == 0
-    # return_pct 口径不变: 策略现金回报。
-    assert Decimal(anchor["return_pct"]) == 0
+    # Both portfolios include their own opening costs from day one.
+    assert Decimal(anchor["lump_sum_return_pct"]) < 0
+    assert Decimal(anchor["return_pct"]) < 0
 
 
 def test_empty_window_lump_sum_no_divide_by_zero() -> None:
-    """Discovery/empty window (first_td has no NAV → gain0 = 0) must not
-    raise 0/0 DivisionUndefined (2026-08-07 regression: the page's first
-    wide discovery call with from_month far before any data crashed the
-    endpoint with decimal.InvalidOperation)."""
-    from app.services.ashare_etf_simulation import _lump_sum_value
-
-    assert _lump_sum_value(Decimal("10000"), Decimal("1.0"), Decimal("0")) == Decimal("0")
-    assert _lump_sum_value(Decimal("169000"), Decimal("1.2921"), Decimal("0")) == Decimal("0")
-    # Normal case still scales: 169000 × 1.2921 / 0.999 = 218563.…
-    v = _lump_sum_value(Decimal("169000"), Decimal("1.2921"), Decimal("0.999"))
-    assert Decimal("218500") < v < Decimal("218600")
+    """A seven-symbol history with no common date returns an empty envelope."""
+    nav = _build_minimal_nav_with_cashflow(end=date(2025, 8, 29), start=date(2025, 8, 1))
+    nav["159201"].points = []
+    result = run_simulation(
+        nav_by_code=nav,
+        from_month=date(2025, 8, 1),
+        to_date=date(2025, 8, 29),
+        params=EtfSimulationParams(),
+    )
+    assert result["series"] == []
+    assert result["summary"]["lump_sum_final_value"] == "0"
 
 
 def test_rebalance_fires_only_when_overweight_beyond_band_and_sells() -> None:

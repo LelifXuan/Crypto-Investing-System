@@ -268,9 +268,7 @@ class SinaETFQuoteClient:
         self.last_success_at: datetime | None = None
         self.last_error: str | None = None
 
-    async def fetch_quotes(
-        self, requested_items: list[dict[str, Any]]
-    ) -> list[AShareETFQuote]:
+    async def fetch_quotes(self, requested_items: list[dict[str, Any]]) -> list[AShareETFQuote]:
         by_symbol = {
             f"{market_for_code(str(item['code'])).lower()}{item['code']}": item
             for item in requested_items
@@ -286,9 +284,7 @@ class SinaETFQuoteClient:
                 timeout=self.timeout_seconds,
                 headers=headers,
             ) as client:
-                response = await client.get(
-                    f"{SINA_QUOTE_URL}{','.join(by_symbol)}"
-                )
+                response = await client.get(f"{SINA_QUOTE_URL}{','.join(by_symbol)}")
                 response.raise_for_status()
             text = response.content.decode("gb18030", errors="replace")
             quotes = self._parse_payload(text, by_symbol)
@@ -340,9 +336,11 @@ class SinaETFQuoteClient:
             )
             quote_time = None
             try:
-                quote_time = datetime.strptime(
-                    f"{fields[30]} {fields[31]}", "%Y-%m-%d %H:%M:%S"
-                ).replace(tzinfo=shanghai).astimezone(UTC)
+                quote_time = (
+                    datetime.strptime(f"{fields[30]} {fields[31]}", "%Y-%m-%d %H:%M:%S")
+                    .replace(tzinfo=shanghai)
+                    .astimezone(UTC)
+                )
             except (ValueError, IndexError):
                 pass
             output.append(
@@ -448,6 +446,19 @@ class AShareETFQuoteService:
                 enriched["secid"] = secid_for_code(enriched["code"])
                 items.append(enriched)
         return items
+
+    def cached_quotes(self, *, group: str = "all", enqueue: bool = True) -> dict[str, Any] | None:
+        """Read a fresh process cache without synchronously fetching a quote."""
+        key = group or "all"
+        if (
+            self._cache
+            and self._cache.get("cache_key") == key
+            and time.monotonic() - self._cache_written_monotonic <= self.ttl_seconds
+        ):
+            return dict(self._cache["payload"])
+        if enqueue:
+            self._enqueue_refresh(key)
+        return None
 
     async def get_quotes(self, *, group: str = "all", force: bool = False) -> dict[str, Any]:
         cache_key = group or "all"
@@ -581,6 +592,8 @@ class AShareETFQuoteService:
     ) -> list[AShareETFQuote]:
         """Use verified daily history when the intraday quote CDN is unavailable."""
 
+        from app.services.ashare_etf_history import _snapshot_from_dict, is_final_daily_point
+
         output: list[AShareETFQuote] = []
         # Keep the fallback in the same cache namespace as the quote cache. This
         # prevents an isolated/test service from accidentally consuming the
@@ -591,7 +604,16 @@ class AShareETFQuoteService:
             path = history_root / f"{code}.json"
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
-                points = payload.get("points") or []
+                snapshot = _snapshot_from_dict(payload)
+                points = [
+                    point.to_dict()
+                    for point in snapshot.points
+                    if is_final_daily_point(point, snapshot, utc_now())
+                    and point.source == snapshot.source
+                    and point.price_adjustment == "unadjusted"
+                ]
+                if not points:
+                    raise ValueError("no verified final daily bar")
                 latest = points[-1]
                 previous = points[-2] if len(points) > 1 else {}
                 close = to_float_or_none(latest.get("close"))

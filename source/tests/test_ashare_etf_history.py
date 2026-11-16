@@ -11,7 +11,9 @@ The tests cover:
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import httpx  # noqa: F401  # used in forward-ref type hints below
@@ -44,13 +46,20 @@ def test_parse_kline_line_happy_path() -> None:
     point = _parse_kline_line("2024-08-01,0.960,0.964,0.975,0.960,4883,472704.000,1.56")
     assert point is not None
     assert point.trade_date == date(2024, 8, 1)
-    assert point.open == 0.960
-    assert point.close == 0.964
-    assert point.high == 0.975
-    assert point.low == 0.960
+    assert point.open == Decimal("0.960")
+    assert point.close == Decimal("0.964")
+    assert point.high == Decimal("0.975")
+    assert point.low == Decimal("0.960")
     assert point.volume == 4883
     assert point.amount == 472704.0
-    assert point.amplitude_pct == 1.56
+    assert point.amplitude_pct == Decimal("1.56")
+
+
+def test_source_price_keeps_exact_decimal_text_in_cache_payload() -> None:
+    point = _parse_kline_line("2024-08-01,1.0,1.234567890123456789,1.3,1.0,4883,472704.000,1.56")
+    assert point is not None
+    assert point.close == Decimal("1.234567890123456789")
+    assert point.to_dict()["close"] == "1.234567890123456789"
 
 
 def test_parse_kline_line_short_row_returns_none() -> None:
@@ -118,7 +127,7 @@ def test_snapshot_round_trip_preserves_fields() -> None:
     assert snap.code == "563010"
     assert snap.coverage_start == date(2024, 1, 2)
     assert snap.coverage_end == today
-    assert snap.points[0].close == 1.05
+    assert snap.points[0].close == Decimal("1.05")
     # Re-serialize
     out = {
         "code": snap.code,
@@ -131,7 +140,11 @@ def test_snapshot_round_trip_preserves_fields() -> None:
         "last_updated": snap.last_updated.isoformat(),
         "points": [p.to_dict() for p in snap.points],
     }
-    assert out == snapshot_dict
+    assert {**out, "points": []} == {**snapshot_dict, "points": []}
+    assert out["points"][0]["date"] == snapshot_dict["points"][0]["date"]
+    for key, value in snapshot_dict["points"][0].items():
+        if key != "date":
+            assert Decimal(out["points"][0][key]) == Decimal(str(value))
 
 
 # --- merge helper ------------------------------------------------------
@@ -161,7 +174,7 @@ def test_merge_points_combines_existing_and_new() -> None:
         name="电信ETF",
         total_bars=4,
         points=[
-            _make_point(date(2026, 8, 3), 1.025),  # overrides old
+            _make_point(date(2026, 8, 3), 1.025),  # Existing history stays unchanged.
             _make_point(date(2026, 8, 4), 1.03),
         ],
         fetched_at=today,
@@ -170,9 +183,9 @@ def test_merge_points_combines_existing_and_new() -> None:
     assert merged.coverage_start == date(2026, 8, 1)
     assert merged.coverage_end == date(2026, 8, 4)
     assert len(merged.points) == 4
-    # Overlapping date gets the fresh value (1.025), not the old (1.02).
+    # Overlap never overwrites an existing historical bar.
     on_aug3 = next(p for p in merged.points if p.trade_date == date(2026, 8, 3))
-    assert on_aug3.close == 1.025
+    assert on_aug3.close == 1.02
 
 
 def test_merge_points_handles_empty_existing() -> None:
@@ -226,7 +239,7 @@ async def test_get_snapshot_full_backfill_on_cold_start(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(history_module, "cache_dir", _tmp_cache_dir)
 
-    today = datetime(2026, 8, 4, tzinfo=UTC)
+    today = datetime(2026, 8, 4, 8, tzinfo=UTC)
     stub = _StubClient(
         {
             "563010": EtfHistoryFetchResult(
@@ -272,7 +285,7 @@ async def test_get_snapshot_skips_fetch_when_cached_covers_window(
 
     monkeypatch.setattr(history_module, "cache_dir", _tmp_cache_dir)
 
-    today = datetime(2026, 8, 4, tzinfo=UTC)
+    today = datetime(2026, 8, 4, 8, tzinfo=UTC)
     seed = EtfHistorySnapshot(
         code="563010",
         market="SH",
@@ -283,8 +296,16 @@ async def test_get_snapshot_skips_fetch_when_cached_covers_window(
         coverage_end=date(2026, 8, 4),
         last_updated=today,
         points=[
-            _make_point(date(2026, 8, 1), 1.00),
-            _make_point(date(2026, 8, 4), 1.03),
+            replace(
+                _make_point(date(2026, 8, 1), 1.00),
+                source="eastmoney_kline",
+                price_adjustment="unadjusted",
+            ),
+            replace(
+                _make_point(date(2026, 8, 4), 1.03),
+                source="eastmoney_kline",
+                price_adjustment="unadjusted",
+            ),
         ],
     )
     seed_path = cache_path_for_code("563010")
@@ -382,7 +403,7 @@ async def test_provider_failure_keeps_stale_cache(tmp_path: Path, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_corrupt_cache_triggers_reload(tmp_path: Path, monkeypatch) -> None:
+async def test_corrupt_cache_is_preserved_and_reported(tmp_path: Path, monkeypatch) -> None:
     import app.services.ashare_etf_history as history_module
 
     def _tmp_cache_dir() -> Path:
@@ -409,8 +430,10 @@ async def test_corrupt_cache_triggers_reload(tmp_path: Path, monkeypatch) -> Non
         }
     )
     service = EtfHistoryService(client=stub)
-    snap = await service.get_snapshot("563010")
-    assert len(snap.points) == 1
+    with pytest.raises(ValueError, match="etf_history_cache_corrupt"):
+        await service.get_snapshot("563010")
+    assert cache_path_for_code("563010").read_text(encoding="utf-8") == "{not-json"
+    assert stub.calls == []
 
 
 def test_cache_dir_creates_subdir(tmp_path: Path, monkeypatch) -> None:
@@ -433,15 +456,27 @@ def test_cache_dir_creates_subdir(tmp_path: Path, monkeypatch) -> None:
 
 def test_parse_sina_payload_happy_path() -> None:
     payload = [
-        {"day": "2024-08-01", "open": "0.960", "close": "0.964",
-         "high": "0.975", "low": "0.960", "volume": "4883"},
-        {"day": "2024-08-02", "open": "0.970", "close": "0.980",
-         "high": "0.985", "low": "0.965", "volume": "5021"},
+        {
+            "day": "2024-08-01",
+            "open": "0.960",
+            "close": "0.964",
+            "high": "0.975",
+            "low": "0.960",
+            "volume": "4883",
+        },
+        {
+            "day": "2024-08-02",
+            "open": "0.970",
+            "close": "0.980",
+            "high": "0.985",
+            "low": "0.965",
+            "volume": "5021",
+        },
     ]
     points = _parse_sina_payload(payload)
     assert len(points) == 2
     assert points[0].trade_date == date(2024, 8, 1)
-    assert points[0].close == 0.964
+    assert points[0].close == Decimal("0.964")
     assert points[0].volume == 4883
     assert points[0].amount is None  # Sina doesn't provide amount
     assert points[0].amplitude_pct is None
@@ -452,10 +487,10 @@ def test_parse_sina_payload_happy_path() -> None:
 def test_parse_sina_payload_skips_bad_rows() -> None:
     payload = [
         {"day": "2024-08-01", "close": "1.0"},  # happy
-        {"day": "garbage", "close": "1.0"},     # bad date
-        {"day": "2024-08-02", "close": None},   # missing close
-        {"day": "2024-08-03"},                   # no close
-        "not a dict",                            # wrong shape
+        {"day": "garbage", "close": "1.0"},  # bad date
+        {"day": "2024-08-02", "close": None},  # missing close
+        {"day": "2024-08-03"},  # no close
+        "not a dict",  # wrong shape
     ]
     points = _parse_sina_payload(payload)
     assert len(points) == 1
@@ -479,10 +514,22 @@ async def test_sina_client_parses_httpx_json(
     import httpx
 
     sample_payload = [
-        {"day": "2024-08-01", "open": "1.0", "close": "1.05",
-         "high": "1.06", "low": "0.99", "volume": "100"},
-        {"day": "2024-08-02", "open": "1.05", "close": "1.07",
-         "high": "1.08", "low": "1.04", "volume": "120"},
+        {
+            "day": "2024-08-01",
+            "open": "1.0",
+            "close": "1.05",
+            "high": "1.06",
+            "low": "0.99",
+            "volume": "100",
+        },
+        {
+            "day": "2024-08-02",
+            "open": "1.05",
+            "close": "1.07",
+            "high": "1.08",
+            "low": "1.04",
+            "volume": "120",
+        },
     ]
 
     class _FakeClient:
@@ -499,16 +546,17 @@ async def test_sina_client_parses_httpx_json(
             request = httpx.Request("GET", url, params=params)
             return httpx.Response(200, json=sample_payload, request=request)
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _FakeClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _FakeClient)
     client = SinaFundKlineClient()
     result = await client.fetch_history("561560")
     assert result.code == "561560"
     assert result.market == "SH"
     assert len(result.points) == 2
     assert result.points[0].trade_date == date(2024, 8, 1)
-    assert result.points[1].close == 1.07
+    assert result.points[1].close == Decimal("1.07")
+    assert not result.window_start_limited
+    client.MAX_BARS = 2
+    assert (await client.fetch_history("561560")).window_start_limited
 
 
 @pytest.mark.asyncio
@@ -533,13 +581,33 @@ async def test_sina_client_uses_sz_prefix_for_sz_codes(
             request = httpx.Request("GET", url, params=params)
             return httpx.Response(200, json=[], request=request)
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _FakeClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _FakeClient)
     client = SinaFundKlineClient()
     with pytest.raises(RuntimeError):
         await client.fetch_history("159201")
     assert captured["symbol"] == "sz159201"
+
+
+@pytest.mark.asyncio
+async def test_sina_json_number_is_parsed_without_float_rounding(monkeypatch):
+    class FakeClient:
+        def __init__(self, source_key="x", **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def get(self, url, params):
+            request = httpx.Request("GET", url, params=params)
+            body = b'[{"day":"2024-08-01","close":1.234567890123456789}]'
+            return httpx.Response(200, content=body, request=request)
+
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", FakeClient)
+    result = await SinaFundKlineClient().fetch_history("561560")
+    assert result.points[0].close == Decimal("1.234567890123456789")
 
 
 # --- Eastmoney → Sina chain fallback ------------------------------------
@@ -580,9 +648,7 @@ async def test_eastmoney_falls_through_to_sina_when_all_urls_fail(
                 fetched_at=datetime(2026, 8, 4, tzinfo=UTC),
             )
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _FailingEMClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _FailingEMClient)
 
     sina = _OkSinaClient()
     em = EastmoneyFundKlineClient(sina_fallback=sina)
@@ -606,6 +672,8 @@ async def test_eastmoney_does_not_call_sina_when_em_succeeds(
         }
     }
 
+    sent = []
+
     class _OkEMClient:
         def __init__(self, source_key: str = "x", **kwargs) -> None:
             pass
@@ -618,6 +686,8 @@ async def test_eastmoney_does_not_call_sina_when_em_succeeds(
 
         async def get(self, *args, **kwargs):
             import httpx
+
+            sent.append(kwargs["params"]["fqt"])
             request = httpx.Request("GET", "https://push2his.eastmoney.com/")
             return httpx.Response(200, json=em_payload, request=request)
 
@@ -628,14 +698,15 @@ async def test_eastmoney_does_not_call_sina_when_em_succeeds(
             sina_called["v"] = True
             raise AssertionError("should not be called when EM succeeds")
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _OkEMClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _OkEMClient)
     em = EastmoneyFundKlineClient(sina_fallback=_TrackingSina())
     result = await em.fetch_history("561560")
     assert em.last_success_source == "eastmoney_kline"
     assert len(result.points) == 1
-    assert result.points[0].close == 1.05
+    assert result.points[0].close == Decimal("1.05")
+    assert sent == [0] and result.price_adjustment == "unadjusted"
+    adjusted = await em.fetch_history("561560", fqt=1)
+    assert sent == [0, 1] and adjusted.price_adjustment == "forward_adjusted"
     assert not sina_called["v"]
 
 
@@ -662,9 +733,7 @@ async def test_eastmoney_raises_when_both_sources_fail(
         async def fetch_history(self, code: str, **_):
             raise RuntimeError("sina boom")
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _FailingEMClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _FailingEMClient)
     em = EastmoneyFundKlineClient(sina_fallback=_FailingSina())
     with pytest.raises(RuntimeError) as excinfo:
         await em.fetch_history("561560")
@@ -692,6 +761,7 @@ async def test_eastmoney_treats_empty_payload_as_failure(
 
         async def get(self, *args, **kwargs):
             import httpx
+
             request = httpx.Request("GET", "https://push2his.eastmoney.com/")
             return httpx.Response(200, json={"data": {"klines": []}}, request=request)
 
@@ -707,13 +777,12 @@ async def test_eastmoney_treats_empty_payload_as_failure(
                 fetched_at=datetime(2026, 8, 4, tzinfo=UTC),
             )
 
-    monkeypatch.setattr(
-        "app.integrations.cn_etf_history.client_for_source", _EmptyEMClient
-    )
+    monkeypatch.setattr("app.integrations.cn_etf_history.client_for_source", _EmptyEMClient)
     em = EastmoneyFundKlineClient(sina_fallback=_OkSina())
     result = await em.fetch_history("561560")
     assert em.last_success_source == "sina_kline"
     assert len(result.points) == 1
+
 
 # --- read-only (database) history + strict tail append -------------------
 
@@ -736,7 +805,7 @@ def _seed_cache(tmp_path: Path, monkeypatch, points: list[EtfKlinePoint]) -> Etf
         source="eastmoney_kline",
         coverage_start=points[0].trade_date,
         coverage_end=points[-1].trade_date,
-        last_updated=datetime(2026, 8, 4, tzinfo=UTC),
+        last_updated=datetime(2026, 8, 4, 8, tzinfo=UTC),
         points=points,
     )
     cache_path_for_code("563010").write_text(
@@ -759,9 +828,7 @@ def _seed_cache(tmp_path: Path, monkeypatch, points: list[EtfKlinePoint]) -> Etf
 
 
 @pytest.mark.asyncio
-async def test_get_snapshot_fetch_false_never_calls_upstream(
-    tmp_path: Path, monkeypatch
-) -> None:
+async def test_get_snapshot_fetch_false_never_calls_upstream(tmp_path: Path, monkeypatch) -> None:
     """fetch=False reads ONLY the cached history — a window extending past
     coverage_end must not trigger an upstream pull (the caller computes
     purely from the database; new bars arrive via explicit import)."""
@@ -789,16 +856,26 @@ async def test_get_snapshot_fetch_false_never_calls_upstream(
 
 
 @pytest.mark.asyncio
-async def test_incremental_fetch_appends_strict_tail_only(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """With cached history, an incremental fetch starts at coverage_end+1 —
-    never at an earlier from_date — so upstream can't re-introduce or
-    overwrite already-stored bars (e.g. a CSV-imported close)."""
+async def test_refresh_compares_full_window_before_appending(tmp_path: Path, monkeypatch) -> None:
+    """Compare existing closes before appending; keep matching old bars intact."""
+    old_points = [
+        replace(
+            _make_point(date(2026, 8, 1), 1.0),
+            close=Decimal("1.00"),
+            source="eastmoney_kline",
+            price_adjustment="unadjusted",
+        ),
+        replace(
+            _make_point(date(2026, 8, 4), 1.03),
+            close=Decimal("1.03"),
+            source="eastmoney_kline",
+            price_adjustment="unadjusted",
+        ),
+    ]
     _seed_cache(
         tmp_path,
         monkeypatch,
-        [_make_point(date(2026, 8, 1), 1.00), _make_point(date(2026, 8, 4), 1.03)],
+        old_points,
     )
     stub = _StubClient(
         {
@@ -807,12 +884,15 @@ async def test_incremental_fetch_appends_strict_tail_only(
                 market="SH",
                 secid="1.563010",
                 name="电信ETF",
-                total_bars=1,
-                points=[_make_point(date(2026, 8, 5), 1.05)],
-                fetched_at=datetime(2026, 8, 5, tzinfo=UTC),
+                total_bars=3,
+                points=old_points
+                + [replace(_make_point(date(2026, 8, 5), 1.05), close=Decimal("1.05"))],
+                fetched_at=datetime(2026, 8, 5, 8, tzinfo=UTC),
+                price_adjustment="unadjusted",
             )
         }
     )
+    stub.provider_id = "eastmoney_kline"
     service = EtfHistoryService(client=stub)
 
     snap = await service.get_snapshot(
@@ -820,10 +900,9 @@ async def test_incremental_fetch_appends_strict_tail_only(
         from_date=date(2020, 1, 1),  # far earlier than cached coverage
         to_date=date(2026, 8, 5),
     )
-    # The upstream call asked for the STRICT tail (08-05), not 2020-01-01.
     assert stub.calls, "expected one upstream call"
     _code, beg, end = stub.calls[0]
-    assert beg == date(2026, 8, 5), f"tail append must start at coverage_end+1, got {beg}"
+    assert beg == date(2020, 1, 1)
     assert end == date(2026, 8, 5)
     # Cache now holds both the seeded bars and the appended tail bar.
     assert [p.trade_date for p in snap.points] == [
@@ -831,3 +910,4 @@ async def test_incremental_fetch_appends_strict_tail_only(
         date(2026, 8, 4),
         date(2026, 8, 5),
     ]
+    assert snap.previous_history_archive_sha256 is None

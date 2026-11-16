@@ -20,7 +20,9 @@ def test_strategy_scan_workspace_fills_viewport_and_uses_taller_cells() -> None:
 def test_etf_title_and_frequency_note_are_separated() -> None:
     assert '"HALO & 现金流 ETF"' in ETF
     assert "完整策略 · HALO 六只周定投+季末调仓 + 现金流ETF 周定投(6:1)" not in ETF
-    frequency_block = ETF[ETF.index('<span>定投频率</span>'):ETF.index('<label class="etf-equity-offset">')]
+    frequency_block = ETF[
+        ETF.index("<span>定投频率</span>") : ETF.index('<label class="etf-equity-offset">')
+    ]
     assert "etf-equity-freq-hint" not in frequency_block
     assert "etf-equity-strategy-note" in ETF
 

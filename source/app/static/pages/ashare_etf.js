@@ -1,4 +1,6 @@
-import { api } from "../core/api.js";
+import { mountAutomaticRead } from "../ui/automaticRead.js";
+import { api, invalidateCache } from "../core/api.js";
+import { waitForAbortableDelay } from "../core/precompute.js";
 import {
   escapeHtml,
   formatDateTime,
@@ -10,7 +12,7 @@ import {
 import { destroyChartsForPage, lineDataset, renderChart } from "../ui/charts.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { renderGovernanceLedger, defaultToneForState } from "../ui/governanceLedger.js";
-import { FRESHNESS_STATUS_TEXT, formatAge, snapshotFreshnessDetail } from "../core/freshness.js";
+import { FRESHNESS_STATUS_TEXT, formatAge, formatSnapshotTime, snapshotFreshnessDetail } from "../core/freshness.js";
 
 // §Monet palette lock — read from CSS so the equity-curve chart and the
 // 0-axis baseline stay aligned with the rest of the site even if the
@@ -24,12 +26,12 @@ function _monetToken(name, fallback) {
 const STORAGE_KEY = "ashare.etf.dca.rebalance.v1";
 
 const HALO_ETFS = [
-  { symbol: "563010.SH", code: "563010", name: "电信ETF", bucket: "HALO", role: "防御红利 / 数字基础设施", targetWeight: 0.105 },
-  { symbol: "512660.SH", code: "512660", name: "军工ETF", bucket: "HALO", role: "事件驱动 / 高弹性进攻", targetWeight: 0.084 },
-  { symbol: "516950.SH", code: "516950", name: "基建ETF", bucket: "HALO", role: "稳增长 / 政策驱动", targetWeight: 0.105 },
-  { symbol: "512400.SH", code: "512400", name: "有色金属ETF", bucket: "HALO", role: "资源周期 / 高波动进攻", targetWeight: 0.084 },
-  { symbol: "159930.SZ", code: "159930", name: "能源ETF", bucket: "HALO", role: "资源周期 / 红利周期", targetWeight: 0.112 },
-  { symbol: "561560.SH", code: "561560", name: "电力ETF", bucket: "HALO", role: "公用事业 / 稳定现金流", targetWeight: 0.120 },
+  { symbol: "563010.SH", code: "563010", name: "电信ETF", bucket: "HALO", role: "防御红利 / 数字基础设施" },
+  { symbol: "512660.SH", code: "512660", name: "军工ETF", bucket: "HALO", role: "事件驱动 / 高弹性进攻" },
+  { symbol: "516950.SH", code: "516950", name: "基建ETF", bucket: "HALO", role: "稳增长 / 政策驱动" },
+  { symbol: "512400.SH", code: "512400", name: "有色金属ETF", bucket: "HALO", role: "资源周期 / 高波动进攻" },
+  { symbol: "159930.SZ", code: "159930", name: "能源ETF", bucket: "HALO", role: "资源周期 / 红利周期" },
+  { symbol: "561560.SH", code: "561560", name: "电力ETF", bucket: "HALO", role: "公用事业 / 稳定现金流" },
 ];
 
 const CASHFLOW_ETF = {
@@ -38,7 +40,6 @@ const CASHFLOW_ETF = {
   name: "现金流ETF",
   bucket: "CASHFLOW",
   role: "防御底仓 / 现金流因子",
-  fixedMonthlyDca: true,
 };
 
 const QUOTE_ETFS = [...HALO_ETFS, CASHFLOW_ETF];
@@ -49,18 +50,27 @@ const CASHFLOW_SYMBOL = CASHFLOW_ETF.symbol;
 let activeController = null;
 let planController = null;
 let latestPayload = null;
+let quotesReadPending = false;
 let latestPlan = null;
 let debounceTimer = null;
+let quoteRetryTimer = null;
+let quoteRefreshAttempts = 0;
+let equityReadPending = false;
+let equityRefreshQueued = false;
+let equityHistoryTrackingSignal = null;
 let initialContentRevealPlayed = false;
 let initialEquityRevealPlayed = false;
+let etfView = "overview";
 let state = readSavedState();
 
 function defaultState() {
   return {
-    mode: "weekly_dca_monthly_rebalance",
-    cashToInvest: 5000,
+    mode: "weekly_dca_quarterly_rebalance",
+    cashToInvest: "5000",
+    holdingsCash: "",
+    rebalanceOffsetDays: 0,
     positions: Object.fromEntries(
-      HALO_ETFS.map((item) => [item.symbol, { shares: 0, costPrice: 0, currentPrice: "" }]),
+      QUOTE_ETFS.map((item) => [item.symbol, { shares: 0, costPrice: "0", currentPrice: "" }]),
     ),
   };
 }
@@ -73,12 +83,16 @@ function readSavedState() {
     const savedPositions =
       parsed.positions && typeof parsed.positions === "object" ? parsed.positions : {};
     const filteredPositions = Object.fromEntries(
-      Object.entries(savedPositions).filter(([symbol]) => HALO_SYMBOLS.has(symbol)),
+      Object.entries(savedPositions).filter(([symbol]) => HALO_SYMBOLS.has(symbol) || symbol === CASHFLOW_SYMBOL),
     );
     return {
       ...base,
-      mode: parsed.mode === "monthly_dca_quarterly_rebalance" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_monthly_rebalance",
-      cashToInvest: Number.isFinite(Number(parsed.cashToInvest)) ? Number(parsed.cashToInvest) : base.cashToInvest,
+      mode: parsed.mode === "monthly_dca_quarterly_rebalance" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_quarterly_rebalance",
+      cashToInvest: parsed.cashToInvest != null && Number.isFinite(Number(parsed.cashToInvest))
+        ? String(parsed.cashToInvest) : base.cashToInvest,
+      holdingsCash: parsed.holdingsCash != null && Number.isFinite(Number(parsed.holdingsCash))
+        ? String(parsed.holdingsCash) : "",
+      rebalanceOffsetDays: Math.max(0, Math.min(5, Math.round(Number(parsed.rebalanceOffsetDays) || 0))),
       positions: {
         ...base.positions,
         ...filteredPositions,
@@ -123,38 +137,23 @@ function priceSourceLabel(item) {
 }
 
 function money(value, digits = 2) {
+  if (value === null || value === undefined || value === "") return "-";
   const number = Number(value);
   if (!Number.isFinite(number)) return "-";
+  // ETF quotes trade in thousandths; the shared formatter caps at 2 decimals.
+  if (digits === 3) return number.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   return formatNumber(number, digits);
 }
 
-// Like ``money`` but always emits a sign on non-zero values, so a
-// strategy-vs-lump-sum 权益差 of -5,000 reads as "-5,000" (策略跑输)
-// rather than "5,000" which could be misread as a plain value.
-function moneySigned(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "-";
-  const sign = number > 0 ? "+" : "";
-  return `${sign}${formatNumber(number, 2)}`;
-}
-
 function pct(value) {
+  if (value === null || value === undefined || value === "") return "-";
   const number = Number(value);
   if (!Number.isFinite(number)) return "-";
   return `${formatNumber(number * 100, 2)}%`;
 }
 
-// Like ``pct`` but always emits a sign on non-zero values so the user
-// can read -71.93% as "DCA underperformed buy-and-hold by 71.93%"
-// rather than "DCA return is -71.93%".
-function pctSigned(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "-";
-  const sign = number > 0 ? "+" : "";
-  return `${sign}${formatNumber(number * 100, 2)}%`;
-}
-
 function amountText(value) {
+  if (value === null || value === undefined || value === "") return "-";
   const number = Number(value);
   if (!Number.isFinite(number)) return "-";
   if (Math.abs(number) >= 100000000) return `${formatNumber(number / 100000000, 2)} 亿`;
@@ -188,7 +187,11 @@ function etfStateTextClass(state) {
 }
 
 function modeLabel(mode = state.mode) {
-  return mode === "monthly_dca_quarterly_rebalance" ? "月度定投+季度调仓" : "周度定投+月度调仓";
+  return mode === "monthly_dca_quarterly_rebalance" ? "月度定投+季度调仓" : "周度定投+季度调仓";
+}
+
+function cashflowFrequencyLabel() {
+  return state.mode === "monthly_dca_quarterly_rebalance" ? "月定投" : "周定投";
 }
 
 function sourceStatusLabel(payload) {
@@ -203,11 +206,21 @@ function sourceStatusLabel(payload) {
 
 function renderShell() {
   setRoot(`
-    <section id="etf-overview"></section>
     <section id="etf-equity-curve"></section>
-    <section id="etf-quote-deck"></section>
-    <section id="etf-workbench"></section>
-    <section id="etf-governance"></section>
+    <section class="card etf-market-panel" aria-label="ETF 标的与执行">
+      <header class="etf-view-toolbar" aria-label="ETF 展示方式">
+        <div role="group" aria-label="ETF 视图">
+          <button type="button" class="secondary" data-etf-view="overview" aria-pressed="true">标的概览</button>
+          <button type="button" class="secondary" data-etf-view="execution" aria-pressed="false">执行明细</button>
+        </div>
+        <small id="etf-quote-clock" class="etf-quote-clock"></small>
+      </header>
+      <div id="etf-overview"></div>
+      <div id="etf-plan-summary"></div>
+      <div id="etf-quote-deck"></div>
+      <div id="etf-workbench" hidden></div>
+    </section>
+    <details class="card etf-data-details"><summary>数据来源</summary><div id="etf-governance-content"></div></details>
   `);
 }
 
@@ -243,13 +256,13 @@ function renderGovernance() {
     : sourceStatus === "error" ? "missing" : "degraded";
 
   // Equity curve source
-  const eqSource = eqMeta.data_source || "eastmoney_kline";
+  const eqSource = equitySourceLabel(eqMeta.data_source);
   const eqFetchedAt = eqMeta.fetched_at;
   const eqAge = eqFetchedAt
     ? formatAgeShort((Date.now() - new Date(eqFetchedAt).getTime()) / 1000)
     : null;
   const eqSourceState = eqMeta.source_status === "ok" ? "fresh"
-    : eqMeta.source_status === "partial" ? "degraded"
+    : ["partial", "stale"].includes(eqMeta.source_status) ? "degraded"
     : eqMeta.source_status ? "missing" : "missing";
 
   // Plan status
@@ -261,7 +274,7 @@ function renderGovernance() {
 
   const items = [
     governanceSourceItem("行情数据源", { value: sourceLabel, detail: quoteAge, state: quoteState }, { dotTone: quoteState === "fresh" ? "info" : quoteState === "degraded" ? "warning" : "danger" }),
-    governanceSourceItem("净值数据", { value: eqSourceState === "fresh" ? eqSource : "等待数据", detail: eqAge ? eqAge : "尚未拉取", state: eqSourceState }, { dotTone: eqSourceState === "fresh" ? "info" : "warning" }),
+    governanceSourceItem("净值数据", { value: eqSourceState === "missing" ? "等待数据" : eqSource, detail: eqAge ? eqAge : "尚未拉取", state: eqSourceState }, { dotTone: eqSourceState === "fresh" ? "info" : "warning" }),
     governanceSourceItem("执行计划", { value: planState === "fresh" ? "计划已生成" : "等待计划", detail: planState === "fresh" ? `${(latestPlan?.orders || []).length} 笔指令` : "输入持仓后生成", state: planState }, { dotTone: planState === "fresh" ? "info" : "warning" }),
     governanceSnapshotItem(snapshotAt),
   ];
@@ -281,7 +294,7 @@ function renderGovernance() {
 // 参考 gold-allocation 的 governanceSnapshotItem
 function governanceSnapshotItem(snapshotAt) {
   const ready = !!snapshotAt;
-  const observed = ready ? formatDateTime(snapshotAt) : "—";
+  const observed = ready ? formatSnapshotTime(snapshotAt) : "—";
   return {
     label: "快照时间",
     value: observed,
@@ -312,15 +325,17 @@ function formatAgeShort(seconds) {
 
 let equityCurveController = null;
 let equityCurveCache = null;
+let equityCurveSignature = null;
 let equityCurveMode = "simulation";
-// 定投频率 (说明书§2.2: 周定投与月定投只是资金到账频率的区别;首次建档后固定)。
-// 完整策略按周度定投执行(2026-08-07):HALO 六只周定投+季末带宽调仓,现金流
-// ETF 周定投只买不卖。
-let equityCurveFrequency = "week";
+// 模拟和执行区共用同一个定投频率;旧版保存的周度模式由 readSavedState 兼容。
+let equityCurveFrequency = state.mode === "monthly_dca_quarterly_rebalance" ? "month" : "week";
 
 function _todayIso() {
-  const d = new Date();
-  return d.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
 }
 
 function _defaultEquityFromDate() {
@@ -332,13 +347,13 @@ function _defaultEquityFromDate() {
 function _buildSimulationPayload() {
   const monthRaw = document.getElementById("etf-equity-from-month")?.value;
   // On the very first discovery call (no user input yet, no cache), ask
-  // for a wide window so the backend can return meta.halos_listing_start.
+  // for a wide window so the backend can find the complete seven-ETF basket.
   // Subsequent calls use the actual input value.
   let fromMonth;
   if (monthRaw) {
     fromMonth = monthRaw;
-  } else if (equityCurveCache?.meta?.halos_listing_start) {
-    fromMonth = String(equityCurveCache.meta.halos_listing_start).slice(0, 7);
+  } else if (equityCurveCache?.meta?.basket_listing_start) {
+    fromMonth = String(equityCurveCache.meta.basket_listing_start).slice(0, 7);
   } else {
     fromMonth = "2020-01";  // discovery: ask wide, backend narrows via meta
   }
@@ -378,7 +393,7 @@ function _buildSimulationPayload() {
   // review happens on the funding day or the next 1–2 trading days, so
   // clamp to the backend range [0, 5]. Empty / NaN falls back to 0.
   const offsetInput = document.getElementById("etf-equity-offset-days")?.value;
-  let rebalanceOffsetDays = 0;
+  let rebalanceOffsetDays = state.rebalanceOffsetDays;
   if (offsetInput !== undefined && offsetInput !== "") {
     const parsed = Number(offsetInput);
     if (Number.isFinite(parsed)) {
@@ -432,47 +447,74 @@ function _buildEquityPayload() {
   return {
     from_date: fromDateRaw || _defaultEquityFromDate(),
     to_date: _todayIso(),
-    cash: String(state.cashToInvest ?? 0),
+    // Planned contributions are not an account balance. Only explicitly
+    // entered holdings cash participates in the historical replay.
+    cash: state.holdingsCash || "0",
     positions,
   };
 }
 
-function _equityHistoryMissing(summary, meta) {
+function _equityHistoryMissing(summary, meta, mode) {
   // 2026-09-04 (ui-audit P1#5) / 解耦批视觉修缮：missing 的判定单处维护，
   // 摘要卡与图表占位共用，避免两处口径漂移。
   const missingSymbols = meta?.symbols_missing?.length ?? 0;
-  const totalSymbols = (meta?.symbols?.length) || (missingSymbols > 0 ? missingSymbols : 0);
+  const knownSymbols = (meta?.symbols_with_data?.length ?? 0) + missingSymbols;
+  const totalSymbols = (meta?.symbols?.length) || knownSymbols;
   return (
     meta?.source_status === "missing" ||
     (missingSymbols > 0 && totalSymbols > 0 && missingSymbols >= totalSymbols) ||
-    ((summary?.months_simulated ?? 0) === 0 && Number(summary?.final_total_value ?? 0) === 0 && Number(summary?.final_cost_value ?? 0) === 0)
+    (mode === "holdings"
+      ? (summary?.days_observed ?? 0) === 0
+      : ((summary?.months_simulated ?? 0) === 0 && Number(summary?.final_total_value ?? 0) === 0 && Number(summary?.final_cost_value ?? 0) === 0))
   );
 }
 
-function _renderEquitySummaryCards(summary, meta, mode) {
+function _simulationCalendarMonths(data) {
+  // Older cached responses counted snapshots in "months_simulated";
+  // derive the inclusive calendar span to remain compatible with them.
+  const series = Array.isArray(data?.series) ? data.series : [];
+  const labels = Array.isArray(data?.months) ? data.months : [];
+  const first = String(series[0]?.date || labels[0] || "");
+  const last = String(series.at(-1)?.date || labels.at(-1) || "");
+  const parse = (value) => {
+    const match = /^(\d{4})-(\d{2})/.exec(value);
+    if (!match || Number(match[2]) < 1 || Number(match[2]) > 12) return null;
+    return Number(match[1]) * 12 + Number(match[2]);
+  };
+  const start = parse(first);
+  const end = parse(last);
+  return start !== null && end !== null && end >= start ? end - start + 1 : 0;
+}
+
+function _renderEquitySummaryCards(summary, meta, mode, data) {
   // 2026-09-04 (ui-audit P1#5): when history is missing the summary must
   // not present fabricated zeros as if a simulation ran (§1.2/§7.10).
   // Missing = every tracked symbol lacks data, or the backend marked the
   // source missing/unavailable with no simulated months at all.
   const missingSymbols = meta?.symbols_missing?.length ?? 0;
-  const historyMissing = _equityHistoryMissing(summary, meta);
+  const historyMissing = _equityHistoryMissing(summary, meta, mode);
   if (historyMissing) {
+    const noCommonDate = mode === "holdings" && (data?.warnings || []).some((warning) =>
+      String(warning).startsWith("持仓没有共同可用行情日期"));
     return `
       <div class="etf-equity-awaiting">
         <p class="etf-equity-awaiting-title">等待历史数据</p>
-        <p>模拟结果尚未生成：${missingSymbols > 0 ? `${missingSymbols} 个 ETF 缺少历史数据（${escapeHtml((meta.symbols_missing || []).join(", "))}）。` : "历史数据仍在抓取或尚未就绪。"}</p>
-        <p>数据就绪后此处将展示策略权益、累计投入与一次性投入对比；不会以 0 作为模拟结果。</p>
+        <p>${mode === "holdings" ? "持仓回放尚未生成" : "模拟结果尚未生成"}：${noCommonDate ? "持仓在所选区间没有共同可用行情。" : missingSymbols > 0 ? `${missingSymbols} 个 ETF 缺少历史数据（${escapeHtml((meta.symbols_missing || []).join(", "))}）。` : mode === "simulation" && !meta.replay_start && (meta.symbols_with_data?.length || 0) >= 7 ? "七只 ETF 在所选区间没有共同可用行情。" : "历史数据仍在抓取或尚未就绪。"}</p>
       </div>
     `;
   }
   if (mode === "simulation") {
     const rebalances = summary.rebalance_count ?? 0;
     const topups = summary.quarterly_topup_count ?? 0;
-    const months = summary.months_simulated ?? 0;
-    // Present-value comparison (2026-08-07): the three headline numbers are
-    // all money, so the strategy-vs-buy-and-hold gap is readable at a glance
-    // without normalising to a return percentage.
-    const excess = Number(summary.final_total_value) - Number(summary.lump_sum_final_value);
+    const months = _simulationCalendarMonths(data);
+    const comparisonReady = ["etf-simulation-decimal-input-v5", "etf-simulation-decimal-input-v6"].includes(meta.calculation_version);
+    const drawdownReady = meta.calculation_version === "etf-simulation-decimal-input-v6"
+      && ["complete", "partial"].includes(meta.drawdown_status) && summary.max_drawdown_pct != null;
+    const drawdownNote = !drawdownReady
+      ? "净值数据不足或旧口径，请更新后重算"
+      : meta.drawdown_status === "partial"
+        ? `缺 ${meta.drawdown_missing_dates?.length ?? 0} 日行情，可能低估`
+        : "排除定投入金，含假设费用";
     // 2026-08-07: 5 stats in one row. 累计投入 promotes from a sub-line
     // on the strategy card to its own headline stat — it is the
     // denominator for every return metric and deserves first-class
@@ -487,10 +529,10 @@ function _renderEquitySummaryCards(summary, meta, mode) {
       {
         label: "策略累计投入",
         value: money(summary.final_cost_value),
-        // 月均投入 ≈ 累计投入 / 区间月数;周度策略下"月均"是有意义的概览数字。
+        // 包含初始建仓，按实际区间涉及的自然月计算。
         sub: months > 0
-          ? `月均 ${money(Number(summary.final_cost_value) / months)} · ${months} 个月`
-          : `${months} 个月`,
+          ? `区间月均（含初始建仓）${money(Number(summary.final_cost_value) / months)} · ${months} 个自然月`
+          : "区间月份未知",
       },
       {
         label: "现金流ETF 权益",
@@ -500,14 +542,19 @@ function _renderEquitySummaryCards(summary, meta, mode) {
       {
         label: "一次性投入 权益",
         value: money(summary.lump_sum_final_value),
-        sub: `区间 ${months} 个月`,
+        sub: months > 0 ? `区间 ${months} 个自然月` : "区间月份未知",
       },
       {
-        // 旧 label "权益差(策略−一次性)" 的 em-dash 与汉字"一"同形,扫一眼分不清;
-        // 改用 ASCII "vs" + 醒目色块避免歧义。
-        label: "策略 vs 一次性",
-        value: moneySigned(excess),
-        sub: `DCA 相对 ${pctSigned(summary.lump_sum_vs_dca_pct)}`,
+        label: "期末权益差额",
+        value: comparisonReady
+          ? money(Number(summary.final_total_value) - Number(summary.lump_sum_final_value)) : "暂不可比",
+        sub: comparisonReady
+          ? "策略减一次性；一次性为期初已有全部资金的事后假设" : "旧计算口径不同，请更新后重算",
+      },
+      {
+        label: "净值最大回撤",
+        value: drawdownReady ? pct(summary.max_drawdown_pct) : "暂不可用",
+        sub: drawdownNote,
       },
     ];
     return cards
@@ -523,21 +570,27 @@ function _renderEquitySummaryCards(summary, meta, mode) {
       .join("");
   }
   // holdings (legacy equity curve)
+  const partialHoldings = (meta?.symbols_missing?.length ?? 0) > 0;
+  const drawdownDetail = summary.max_drawdown_pct != null && Number(summary.max_drawdown_pct) === 0
+    ? "区间未观察到回撤"
+    : summary.drawdown_peak_value != null && summary.drawdown_trough_value != null
+      ? `峰 ${money(summary.drawdown_peak_value)}（${summary.drawdown_peak_date || "日期未知"}） · 谷 ${money(summary.drawdown_trough_value)}（${summary.drawdown_trough_date || "日期未知"}）`
+      : `区间最高 ${money(summary.peak_total_value)} · 区间最低 ${money(summary.trough_total_value)}`;
   const cards = [
     {
-      label: "当前总权益",
+      label: partialHoldings ? "已覆盖持仓权益" : "当前总权益",
       value: money(summary.current_total_value),
-      sub: `起 ${money(summary.starting_total_value)}`,
+      sub: partialHoldings ? "部分持仓缺少行情，不代表完整账户" : `起 ${money(summary.starting_total_value)}`,
     },
     {
-      label: "累计收益率",
+      label: partialHoldings ? "已覆盖部分收益率" : "累计收益率",
       value: pct(summary.total_return_pct),
       sub: `区间 ${summary.days_observed} 个交易日`,
     },
     {
-      label: "最大回撤",
+      label: partialHoldings ? "已覆盖部分最大回撤" : "最大回撤",
       value: pct(summary.max_drawdown_pct),
-      sub: `高 ${money(summary.peak_total_value)} · 低 ${money(summary.trough_total_value)}`,
+      sub: drawdownDetail,
     },
   ];
   return cards
@@ -553,8 +606,27 @@ function _renderEquitySummaryCards(summary, meta, mode) {
     .join("");
 }
 
+function equitySourceLabel(source) {
+  return ({
+    eastmoney_kline: "东方财富",
+    eastmoney_direct: "东方财富",
+    sina_kline: "新浪",
+    sina_quote: "新浪",
+    csv_import: "手动导入",
+    mixed: "多来源",
+    unknown: "来源不明",
+  })[source] || source || "来源不明";
+}
+
 function _renderEquityCaption(meta, warnings, mode) {
-  const source = escapeHtml(meta.data_source || "eastmoney_kline");
+  const details = Object.entries(meta.history_sources || {}).map(([code, entry]) => {
+    const incomplete = entry.unattributed_bars ? "，部分历史来源未核验" : "";
+    const bases = (entry.price_adjustments || []).map((value) => ({
+      unadjusted: "未复权", forward_adjusted: "前复权", backward_adjusted: "后复权",
+    })[value] || "复权未确认").join("、");
+    return `${code}：${equitySourceLabel(entry.latest_source)}${bases ? `（${bases}）` : ""}${incomplete}`;
+  }).join("；");
+  const source = `<span${details ? ` title="${escapeHtml(details)}"` : ""}>${escapeHtml(equitySourceLabel(meta.data_source))}</span>`;
   // 解耦批视觉修缮（2026-10-11）：预热态 meta 还没有 coverage/fetched，
   // 直接插值会把原始 `undefined` 渲染给用户；缺省时显式给"—"。
   const coverage =
@@ -562,16 +634,31 @@ function _renderEquityCaption(meta, warnings, mode) {
       ? `${meta.coverage_start} → ${meta.coverage_end}`
       : "—";
   const fetched = meta.fetched_at ? escapeHtml(formatDateTime(meta.fetched_at)) : "—";
+  const valuationStart = mode === "holdings" && meta.valuation_start
+    ? ` · 实际估值从 ${escapeHtml(meta.valuation_start)} 开始` : "";
   const missing = meta.missing_dates?.length
     ? ` · 缺失 ${meta.missing_dates.length} 个交易日(沿用前日净值)`
     : "";
   const missingSymbols = meta.symbols_missing?.length
     ? ` · ${meta.symbols_missing.length} 个 ETF 无数据: ${escapeHtml(meta.symbols_missing.join(", "))}`
     : "";
-  const warn = (warnings && warnings.length)
-    ? ` · 警告 ${warnings.length} 条`
-    : "";
-  return `数据源 ${source} · 覆盖 ${coverage} · 抓取 ${fetched}${missing}${missingSymbols}${warn}`;
+  const incompleteHistory = (warnings || []).find((item) => String(item).startsWith("历史行情未同步") || String(item).startsWith("七只 ETF 在所选区间"));
+  const warn = incompleteHistory
+    ? ` · ${escapeHtml(incompleteHistory)}`
+    : (warnings && warnings.length) ? ` · 警告 ${warnings.length} 条` : "";
+  const basisCaveat = ({
+    unadjusted: " · 未复权价格，不计分红及份额变化",
+    forward_adjusted: " · 前复权旧口径，等待更新为未复权",
+    backward_adjusted: " · 后复权旧口径，等待更新为未复权",
+    mixed: " · 历史复权口径不一致",
+    unknown: " · 历史复权口径待核验",
+  })[meta.price_basis] || "";
+  const unknownCaveat = Object.values(meta.history_sources || {}).some((item) => item.unattributed_bars)
+    ? " · 部分历史来源或复权未知" : "";
+  const valuation = meta.valuation_kind === "intraday_quote"
+    ? ` · 盘中估值 ${escapeHtml((meta.valuation_sources || []).map(equitySourceLabel).join("、"))}，报价截至 ${escapeHtml(formatDateTime(meta.valuation_observed_at))}`
+    : meta.intraday_quote_unavailable ? " · 盘中报价暂不可用，显示最近收盘价" : " · 最近可用收盘价";
+  return `数据源 ${source} · 历史覆盖 ${coverage}${valuationStart} · 缓存更新 ${fetched}${valuation}${missing}${missingSymbols}${warn}${basisCaveat}${unknownCaveat}`;
 }
 
 // Read the CURRENT equity-control input values before the section is rebuilt
@@ -599,12 +686,19 @@ function renderEquityCurve(data, mode) {
   mode = mode || equityCurveMode || "simulation";
   const summary = data?.summary || {};
   const meta = data?.meta || {};
+  const historyMissing = _equityHistoryMissing(summary, meta, mode);
+  const comparisonReady = ["etf-simulation-decimal-input-v5", "etf-simulation-decimal-input-v6"].includes(meta.calculation_version);
+  const feeNote = meta.commission_rate == null || meta.min_commission == null || meta.slippage_rate == null
+    ? ""
+    : `假设佣金万 ${formatNumber(Number(meta.commission_rate) * 10000, 2)}、每笔最低 ${money(meta.min_commission)} 元、单边滑点千 ${formatNumber(Number(meta.slippage_rate) * 1000, 2)}。`;
   const sourceStatus = meta.source_status || "ok";
   const statusHint =
     sourceStatus === "ok"
       ? ""
       : sourceStatus === "partial"
         ? "数据不完整"
+        : sourceStatus === "stale"
+          ? "历史数据待更新"
         : "等待历史数据";
 
   // Preserve the user's typed control values across re-renders. This section
@@ -623,8 +717,8 @@ function renderEquityCurve(data, mode) {
   // (from_month 2020-01) to learn that date; once the meta arrives the
   // next render fills the input with it and a follow-up fetch replays
   // from there (see loadEquityCurve).
-  const haloListing = equityCurveCache?.meta?.halos_listing_start
-    ? String(equityCurveCache.meta.halos_listing_start).slice(0, 7)
+  const haloListing = equityCurveCache?.meta?.basket_listing_start
+    ? String(equityCurveCache.meta.basket_listing_start).slice(0, 7)
     : null;
   const fromMonthDefault = (prevInputs.fromMonth || "")
     || haloListing
@@ -644,13 +738,12 @@ function renderEquityCurve(data, mode) {
     : "1000";
   const offsetDefault = prevInputs.offsetDays !== null
     ? prevInputs.offsetDays
-    : "0";
+    : String(state.rebalanceOffsetDays);
 
   root.innerHTML = `
     <div class="card etf-equity-curve">
       <header class="etf-equity-head">
         <div>
-          <p class="eyebrow">组合权益曲线 · ${mode === "simulation" ? "策略模拟" : "持仓回放"}</p>
           <h2>${mode === "simulation" ? "HALO & 现金流 ETF" : "自选起始日 → 至今的权益轨迹"}</h2>
         </div>
         <div class="etf-equity-controls">
@@ -710,30 +803,26 @@ function renderEquityCurve(data, mode) {
                    min="2020-01-01" max="${escapeHtml(_todayIso())}"
                    step="any"
                    value="${escapeHtml(fromDateDefault)}">
+          </label>
+          <label class="etf-equity-from">
+            <span>持仓现金(元)</span>
+            <input type="number" id="etf-holdings-cash" min="0" step="0.01"
+                   placeholder="未填写" value="${escapeHtml(state.holdingsCash)}">
           </label>`
           }
           <button type="button" class="primary-action" id="etf-equity-generate">
             生成曲线
           </button>
         </div>
-        ${mode === "simulation" ? `<p class="etf-equity-strategy-note">资金按 6:1 分配至 HALO 六只与现金流 ETF（159201，仅买不卖）</p>` : ""}
+        ${mode === "simulation" ? (comparisonReady ? `<p class="etf-equity-strategy-note">${meta.replay_start ? `实际回测起始 ${escapeHtml(meta.replay_start)}。` : "从七只 ETF 共同有行情后开始。"}初始资金与每期定投均按 HALO 与现金流 ETF 6:1 分配；${equityCurveFrequency === "week" ? "周定投在本周结束后" : "月定投在本月结束后"}计入。两组均按整手和相同费用假设计算，仅反映价格变化，不含分红。${escapeHtml(feeNote)}</p>${historyMissing ? "" : `<p class="etf-equity-strategy-note">一次性投入是假设期初已有整个区间最终投入的全部资金，属于事后对照；中途的投入时点不同，不代表真实交易。</p>`}` : `<p class="etf-equity-strategy-note">当前为旧计算口径，配置及费用不一致；请更新后重算，暂不可比较。</p>`) : `<p class="etf-equity-strategy-note">按当前填写的持仓份额和现金回看价格，不含实际交易及分红；未填写的现金不计入。</p>`}
+        ${mode === "simulation" && meta.calculation_version === "etf-simulation-decimal-input-v6" && !historyMissing ? `<p class="etf-equity-strategy-note">曲线是包含定投的账户权益；净值回撤排除新增投入，按每日价格及可用的盘中估值计算。</p>` : ""}
       </header>
-      <div class="etf-equity-stats">
-        ${_renderEquitySummaryCards(summary, meta, mode)}
+      <div class="etf-equity-stats ${mode === "simulation" ? "is-simulation" : ""}">
+        ${_renderEquitySummaryCards(summary, meta, mode, data)}
       </div>
-      <div class="etf-equity-canvas-wrap">
-        ${
-          // 解耦批视觉修缮（2026-10-11）：历史未就绪时不再渲染一块 450px 的
-          // 空白画布（用户看到的是"死白"），改为与摘要卡同一 missing 口径的
-          // 等待占位；数据落地后这里恢复为真实 canvas。
-          _equityHistoryMissing(summary, meta)
-            ? `<div class="etf-equity-canvas-awaiting" role="status">
-                 <p class="etf-equity-awaiting-title">图表等待历史数据</p>
-                 <p class="etf-equity-awaiting-copy">历史净值落地后将在此绘制策略权益与一次性投入对比；不为空数据渲染空坐标系。</p>
-               </div>`
-            : `<canvas id="etf-equity-canvas" height="300" role="img" aria-label="ETF 定投与一次性投入净值对比图"></canvas>`
-        }
-      </div>
+      ${historyMissing ? "" : `<div class="etf-equity-canvas-wrap">
+        <canvas id="etf-equity-canvas" height="300" role="img" aria-label="${mode === "simulation" ? "ETF 策略权益、累计投入与一次性投入权益对比图" : "当前持仓按历史价格的权益图"}"></canvas>
+      </div>`}
       <p class="etf-equity-caption">${_renderEquityCaption(meta, data?.warnings || [], mode)}${statusHint ? ` · <strong>${escapeHtml(statusHint)}</strong>` : ""}</p>
       <div id="etf-equity-status"></div>
     </div>
@@ -750,6 +839,8 @@ function renderEquityCurve(data, mode) {
       const nextMode = btn.getAttribute("data-equity-mode");
       if (nextMode && nextMode !== equityCurveMode) {
         equityCurveMode = nextMode;
+        equityCurveCache = null;
+        equityCurveSignature = null;
         // Re-render shell (with empty cache for the new mode) and fetch
         renderEquityCurve(equityCurveCache, equityCurveMode);
         void loadEquityCurve();
@@ -779,23 +870,37 @@ function renderEquityCurve(data, mode) {
         value: equityCurveFrequency,
         placeholder: "选择频率",
         onChange: (v) => {
-          equityCurveFrequency = v === "week" ? "week" : "month";
-          void loadEquityCurve();
+          changeStrategyFrequency(v);
         },
       });
     }
     const offsetInput = document.getElementById("etf-equity-offset-days");
     if (offsetInput) {
-      offsetInput.addEventListener("change", () => void loadEquityCurve());
+      offsetInput.addEventListener("change", () => {
+        state.rebalanceOffsetDays = Math.max(0, Math.min(5, Math.round(Number(offsetInput.value) || 0)));
+        saveState();
+        void planRebalance();
+        void loadEquityCurve();
+      });
     }
   } else {
     const dateInput = document.getElementById("etf-equity-from-date");
     if (dateInput) {
       dateInput.addEventListener("change", () => void loadEquityCurve());
     }
+    const cashInput = document.getElementById("etf-holdings-cash");
+    if (cashInput) {
+      cashInput.addEventListener("change", () => {
+        state.holdingsCash = cashInput.value && Number(cashInput.value) >= 0 ? cashInput.value : "";
+        saveState();
+        void loadEquityCurve();
+      });
+    }
   }
 
   _renderEquityChart(data, mode);
+  const governance = document.getElementById("etf-governance-content");
+  if (governance) governance.innerHTML = renderGovernance();
 }
 
 // Color cue for the rebalance vertical-line annotation:
@@ -886,12 +991,20 @@ function _renderEquityChart(data, mode) {
   // Weekly x-axis granularity: when the backend emits a weekly
   // mark-to-market trail, prefer it over the legacy monthly labels so
   // the equity curve and the weekly bars line up tick-for-tick.
-  const weeklySeries = Array.isArray(data.weekly_series) && data.weekly_series.length
+  let weeklySeries = Array.isArray(data.weekly_series) && data.weekly_series.length
     ? data.weekly_series
     : null;
-  const weeks = Array.isArray(data.weeks) && data.weeks.length
+  let weeks = Array.isArray(data.weeks) && data.weeks.length
     ? data.weeks
     : null;
+
+  // The weekly series keeps the final observation in each ISO week;
+  // retain the earlier initial-build anchor separately when necessary.
+  const anchor = Array.isArray(data.series) ? data.series[0] : null;
+  if (mode === "simulation" && weeklySeries && weeks && anchor?.date && String(anchor.date) < String(weeks[0])) {
+    weeklySeries = [anchor, ...weeklySeries];
+    weeks = [anchor.date, ...weeks];
+  }
 
   let labels;
   let datasets;
@@ -911,13 +1024,8 @@ function _renderEquityChart(data, mode) {
     }
     const srcSeries = weeklySeries || data.series || [];
     const costValue = srcSeries.map((p) => Number(p.cost_value));
-    // Present-value curves (2026-08-07): the strategy's total market value
-    // vs the same-cash lump-sum benchmark vs the cumulative invested capital.
-    // All three are money on one yuan axis, so the DCA-vs-buy-and-hold gap is
-    // directly comparable (the old return-percentage pair was dominated by
-    // the early lump-sum deployment and looked near-identical to the
-    // benchmark). The strategy series is the FULL strategy — initial build +
-    // 周/月定投 + 季末带宽调仓 — not a plain DCA line.
+    // Both historical series remain visible, but their initial allocations
+    // and execution assumptions differ; the gap is not a fair comparison.
     const strategyValue = srcSeries.map((p) => Number(p.total_value || 0));
     const lumpSumValue = srcSeries.map((p) => Number(p.lump_sum_value || 0));
     if (!labels.length) return;
@@ -985,7 +1093,7 @@ function _renderEquityChart(data, mode) {
   } else {
     // Holdings (legacy equity-curve endpoint payload)
     labels = (data.labels || []).map((d) => String(d));
-const totalValue = (data.total_value || []).map((v) => Number(v));
+    const totalValue = (data.total_value || []).map((v) => Number(v));
     if (!labels.length) return;
     datasets = [
       // Holdings-mode legacy curve — same Monet teal as the DCA mode
@@ -1003,28 +1111,21 @@ const totalValue = (data.total_value || []).map((v) => Number(v));
     ];
   }
 
-  // Build weekly bars overlay items: one bar per ISO-week x-position,
-  // coloured by strategy-vs-lump-sum return-pct delta. The plugin reads
-  // strategyValue from datasets[0].data[index] (the 策略权益 curve) so
-  // each bar is automatically clamped to live INSIDE the strategy
-  // market-value fill area (top edge = curve, bottom edge = y=0).
-  let weeklyBarsItems = [];
-  let weeklyByDate = new Map();
-  if (mode === "simulation" && weeklySeries && weeks) {
-    weeklyBarsItems = weeklySeries.map((p, i) => {
-      const dateStr = String(weeks[i]);
-      const diffPct = Number(p.return_pct || 0) - Number(p.lump_sum_return_pct || 0);
-      return { x: dateStr, diffPct };
-    });
-    weeklySeries.forEach((p, i) => {
-      const dateStr = String(weeks[i]);
-      weeklyByDate.set(dateStr, {
-        strategy_pct: Number(p.return_pct || 0),
-        lump_pct: Number(p.lump_sum_return_pct || 0),
-        diff_pct: Number(p.return_pct || 0) - Number(p.lump_sum_return_pct || 0),
-      });
-    });
+  // A one-date history has no line segment. Show its point and retain
+  // decimal tick labels so a narrow range does not print the same integer.
+  const singleObservation = labels.length === 1;
+  if (singleObservation) {
+    datasets = datasets.map((dataset) => ({
+      ...dataset,
+      pointRadius: 4,
+      pointBackgroundColor: dataset.borderColor,
+      fill: false,
+    }));
   }
+
+  // Do not color a strategy-vs-benchmark gap until the allocation and fee
+  // assumptions have a common definition.
+  const weeklyBarsItems = [];
 
   renderChart("ashare-etf-equity-canvas", canvas, {
     type: "line",
@@ -1055,6 +1156,32 @@ const totalValue = (data.total_value || []).map((v) => Number(v));
     },
     data: { labels, datasets },
     options: {
+      scales: {
+        ...(singleObservation ? { y: { ticks: {
+          callback: (value) => Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 4 }),
+        } } } : {}),
+        x: {
+          offset: singleObservation,
+          // Keep both ends when thinning dates: automatic skipping may hide
+          // the newest point and make an up-to-date curve look stale.
+          afterBuildTicks(scale) {
+            const ticks = scale.ticks;
+            const limit = Math.min(ticks.length, Math.max(2, Math.min(10, Math.floor((scale.chart.width || 720) / 160))));
+            if (ticks.length <= limit) return;
+            const indexes = new Set(Array.from({ length: limit }, (_, i) => Math.round(i * (ticks.length - 1) / (limit - 1))));
+            scale.ticks = ticks.filter((_, i) => indexes.has(i));
+          },
+          ticks: {
+            autoSkip: false,
+            callback(value) {
+              const chartLabels = this.chart.data.labels || [];
+              const text = String(chartLabels[value] ?? "");
+              if (value === chartLabels.length - 1) return text;
+              return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.slice(5) : text;
+            },
+          },
+        },
+      },
       // Forward the rebalance annotations to the custom ``referenceLines``
       // chart.js plugin (see charts.js:363) so the vertical dashed lines
       // actually render on the canvas. Without this explicit merge the
@@ -1079,21 +1206,11 @@ const totalValue = (data.total_value || []).map((v) => Number(v));
               return `${label} ${formatNumber(ctx.parsed.y, { maximumFractionDigits: 0 })}`;
             },
             // When the hovered x lands on a rebalance month, append a
-            // buy/sell breakdown to the tooltip so users see which ETFs
-            // were trimmed and which were topped up. When weekly x-axis
-            // granularity is active, also append the per-week
-            // strategy-vs-lump-sum return pcts that drive the bar colour.
+            // buy/sell breakdown so users can see which ETFs were traded.
             afterBody: (items) => {
               if (mode !== "simulation" || !items?.length) return "";
               const xLabel = String(items[0].label || "");
               const lines = [];
-              const weekInfo = weeklyByDate.get(xLabel);
-              if (weekInfo) {
-                lines.push(
-                  "",
-                  `本周策略 ${pctSigned(weekInfo.strategy_pct)} / 一次性 ${pctSigned(weekInfo.lump_pct)} / 差 ${pctSigned(weekInfo.diff_pct)}`,
-                );
-              }
               const info = rebalanceByDate.get(xLabel);
               if (info) {
                 lines.push("", `本次调仓 ${info.sells.length} 卖 / ${info.buys.length} 买`);
@@ -1120,10 +1237,122 @@ const totalValue = (data.total_value || []).map((v) => Number(v));
   });
 }
 
-async function loadEquityCurve() {
+function setEquityHistoryStatus(message, tone = "loading") {
+  const root = document.getElementById("etf-equity-status");
+  if (root) root.innerHTML = message ? statusBanner(message, tone) : "";
+}
+
+function showEquityResult(result, mode, signature) {
+  const prior = equityCurveCache;
+  const previousHasCurve = mode === "simulation"
+    ? Array.isArray(prior?.series) && prior.series.length > 0
+    : Array.isArray(prior?.total_value) && prior.total_value.length > 0;
+  if (result?.meta?.price_basis === "mixed" && previousHasCurve && prior?.meta?.price_basis !== "mixed"
+    && equityCurveSignature === signature) {
+    renderEquityCurve(prior, mode);
+    setEquityHistoryStatus("历史复权口径不一致，暂时保留上次曲线。", "warning");
+    return true;
+  }
+  equityCurveCache = result;
+  equityCurveSignature = signature;
+  renderEquityCurve(result, mode);
+  if (result?.meta?.price_basis === "mixed") {
+    setEquityHistoryStatus("历史复权口径不一致，暂时无法生成曲线。", "warning");
+  }
+  return false;
+}
+
+async function trackEquityHistory(job, payload, previousSnapshot, discoveryCall, signal, signature) {
+  equityHistoryTrackingSignal = signal;
+  try {
+    let receipt = job;
+    for (let attempt = 0; attempt < 180; attempt += 1) {
+      if (receipt?.status === "success" || receipt?.status === "failed") {
+        // A completed receipt is not a published curve: read this request's
+        // window again, which may differ from the window of a deduped job.
+        const updated = await api.getEtfSimulation(payload, { signal });
+        if (signal.aborted) return;
+        const snapshot = updated?.meta?.history_snapshot_id;
+        const changed = snapshot && !snapshot.startsWith("missing:") && snapshot !== previousSnapshot;
+        const halo = updated?.meta?.basket_listing_start;
+        if (changed && discoveryCall && halo) {
+          const input = document.getElementById("etf-equity-from-month");
+          if (input) {
+            if (!input.value) input.value = String(halo).slice(0, 7);
+            void loadEquityCurve();
+            return;
+          }
+        }
+        const retained = showEquityResult(updated, "simulation", signature);
+        if (updated?.meta?.price_basis === "mixed") {
+          setEquityHistoryStatus(retained
+            ? "历史更新未完成，价格口径不一致；暂时保留上次曲线。"
+            : "历史复权口径不一致，暂时无法生成曲线。", "warning");
+        } else if (receipt.status === "failed") {
+          const incomplete = receipt.error?.includes("replacement_incomplete");
+          const truncated = receipt.error?.includes("source_history_truncated");
+          setEquityHistoryStatus(incomplete
+            ? "在线历史无法覆盖旧数据，已保留原数据；请检查数据来源。"
+            : truncated
+              ? "在线历史覆盖有限，已显示可用数据；较早区间尚未核验。"
+              : "部分历史更新未完成，已保留可用数据；请稍后重试。", "warning");
+        } else if (!changed) {
+          setEquityHistoryStatus("当前没有新增历史，已保留现有数据。", "info");
+        }
+        if (receipt.status === "success" && updated?.meta?.history_refresh_job?.job_id !== job.job_id
+          && ["queued", "running"].includes(updated?.meta?.history_refresh_job?.status)) {
+          // A wider request may have shared the earlier job. Follow the new
+          // job for this window without retrying a failed receipt recursively.
+          await trackEquityHistory(updated.meta.history_refresh_job, payload, snapshot, discoveryCall, signal, signature);
+        }
+        return;
+      }
+      if (!["queued", "running"].includes(receipt?.status)) {
+        setEquityHistoryStatus("历史更新状态不可用，已保留现有数据；请稍后重试。", "warning");
+        return;
+      }
+      const progress = Number.isFinite(receipt.progress) ? ` ${receipt.progress}%` : "";
+      const hasCurve = Array.isArray(equityCurveCache?.series) && equityCurveCache.series.length > 0;
+      setEquityHistoryStatus(`历史数据更新中${progress}${hasCurve ? "，现有数据仍可查看。" : "，完成后将自动显示曲线。"}`);
+      const delay = Math.max(250, Math.min(5000, Number(receipt.poll_after_ms) || 750));
+      await waitForAbortableDelay(delay, signal);
+      receipt = await api.getRefreshJob(job.job_id, { signal });
+    }
+    setEquityHistoryStatus("历史更新等待超时，已保留现有数据；请稍后重试。", "warning");
+  } catch (error) {
+    if (error?.name === "AbortError" || signal.aborted) return;
+    setEquityHistoryStatus("历史更新状态暂不可用，已保留现有数据；请稍后重试。", "warning");
+  } finally {
+    if (equityHistoryTrackingSignal === signal) {
+      equityHistoryTrackingSignal = null;
+      drainEquityRefresh();
+    }
+  }
+}
+
+function drainEquityRefresh() {
+  if (!equityRefreshQueued || equityReadPending || equityHistoryTrackingSignal || !equityCurveController
+    || equityCurveController.signal.aborted) return;
+  equityRefreshQueued = false;
+  void loadEquityCurve({ automatic: true });
+}
+
+function requestAutomaticEquityRefresh() {
+  equityRefreshQueued = true;
+  drainEquityRefresh();
+}
+
+async function loadEquityCurve({ automatic = false } = {}) {
+  if (automatic && (equityReadPending || equityHistoryTrackingSignal)) {
+    equityRefreshQueued = true;
+    return;
+  }
   const statusRoot = document.getElementById("etf-equity-status");
   equityCurveController?.abort();
-  equityCurveController = new AbortController();
+  const controller = new AbortController();
+  equityCurveController = controller;
+  equityReadPending = true;
+  const signal = controller.signal;
   const isSim = equityCurveMode === "simulation";
   // First-ever render has an EMPTY from-month input → this call is the
   // wide discovery window; record it BEFORE fetching, because the response
@@ -1131,75 +1360,118 @@ async function loadEquityCurve() {
   // meta.halos_listing_start (making a post-hoc emptiness check useless).
   const monthInput = document.getElementById("etf-equity-from-month");
   const discoveryCall = Boolean(isSim && monthInput && !monthInput.value);
-  if (statusRoot) {
+  if (statusRoot && (!automatic || !equityCurveCache)) {
     statusRoot.innerHTML = statusBanner(
       isSim ? "正在模拟 ETF 资金投入策略..." : "正在拉取 ETF 历史净值...",
       "loading",
     );
   }
+  let payload;
   try {
-    let payload;
     let result;
     if (isSim) {
       payload = _buildSimulationPayload();
       result = await api.getEtfSimulation(payload, {
-        signal: equityCurveController.signal,
+        signal,
       });
     } else {
       payload = _buildEquityPayload();
+      if (payload.positions.length === 0 && Number(payload.cash) === 0) {
+        equityCurveCache = null;
+        equityCurveSignature = null;
+        renderEquityCurve(null, "holdings");
+        const awaiting = document.querySelector(".etf-equity-awaiting");
+        if (awaiting) {
+          awaiting.querySelector(".etf-equity-awaiting-title").textContent = "请填写持仓或现金";
+          awaiting.querySelector("p:not(.etf-equity-awaiting-title)").textContent = "在执行明细中填写 ETF 份额，或填写持仓现金后生成曲线。";
+        }
+        setEquityHistoryStatus("");
+        return;
+      }
       result = await api.getEtfEquityCurve(payload, {
-        signal: equityCurveController.signal,
+        signal,
       });
     }
-    equityCurveCache = result;
+    if (signal.aborted) return;
+    const signature = JSON.stringify([isSim ? "simulation" : "holdings", payload]);
+    const halo = result?.meta?.basket_listing_start;
+    if (discoveryCall && halo) {
+      const nextInput = document.getElementById("etf-equity-from-month");
+      if (nextInput) {
+        // The wide discovery request exists only to find the default month.
+        // Never display its longer simulation as the selected strategy.
+        if (!nextInput.value) nextInput.value = String(halo).slice(0, 7);
+        void loadEquityCurve();
+        return;
+      }
+    }
     if (statusRoot) statusRoot.innerHTML = "";
     // 2026-08-15: drop the dim class so the freshly-rendered curve fades
     // back in. renderEquityCurve rewrites #etf-equity-curve innerHTML —
-    renderEquityCurve(result, equityCurveMode);
+    showEquityResult(result, equityCurveMode, signature);
     // Discovery resolved: replay once from the six-all-present day (e.g.
     // 2023-07) so the chart starts at the first complete basket month.
     // The input is now non-empty, so the follow-up call is NOT a discovery
     // and this never loops.
-    const halo = result?.meta?.halos_listing_start;
-    if (discoveryCall && halo) {
-      const nextInput = document.getElementById("etf-equity-from-month");
-      if (nextInput) nextInput.value = String(halo).slice(0, 7);
-      void loadEquityCurve();
-    } else if (!initialEquityRevealPlayed) {
+    if (!initialEquityRevealPlayed) {
       const equitySection = document.getElementById("etf-equity-curve");
       if (equitySection) {
         revealStagger(equitySection);
         initialEquityRevealPlayed = true;
       }
     }
+    if (isSim && result?.meta?.history_refresh_job) {
+      void trackEquityHistory(
+        result.meta.history_refresh_job,
+        payload,
+        result.meta.history_snapshot_id,
+        discoveryCall,
+        signal,
+        signature,
+      );
+    }
   } catch (error) {
     if (error?.name === "AbortError") return;
     console.error("ashare-etf:equity-curve:error", error);
-    if (statusRoot) {
-      statusRoot.innerHTML = statusBanner(
-        `曲线拉取失败:${error?.message || "unknown"}`,
-        "warning",
-      );
+    const failedSignature = payload && JSON.stringify([isSim ? "simulation" : "holdings", payload]);
+    if (failedSignature && failedSignature !== equityCurveSignature) {
+      // An earlier curve cannot represent the newly submitted parameters.
+      equityCurveCache = null;
+      equityCurveSignature = null;
+      renderEquityCurve(null, equityCurveMode);
+      const awaiting = document.querySelector(".etf-equity-awaiting");
+      if (awaiting) {
+        awaiting.querySelector(".etf-equity-awaiting-title").textContent = "无法生成曲线";
+        awaiting.querySelector("p:not(.etf-equity-awaiting-title)").textContent = "请调整输入后重试。";
+      }
+    }
+    let message = error?.message || "unknown";
+    try {
+      const detail = JSON.parse(message)?.detail;
+      if (typeof detail === "string") message = detail;
+    } catch { /* Non-JSON transport errors are already readable. */ }
+    setEquityHistoryStatus(`曲线拉取失败：${message}`, "warning");
+  } finally {
+    if (equityCurveController === controller) {
+      equityReadPending = false;
+      drainEquityRefresh();
     }
   }
 }
 
 function renderOverview() {
-  // P5: Top bar removed — mode selector and summary are now in 持仓与执行
-  // Keep etf-cash input here for state binding
   return `
-    <input id="etf-cash" type="number" min="0" step="100" value="${escapeHtml(state.cashToInvest)}" hidden />
     <div id="etf-status"></div>
   `;
 }
 
 function localPosition(symbol) {
-  return state.positions[symbol] || { shares: 0, costPrice: 0, currentPrice: "" };
+  return state.positions[symbol] || { shares: 0, costPrice: "0", currentPrice: "" };
 }
 
 function renderExecutionRows() {
   const planRows = new Map((latestPlan?.rows || []).map((row) => [row.symbol, row]));
-  return HALO_ETFS.map((item) => {
+  const haloRows = HALO_ETFS.map((item) => {
     const saved = localPosition(item.symbol);
     const row = planRows.get(item.symbol);
     const price = currentPriceFor(item);
@@ -1214,13 +1486,30 @@ function renderExecutionRows() {
         <td><span class="etf-locked-price">${price ? money(price, 3) : "-"}</span></td>
         <td class="etf-action-cell"><span class="status-chip ${sideClass(action)}">${sideLabel(action)}</span></td>
         <td class="etf-number-cell">${row?.trade_shares ? formatNumber(row.trade_shares, 0) : "-"}</td>
-        <td class="etf-number-cell">${row?.estimated_trade_amount ? money(row.estimated_trade_amount) : "-"}</td>
+        <td class="etf-number-cell">${row?.trade_shares ? money(row.estimated_trade_amount) : "-"}</td>
         <td class="etf-number-cell">${pct(row?.before_weight)}</td>
-        <td class="etf-number-cell">${pct(row?.target_weight ?? item.targetWeight)}</td>
+        <td class="etf-number-cell">${pct(row?.target_weight)}</td>
         <td class="etf-number-cell ${etfStateTextClass(row?.state)}">${pct(row?.after_deviation)}</td>
       </tr>
     `;
   }).join("");
+  const item = CASHFLOW_ETF;
+  const saved = localPosition(item.symbol);
+  const price = currentPriceFor(item);
+  const contribution = latestPlan?.contribution;
+  const shares = Number(contribution?.cashflow_shares || 0);
+  const action = shares > 0 ? "BUY" : "HOLD";
+  return `${haloRows}
+    <tr>
+      <td><strong>${escapeHtml(item.name)}</strong></td>
+      <td><input class="etf-cell-input" data-field="shares" data-symbol="${escapeHtml(item.symbol)}" type="number" min="0" step="100" value="${escapeHtml(saved.shares ?? 0)}" aria-label="持仓份额：${escapeHtml(item.name)}" /></td>
+      <td><input class="etf-cell-input" data-field="costPrice" data-symbol="${escapeHtml(item.symbol)}" type="number" min="0" step="0.001" value="${escapeHtml(saved.costPrice ?? 0)}" aria-label="成本价：${escapeHtml(item.name)}" /></td>
+      <td><span class="etf-locked-price">${price ? money(price, 3) : "-"}</span></td>
+      <td class="etf-action-cell"><span class="status-chip ${sideClass(action)}">${sideLabel(action)}</span></td>
+      <td class="etf-number-cell">${shares ? formatNumber(shares, 0) : "-"}</td>
+      <td class="etf-number-cell">${shares ? money(contribution.cashflow_estimated_total ?? contribution.cashflow_estimated_amount) : "-"}</td>
+      <td class="etf-number-cell">-</td><td class="etf-number-cell">不参与调仓</td><td class="etf-number-cell">-</td>
+    </tr>`;
 }
 
 function renderPlanSummary() {
@@ -1228,16 +1517,35 @@ function renderPlanSummary() {
   const cash = latestPlan?.cash || {};
   const portfolio = latestPlan?.portfolio || {};
   const warnings = latestPlan?.warnings || [];
+  const contribution = latestPlan?.contribution;
+  const costRules = latestPlan?.execution_constraints;
+  const commissionBasis = costRules?.fee_rate == null ? "—" : formatNumber(Number(costRules.fee_rate) * 10000, 2);
+  const slippageBasis = costRules?.slippage_rate == null ? "—" : formatNumber(Number(costRules.slippage_rate) * 1000, 2);
+  const cashflowPlan = contribution?.cashflow_price == null
+    ? "现金流 ETF 报价待核验"
+    : contribution.cashflow_shares > 0
+      ? `现金流 ETF 预计买入 ${formatNumber(contribution.cashflow_shares, 0)} 份`
+      : "现金流 ETF 本期资金不足一手，请累计至下期";
+  const reviewNote = latestPlan?.review_status === "review"
+    ? "今天为季度复核日，可按带宽复核卖出。"
+    : latestPlan?.review_status === "outside_review"
+      ? "当前不在季度复核日，只生成定投买入计划。"
+      : "";
   return `
-    <aside class="card etf-plan-summary">
+    <aside class="etf-plan-summary">
       <div class="section-head compact-head">
         <div>
-          <p class="eyebrow">PLAN · HALO</p>
           <h2>${modeLabel()}</h2>
         </div>
-        <span class="status-chip chip-neutral">${(latestPlan?.orders || []).length} 笔</span>
+        <label class="etf-equity-from">
+          <span>本期计划资金(元)</span>
+          <input id="etf-cash" type="number" min="0" step="100" value="${escapeHtml(state.cashToInvest)}" />
+        </label>
       </div>
-      <p class="etf-scope-note">现金流ETF按固定月投执行，不纳入本计划。</p>
+      <p class="etf-scope-note">现金流ETF按${cashflowFrequencyLabel()}，本期资金按 HALO 与现金流 ETF 的 6:1 分配。现金流 ETF 不参与 HALO 调仓。</p>
+      ${latestPlan ? `<p class="etf-scope-note">费用为模拟假设：佣金万 ${commissionBasis}、每笔最低 ${money(costRules?.min_fee)} 元，单边滑点千 ${slippageBasis}；已计入预计金额和剩余现金。非交易时间或报价过期时为历史报价预览，开盘后请核对价格和实际费用再执行。</p>` : ""}
+      ${contribution ? `<p class="etf-scope-note">本期 HALO ${money(contribution.halo_cash)} 元 · 现金流 ETF ${money(contribution.cashflow_cash)} 元 · ${cashflowPlan}</p>` : ""}
+      ${reviewNote ? `<p class="etf-scope-note">${reviewNote}</p>` : ""}
       ${warnings.length > 0 ? renderWarnings(warnings) : ""}
       <div class="etf-summary-grid">
         <span><small>执行前总偏离</small><strong>${pct(summary.before_total_abs_deviation)}</strong></span>
@@ -1245,7 +1553,7 @@ function renderPlanSummary() {
         <span><small>改善幅度</small><strong>${pct(summary.improvement_total_abs_deviation)}</strong></span>
         <span><small>现金占比</small><strong>${pct(cash.cash_weight_after)}</strong></span>
         <span><small>换手金额</small><strong>${money(portfolio.turnover_amount)}</strong></span>
-        <span><small>交易笔数</small><strong>${formatNumber(portfolio.trade_count || 0, 0)}</strong></span>
+        <span><small>HALO 交易笔数</small><strong>${portfolio.trade_count == null ? "—" : formatNumber(portfolio.trade_count, 0)}</strong></span>
       </div>
     </aside>
   `;
@@ -1254,7 +1562,7 @@ function renderPlanSummary() {
 function renderWarnings(warnings) {
   return `
     <ul class="etf-warning-list">
-      ${warnings.map((w) => `<li><code>${escapeHtml(w.code)}</code> ${escapeHtml(w.message)}</li>`).join("")}
+      ${warnings.map((w) => `<li>${escapeHtml(w.message)}</li>`).join("")}
     </ul>
   `;
 }
@@ -1282,13 +1590,13 @@ function renderEtfMiniCard(item, { featured = false } = {}) {
         <span class="status-chip ${sideClass(action)}">${sideLabel(action)}</span>
       </div>
       <div class="etf-mini-price">
-        <strong>${price ? money(price, 3) : "-"}</strong>
+        <strong class="reading-number reading-number--price">${price ? money(price, 3) : "-"}</strong>
         <span class="${changePct == null ? "" : Number(changePct) >= 0 ? "etf-positive" : "etf-negative"}">
           ${changePct != null ? `${money(changePct)}%` : priceSourceLabel(item)}
         </span>
       </div>
       <div class="etf-mini-metrics">
-        <span><small>目标</small><b>${pct(item.targetWeight)}</b></span>
+        <span><small>HALO目标</small><b>${pct(row?.target_weight)}</b></span>
         <span><small>持仓</small><b>${formatNumber(shares, 0)}</b></span>
         <span><small>权益</small><b>${money(value)}</b></span>
         <span><small>成交额</small><b>${amountText(quote?.amount)}</b></span>
@@ -1301,6 +1609,7 @@ function renderCashflowMiniCard(item, { featured = false } = {}) {
   const quote = quoteForDefinition(item);
   const price = currentPriceFor(item);
   const changePct = quote?.change_pct;
+  const shares = Number(localPosition(item.symbol).shares || 0);
   return `
     <article class="etf-mini-card etf-mini-card--cashflow ${featured ? "is-featured" : ""}">
       <div class="etf-mini-head">
@@ -1308,15 +1617,17 @@ function renderCashflowMiniCard(item, { featured = false } = {}) {
           <p>${escapeHtml(item.code)} · CASHFLOW</p>
           <h3>${escapeHtml(item.name)}</h3>
         </div>
-        <span class="status-chip etf-cashflow-fixed">固定月投</span>
+        <span class="status-chip etf-cashflow-fixed">${cashflowFrequencyLabel()}</span>
       </div>
       <div class="etf-mini-price">
-        <strong>${price ? money(price, 3) : "-"}</strong>
+        <strong class="reading-number reading-number--price">${price ? money(price, 3) : "-"}</strong>
         <span class="${changePct == null ? "" : Number(changePct) >= 0 ? "etf-positive" : "etf-negative"}">
           ${changePct != null ? `${money(changePct)}%` : priceSourceLabel(item)}
         </span>
       </div>
       <div class="etf-mini-metrics">
+        <span><small>持仓</small><b>${formatNumber(shares, 0)}</b></span>
+        <span><small>权益</small><b>${price ? money(shares * price) : "-"}</b></span>
         <span><small>成交额</small><b>${amountText(quote?.amount)}</b></span>
         <span><small>更新时间</small><b>${escapeHtml(formatDateTime(quote?.quote_time))}</b></span>
       </div>
@@ -1328,11 +1639,8 @@ function renderQuoteDeck() {
   const haloItems = HALO_ETFS;
   return `
     <section class="etf-top-deck">
-      <div class="etf-top-left">
-        ${renderPlanSummary()}
-        ${renderCashflowMiniCard(CASHFLOW_ETF, { featured: true })}
-      </div>
       <div class="etf-mini-grid">
+        ${renderCashflowMiniCard(CASHFLOW_ETF, { featured: true })}
         ${haloItems.map((item) => renderEtfMiniCard(item)).join("")}
       </div>
     </section>
@@ -1340,19 +1648,13 @@ function renderQuoteDeck() {
 }
 
 function renderWorkbench() {
-  const summary = latestPlan?.deviation_summary || {};
-  const cash = latestPlan?.cash || {};
-  const portfolio = latestPlan?.portfolio || {};
-  const warnings = latestPlan?.warnings || [];
   return `
-    <section class="card etf-execution-table-card">
+    <section class="etf-execution-table-card">
       <div class="section-head compact-head">
         <div>
-          <p class="eyebrow">EXECUTION</p>
           <h2>持仓与执行</h2>
         </div>
         <div class="etf-mode-inline">
-          <button type="button" class="primary-button compact" id="etf-refresh-button">刷新行情</button>
           <button class="dropdown"
                   data-dropdown-id="etf-mode"
                   data-dropdown-size="compact"
@@ -1364,17 +1666,6 @@ function renderWorkbench() {
             <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           </button>
         </div>
-      </div>
-      <div class="etf-plan-inline">
-        <div class="etf-summary-grid">
-          <span><small>执行前总偏离</small><strong>${pct(summary.before_total_abs_deviation)}</strong></span>
-          <span><small>执行后总偏离</small><strong>${pct(summary.after_total_abs_deviation)}</strong></span>
-          <span><small>改善幅度</small><strong>${pct(summary.improvement_total_abs_deviation)}</strong></span>
-          <span><small>现金占比</small><strong>${pct(cash.cash_weight_after)}</strong></span>
-          <span><small>换手金额</small><strong>${money(portfolio.turnover_amount)}</strong></span>
-          <span><small>交易笔数</small><strong>${formatNumber(portfolio.trade_count || 0, 0)}</strong></span>
-        </div>
-        ${warnings.length > 0 ? renderWarnings(warnings) : ""}
       </div>
       <div class="table-wrap compact-table-wrap">
         <table class="etf-dense-table etf-combined-table">
@@ -1388,7 +1679,7 @@ function renderWorkbench() {
               <th>指令份额</th>
               <th>预计金额</th>
               <th>当前权重</th>
-              <th>目标权重</th>
+              <th>HALO目标权重</th>
               <th>执行后偏离</th>
             </tr>
           </thead>
@@ -1433,12 +1724,16 @@ function renderAll(statusHtml = "") {
   const focused = captureFocusedField();
   document.getElementById("etf-overview").innerHTML = renderOverview();
   document.getElementById("etf-status").innerHTML = statusHtml;
+  document.getElementById("etf-plan-summary").innerHTML = renderPlanSummary();
+  const quoteAt = latestPayload?.updated_at || latestPayload?.generated_at || latestPayload?.data_timestamp;
+  document.getElementById("etf-quote-clock").textContent = `${latestPayload?.cache_status === "stale" ? "旧行情 · " : ""}${quoteAt ? `行情更新 ${formatDateTime(quoteAt)}` : "行情观测时间未提供"}`;
   document.getElementById("etf-quote-deck").innerHTML = renderQuoteDeck();
   document.getElementById("etf-workbench").innerHTML = renderWorkbench();
   renderEquityCurve(equityCurveCache);
-  const govEl = document.getElementById("etf-governance");
+  const govEl = document.getElementById("etf-governance-content");
   if (govEl) govEl.innerHTML = renderGovernance();
   bindControls();
+  applyEtfView();
   restoreFocusedField(focused);
 }
 
@@ -1458,11 +1753,11 @@ function revealInitialEtfContent() {
 function updateStateFromInput(target) {
   if (!(target instanceof HTMLInputElement || target instanceof HTMLButtonElement)) return false;
   if (target.id === "etf-mode") {
-    state.mode = target.value === "monthly_dca_quarterly_rebalance" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_monthly_rebalance";
+    state.mode = target.value === "monthly_dca_quarterly_rebalance" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_quarterly_rebalance";
     return true;
   }
   if (target.id === "etf-cash") {
-    state.cashToInvest = Math.max(0, Number(target.value || 0));
+    state.cashToInvest = target.value && Number(target.value) >= 0 ? target.value : "0";
     return true;
   }
   const symbol = target.dataset.symbol;
@@ -1470,25 +1765,35 @@ function updateStateFromInput(target) {
   if (!symbol || !field) return false;
   const current = { ...localPosition(symbol) };
   if (field === "shares") current.shares = Math.max(0, Math.floor(Number(target.value || 0)));
-  if (field === "costPrice") current.costPrice = Math.max(0, Number(target.value || 0));
+  if (field === "costPrice") current.costPrice = target.value && Number(target.value) >= 0 ? target.value : "0";
   state.positions = { ...state.positions, [symbol]: current };
   return true;
 }
 
+function applyEtfView() {
+  document.getElementById("etf-quote-deck").hidden = etfView !== "overview";
+  document.getElementById("etf-workbench").hidden = etfView !== "execution";
+  document.querySelectorAll("[data-etf-view]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.etfView === etfView));
+  });
+}
+
 function bindControls() {
-  document.getElementById("etf-refresh-button")?.addEventListener("click", () => void loadQuotes({ force: true }));
+
+  document.querySelectorAll("[data-etf-view]").forEach((button) => {
+    button.onclick = () => { etfView = button.dataset.etfView; applyEtfView(); };
+  });
   const modeRoot = document.querySelector('.dropdown[data-dropdown-id="etf-mode"]');
   if (modeRoot) {
     mountDropdown(modeRoot, {
       items: [
-        { value: "weekly_dca_monthly_rebalance", label: "周度定投+月度调仓" },
+        { value: "weekly_dca_quarterly_rebalance", label: "周度定投+季度调仓" },
         { value: "monthly_dca_quarterly_rebalance", label: "月度定投+季度调仓" },
       ],
       value: state.mode,
       placeholder: "选择模式",
       onChange: (v) => {
-        state.mode = v === "monthly_dca_quarterly_rebalance" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_monthly_rebalance";
-        handleStateChange();
+        changeStrategyFrequency(v === "monthly_dca_quarterly_rebalance" ? "month" : "week");
       },
     });
   }
@@ -1502,36 +1807,57 @@ function bindControls() {
   });
 }
 
+function changeStrategyFrequency(value) {
+  const frequency = value === "month" ? "month" : "week";
+  if (equityCurveFrequency === frequency) return;
+  equityCurveFrequency = frequency;
+  state.mode = frequency === "month" ? "monthly_dca_quarterly_rebalance" : "weekly_dca_quarterly_rebalance";
+  handleStateChange();
+  if (equityCurveMode === "simulation") {
+    // A curve calculated for the previous frequency must not remain visible
+    // under the new selection while the fresh request is in flight.
+    equityCurveController?.abort();
+    equityCurveCache = null;
+    equityCurveSignature = null;
+    renderEquityCurve(null, equityCurveMode);
+    void loadEquityCurve();
+  }
+}
+
 function handleStateChange() {
   saveState();
   if (debounceTimer) window.clearTimeout(debounceTimer);
   debounceTimer = window.setTimeout(() => {
     void planRebalance();
+    if (equityCurveMode === "holdings") void loadEquityCurve();
   }, 650);
   const status = document.getElementById("etf-status");
   if (status) status.innerHTML = statusBanner("正在更新执行计划", "loading");
 }
 
 function buildPlanPayload() {
-  // 执行区两种策略形态(周度定投+月度调仓 / 月度定投+季度调仓)都是
-  // "定投+调仓"组合;后端 PlanMode 只区分是否允许卖出超配资产,调仓形态
-  // 统一映射 quarterly_rebalance(先卖超配→再买欠配)。定投频率是前端
-  // 现金流概念,与优化器 mode 无关(2026-08-07: 修正 mode 字面量不匹配
-  // 导致的 422)。
-  const backendMode = "quarterly_rebalance";
+  const cashflowQuote = quoteForDefinition(CASHFLOW_ETF);
+  // A retained close can be used for a clearly labelled preview; it is not a
+  // claim that the quote is executable or still current.
+  const cashflowPrice = cashflowQuote?.last_price ?? cashflowQuote?.prev_close;
   return {
-    mode: backendMode,
-    cash_to_invest: Number(state.cashToInvest || 0),
+    // The backend verifies the actual exchange review date before selling.
+    mode: "quarterly_rebalance",
+    rebalance_offset_days: state.rebalanceOffsetDays,
+    period_cash_to_invest: String(state.cashToInvest || 0),
+    cashflow_price: cashflowPrice != null && Number(cashflowPrice) > 0 ? String(cashflowPrice) : undefined,
     lot_size: 100,
     tolerance_pct: 0.02,
     hard_tolerance_pct: 0.05,
     positions: HALO_ETFS.map((item) => {
       const saved = localPosition(item.symbol);
+      const quote = quoteForDefinition(item);
+      const price = quote?.last_price ?? quote?.prev_close;
       return {
         symbol: item.symbol,
         shares: Math.max(0, Math.floor(Number(saved.shares || 0))),
-        cost_price: Math.max(0, Number(saved.costPrice || 0)),
-        current_price: currentPriceFor(item) || undefined,
+        cost_price: String(saved.costPrice || "0"),
+        current_price: price != null && Number(price) > 0 ? String(price) : undefined,
       };
     }),
   };
@@ -1556,23 +1882,69 @@ async function planRebalance() {
   }
 }
 
-async function loadQuotes({ force = false } = {}) {
+function quoteMayUpdateLiveCurve(payload) {
+  if (payload?.source_status !== "ok" || payload?.cache_status === "stale") return false;
+  const now = new Date();
+  const fields = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const minutes = Number(fields.find((part) => part.type === "hour")?.value) * 60
+    + Number(fields.find((part) => part.type === "minute")?.value);
+  if (minutes < 570 || minutes >= 910) return false;
+  const chinaDay = (value) => value.toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+  const today = chinaDay(now);
+  const byCode = new Map(allQuotes(payload).map((item) => [item.code, item]));
+  return QUOTE_ETFS.every((etf) => {
+    const quote = byCode.get(etf.code);
+    const time = quote?.quote_time ? new Date(quote.quote_time) : null;
+    return quote?.status === "ok" && Number(quote.last_price) > 0 && time
+      && !Number.isNaN(time.getTime()) && chinaDay(time) === today;
+  });
+}
+
+async function loadQuotes({ force = false, automatic = false, quoteRetry = false, signal: outerSignal } = {}) {
+  quotesReadPending = true;
   activeController?.abort();
   activeController = new AbortController();
-  renderAll(statusBanner(force ? "正在刷新行情" : "正在读取行情", "loading"));
+  const signal = outerSignal ? AbortSignal.any([activeController.signal, outerSignal]) : activeController.signal;
+  if (!automatic) renderAll(statusBanner(force ? "正在刷新行情" : "正在读取行情", "loading"));
   try {
-    latestPayload = force
-      ? await api.refreshEtfQuotes("all", { signal: activeController.signal })
-      : await api.getEtfQuotes("all", { signal: activeController.signal });
+    if (automatic) invalidateCache("/etf/quotes");
+    const payload = force
+      ? await api.refreshEtfQuotes("all", { signal })
+      : await api.getEtfQuotes("all", { signal });
+    if (signal.aborted) return;
+    if (payload?.refresh_enqueued && quoteRefreshAttempts < 15) {
+      quoteRefreshAttempts += 1;
+      if (quoteRetryTimer) window.clearTimeout(quoteRetryTimer);
+      quoteRetryTimer = window.setTimeout(() => {
+        quoteRetryTimer = null;
+        void loadQuotes({ automatic: true, quoteRetry: true });
+      }, 2000);
+    } else if (!payload?.refresh_enqueued) {
+      if (quoteRetryTimer) window.clearTimeout(quoteRetryTimer);
+      quoteRetryTimer = null;
+      quoteRefreshAttempts = 0;
+    }
+    if (automatic && JSON.stringify(payload) === JSON.stringify(latestPayload)) {
+      if (!quoteRetry || quoteMayUpdateLiveCurve(payload)) requestAutomaticEquityRefresh();
+      return;
+    }
+    latestPayload = payload;
     await planRebalance();
+    if (!signal.aborted && ((automatic && !quoteRetry) || quoteMayUpdateLiveCurve(payload))) {
+      requestAutomaticEquityRefresh();
+    }
   } catch (error) {
     if (error?.name === "AbortError") return;
     renderAll(statusBanner("行情读取失败；将保留最新可用收盘价生成计划。", "warning"));
-  }
+    return false;
+  } finally { quotesReadPending = false; }
   revealInitialEtfContent();
 }
 
 export async function renderAshareEtf() {
+  etfView = "overview";
   initialContentRevealPlayed = false;
   initialEquityRevealPlayed = false;
   renderShell();
@@ -1583,24 +1955,32 @@ export async function renderAshareEtf() {
   // Equity curve loads in parallel — never blocks initial paint of the
   // overview / quote deck / workbench.
   void loadEquityCurve();
+  const automatic = mountAutomaticRead(({signal}) => loadQuotes({signal, automatic: true}), {intervalMs: 300000, isBusy: () => quotesReadPending || Boolean(document.activeElement?.closest("input,textarea"))});
   return {
     // The shell is already mounted above. Expose the request as readiness
     // metadata instead of a blocking mount step so a rapid SPA navigation
     // cannot race an in-flight ETF quote request against the next page.
     ready: loadPromise,
     async unmount() {
+      automatic.stop();
       activeController?.abort();
       planController?.abort();
       equityCurveController?.abort();
       activeController = null;
       planController = null;
       equityCurveController = null;
+      equityReadPending = false;
+      equityRefreshQueued = false;
+      equityHistoryTrackingSignal = null;
       if (debounceTimer) window.clearTimeout(debounceTimer);
+      if (quoteRetryTimer) window.clearTimeout(quoteRetryTimer);
+      quoteRetryTimer = null;
+      quoteRefreshAttempts = 0;
       destroyChartsForPage("ashare-etf-equity-");
       void loadPromise.catch(() => null);
     },
-    async pause() {},
-    async resume() {},
+    async pause() { automatic.pause(); },
+    async resume() { automatic.resume(); },
   };
 }
 

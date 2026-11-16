@@ -3,6 +3,7 @@
 These tests pin the contract that the rebalance optimizer only handles the
 six HALO ETFs and treats 159201.SZ Cashflow ETF as monthly DCA display-only.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -37,8 +38,10 @@ def _halo_positions() -> list[ETFPosition]:
 
 def _client() -> TestClient:
     app = create_app(enable_lifespan=False)
+
     async def _dummy():
         yield None
+
     app.dependency_overrides[get_db_session] = _dummy
     return TestClient(app)
 
@@ -58,9 +61,7 @@ def test_rows_length_is_exactly_six_halo() -> None:
 def test_orders_never_contain_cashflow() -> None:
     plan = optimize_etf_rebalance(
         _halo_positions(),
-        RebalanceConfig(
-            mode=PlanMode.QUARTERLY_REBALANCE, cash_to_invest=5000
-        ),
+        RebalanceConfig(mode=PlanMode.QUARTERLY_REBALANCE, cash_to_invest=5000),
     )
     assert all(order["symbol"] != CASHFLOW_SYMBOL for order in plan["orders"])
 
@@ -100,9 +101,7 @@ def test_target_weights_only_halo_and_sum_to_one() -> None:
         _halo_positions(),
         RebalanceConfig(mode=PlanMode.MONTHLY_DCA, cash_to_invest=5000),
     )
-    assert set(plan["target_weights"]) == {
-        d.symbol for d in HALO_ROTATION_UNIVERSE
-    }
+    assert set(plan["target_weights"]) == {d.symbol for d in HALO_ROTATION_UNIVERSE}
     assert CASHFLOW_SYMBOL not in plan["target_weights"]
     assert abs(sum(plan["target_weights"].values()) - 1.0) < 1e-6
 
@@ -112,7 +111,8 @@ def test_excluded_etfs_always_contains_cashflow() -> None:
         _halo_positions(),
         RebalanceConfig(mode=PlanMode.MONTHLY_DCA, cash_to_invest=5000),
     )
-    assert any(item["symbol"] == CASHFLOW_SYMBOL for item in plan["excluded_etfs"])
+    cashflow = next(item for item in plan["excluded_etfs"] if item["symbol"] == CASHFLOW_SYMBOL)
+    assert "定投频率由策略决定" in cashflow["reason"]
 
 
 def test_scope_field_is_halo_only() -> None:
@@ -177,9 +177,7 @@ def test_normalize_halo_target_weights_rescales_to_one() -> None:
 
 def test_normalize_halo_target_weights_rejects_cashflow() -> None:
     with pytest.raises(ValueError, match="cashflow_etf_not_allowed"):
-        normalize_halo_target_weights(
-            {**HALO_TARGET_WEIGHTS_DEFAULT, CASHFLOW_SYMBOL: 0.05}
-        )
+        normalize_halo_target_weights({**HALO_TARGET_WEIGHTS_DEFAULT, CASHFLOW_SYMBOL: 0.05})
 
 
 def test_normalize_halo_target_weights_rejects_non_halo_symbol() -> None:
@@ -192,9 +190,7 @@ def test_normalize_halo_target_weights_rejects_non_halo_symbol() -> None:
 
 def test_normalize_halo_target_weights_rejects_negative() -> None:
     with pytest.raises(ValueError, match="negative_target_weight"):
-        normalize_halo_target_weights(
-            {**HALO_TARGET_WEIGHTS_DEFAULT, "563010.SH": -0.1}
-        )
+        normalize_halo_target_weights({**HALO_TARGET_WEIGHTS_DEFAULT, "563010.SH": -0.1})
 
 
 def test_normalize_halo_target_weights_rejects_missing() -> None:
@@ -234,6 +230,10 @@ def test_api_legacy_payload_filters_cashflow_and_warns() -> None:
     assert CASHFLOW_SYMBOL not in data["target_weights"]
     codes = [warning["code"] for warning in data["warnings"]]
     assert "cashflow_excluded_from_halo_rotation" in codes
+    warning = next(
+        w for w in data["warnings"] if w["code"] == "cashflow_excluded_from_halo_rotation"
+    )
+    assert "定投频率由策略决定" in warning["message"]
     assert any(item["symbol"] == CASHFLOW_SYMBOL for item in data["excluded_etfs"])
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -24,8 +25,8 @@ class AShareEtfRebalancePosition(BaseModel):
     symbol: str | None = None
     code: str | None = None
     shares: int = Field(ge=0)
-    cost_price: float = Field(ge=0)
-    current_price: float | None = Field(default=None, gt=0)
+    cost_price: Decimal = Field(ge=0)
+    current_price: Decimal | None = Field(default=None, gt=0)
 
     @field_validator("symbol", "code")
     @classmethod
@@ -38,22 +39,32 @@ class AShareEtfRebalancePosition(BaseModel):
 
 class AShareEtfRebalancePlanRequest(BaseModel):
     mode: PlanMode = "monthly_dca"
+    rebalance_offset_days: int = Field(default=0, ge=0, le=5)
+    # New clients submit the complete period contribution. The legacy cash
+    # fields below continue to mean HALO-only cash for compatibility.
+    period_cash_to_invest: Decimal | None = Field(default=None, ge=0, multiple_of=Decimal("0.01"))
+    cashflow_price: Decimal | None = Field(default=None, gt=0)
     # Legacy / convenience fields — kept for callers that still send the
     # old 7-ETF shape.  159201.SZ in ``positions`` is filtered out server-side
     # with a warning.  Prefer the new ``halo_*`` fields.
-    cash_to_invest: float = Field(default=0, ge=0)
+    cash_to_invest: Decimal = Field(default=Decimal("0"), ge=0, multiple_of=Decimal("0.01"))
     positions: list[AShareEtfRebalancePosition] = Field(default_factory=list)
     # New HALO-only fields
-    halo_cash_to_invest: float | None = Field(default=None, ge=0)
+    halo_cash_to_invest: Decimal | None = Field(default=None, ge=0, multiple_of=Decimal("0.01"))
     halo_positions: list[AShareEtfRebalancePosition] | None = None
     halo_target_weights: dict[str, float] | None = None
     # Optimizer knobs
     lot_size: int = Field(default=100, gt=0)
     tolerance_pct: float = Field(default=0.02, ge=0)
     hard_tolerance_pct: float = Field(default=0.05, ge=0)
-    min_trade_amount: float = Field(default=0, ge=0)
-    fee_rate: float = Field(default=0, ge=0)
-    min_fee: float = Field(default=0, ge=0)
+    min_trade_amount: Decimal = Field(default=Decimal("0"), ge=0)
+    fee_rate: Decimal = Field(
+        default=Decimal("0.00025"), ge=0, le=1, description="假设佣金费率；不是券商实际费率"
+    )
+    min_fee: Decimal = Field(default=Decimal("5"), ge=0, description="假设每笔最低佣金（元）")
+    slippage_rate: Decimal = Field(
+        default=Decimal("0.001"), ge=0, le=Decimal("0.05"), description="假设单边滑点率"
+    )
     trade_count_penalty: float = Field(default=0.0002, ge=0)
     cash_deviation_penalty: float = Field(default=0.35, ge=0)
     avoid_loss_sell_inside_hard_band: bool = True
@@ -65,9 +76,10 @@ class AShareEtfRebalanceOrder(BaseModel):
     name: str
     side: Literal["BUY", "SELL"]
     shares: int
-    estimated_amount: float
-    price: float
-    fee_estimate: float = 0
+    estimated_amount: Decimal
+    price: Decimal
+    fee_estimate: Decimal = Decimal("0")
+    slippage_estimate: Decimal = Decimal("0")
     before_weight: float
     after_weight: float
     target_weight: float
@@ -86,11 +98,11 @@ class AShareEtfRebalanceRow(BaseModel):
     role: str
     current_shares: int
     final_shares: int
-    current_price: float
-    cost_price: float
-    current_value: float
-    final_value: float
-    pnl_amount: float
+    current_price: Decimal
+    cost_price: Decimal
+    current_value: Decimal
+    final_value: Decimal
+    pnl_amount: Decimal
     pnl_pct: float | None = None
     target_weight: float
     before_weight: float
@@ -99,15 +111,16 @@ class AShareEtfRebalanceRow(BaseModel):
     after_deviation: float
     action: TradeSide
     trade_shares: int
-    estimated_trade_amount: float
-    fee_estimate: float = 0
+    estimated_trade_amount: Decimal
+    fee_estimate: Decimal = Decimal("0")
+    slippage_estimate: Decimal = Decimal("0")
     explanation: str
     state: EtfStateLiteral | None = None
 
 
 class AShareEtfRebalanceCash(BaseModel):
-    initial_cash_to_invest: float
-    cash_left: float
+    initial_cash_to_invest: Decimal
+    cash_left: Decimal
     cash_weight_after: float
     target_cash_weight: float = 0
 
@@ -122,9 +135,10 @@ class AShareEtfRebalanceDeviationSummary(BaseModel):
 
 class AShareEtfRebalanceExecutionConstraints(BaseModel):
     lot_size: int
-    min_trade_amount: float
-    fee_rate: float = 0
-    min_fee: float = 0
+    min_trade_amount: Decimal
+    fee_rate: Decimal = Decimal("0")
+    min_fee: Decimal = Decimal("0")
+    slippage_rate: Decimal = Decimal("0")
     tolerance_pct: float
     hard_tolerance_pct: float
     exact_weight_required: bool
@@ -132,9 +146,9 @@ class AShareEtfRebalanceExecutionConstraints(BaseModel):
 
 
 class AShareEtfRebalancePortfolio(BaseModel):
-    before_total_value: float
-    after_total_value: float
-    turnover_amount: float
+    before_total_value: Decimal
+    after_total_value: Decimal
+    turnover_amount: Decimal
     trade_count: int
 
 
@@ -149,9 +163,27 @@ class AShareEtfRebalanceWarning(BaseModel):
     message: str
 
 
+class AShareEtfContributionPlan(BaseModel):
+    total: Decimal
+    halo_cash: Decimal
+    cashflow_cash: Decimal
+    cashflow_price: Decimal | None = None
+    cashflow_shares: int = 0
+    cashflow_estimated_amount: Decimal = Decimal("0")
+    cashflow_fee_estimate: Decimal = Decimal("0")
+    cashflow_slippage_estimate: Decimal = Decimal("0")
+    cashflow_estimated_total: Decimal = Decimal("0")
+    cashflow_cash_left: Decimal
+
+
 class AShareEtfRebalancePlanResponse(BaseModel):
+    calculation_version: Literal["etf-execution-decimal-cent-v2"] = "etf-execution-decimal-cent-v2"
     scope: Literal["HALO_ONLY"] | None = None
     mode: PlanMode
+    review_status: Literal["review", "outside_review", "calendar_unavailable", "not_requested"] = (
+        "not_requested"
+    )
+    contribution: AShareEtfContributionPlan | None = None
     orders: list[AShareEtfRebalanceOrder]
     rows: list[AShareEtfRebalanceRow]
     cash: AShareEtfRebalanceCash

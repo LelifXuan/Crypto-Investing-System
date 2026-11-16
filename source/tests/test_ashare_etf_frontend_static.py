@@ -7,6 +7,7 @@ Any value the user typed was silently discarded by the post-fetch re-render —
 the chart kept replaying the default parameters. The fix captures the current
 input values before rebuilding and reuses them as the new defaults.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -58,8 +59,8 @@ class TestInputValuePreservation:
     def test_capital_default_falls_back_to_spec_when_missing(self):
         """First render (no inputs yet) still defaults to the spec amounts."""
         src = _read()
-        assert 'const capitalDefault = prevInputs.initialCapital !== null' in src
-        assert '? prevInputs.initialCapital' in src
+        assert "const capitalDefault = prevInputs.initialCapital !== null" in src
+        assert "? prevInputs.initialCapital" in src
         assert ': "10000";' in src
         assert ': "1000";' in src
 
@@ -97,7 +98,7 @@ class TestPresentValueView:
         assert 'value_format: "integer"' in src
         assert 'position: "left"' in src
         assert "yAxisID" not in src, "no dataset may bind to a second axis"
-        assert 'y1:' not in src, "dual-axis y1 must be removed"
+        assert "y1:" not in src, "dual-axis y1 must be removed"
 
     def test_tooltip_formats_money_not_percent(self):
         """The present-value tooltip prints yuan amounts; the old
@@ -115,8 +116,9 @@ class TestPresentValueView:
         )[0]
         assert '"策略权益"' in sim_slice
         assert '"一次性投入 权益"' in sim_slice
-        assert '"策略 vs 一次性"' in sim_slice
-        assert "moneySigned(excess)" in sim_slice
+        assert '"期末权益差额"' in sim_slice
+        assert "comparisonReady" in sim_slice
+        assert "一次性为期初已有全部资金的事后假设" in sim_slice
         assert '"累计收益率"' not in sim_slice, (
             "simulation stat cards must not show a return-percentage headline"
         )
@@ -127,12 +129,6 @@ class TestPresentValueView:
 class TestFullStrategyWeeklyDcaCashflow:
     """Full-strategy wiring (2026-08-07): weekly DCA default + the 6:1
     HALO:cashflow split sent to the backend + cashflow stat cards."""
-
-    def test_frequency_defaults_to_week(self):
-        src = _read()
-        assert 'let equityCurveFrequency = "week";' in src, (
-            "full strategy runs on weekly DCA by default"
-        )
 
     def test_payload_sends_cashflow_ratio(self):
         src = _read()
@@ -154,13 +150,7 @@ class TestFullStrategyWeeklyDcaCashflow:
 
 
 class TestWeeklyBarsOverlay:
-    """Weekly x-axis granularity + one coloured vertical bar per ISO
-    week (2026-08-07). When the backend emits ``weekly_series`` the
-    frontend must switch the equity-curve labels and the dataset
-    source to the weekly trail, build the per-week bar overlay, and
-    forward it to the custom weeklyBars chart.js plugin. Tooltip must
-    surface the per-week strategy-vs-lump-sum return pcts that drive
-    the bar colour."""
+    """Historical comparison colors stay withdrawn from the equity chart."""
 
     def test_weekly_series_drives_labels_and_datasets(self):
         src = _read()
@@ -175,13 +165,7 @@ class TestWeeklyBarsOverlay:
 
     def test_weekly_bars_items_built_per_week(self):
         src = _read()
-        assert "weeklyBarsItems" in src, (
-            "the weekly-bars overlay array must be built from weekly_series"
-        )
-        assert "diffPct" in src, (
-            "each weekly-bars item must carry the strategy-vs-lump-sum "
-            "return-pct delta that drives the bar colour"
-        )
+        assert "const weeklyBarsItems = [];" in src
 
     def test_weekly_bars_forwarded_to_render_chart(self):
         src = _read()
@@ -198,12 +182,8 @@ class TestWeeklyBarsOverlay:
 
     def test_tooltip_surfaces_weekly_pct(self):
         src = _read()
-        assert "weeklyByDate" in src, (
-            "tooltip must look up the weekly mark-to-market pcts via a date Map"
-        )
-        assert "本周策略" in src and "差" in src, (
-            "tooltip must surface the per-week strategy / lump-sum / delta pcts"
-        )
+        assert "weeklyByDate" not in src
+        assert "本周策略" not in src
 
 
 class TestQuarterlyTopupStat:
@@ -227,8 +207,8 @@ class TestGovernanceFooter:
         """2026-08-27 §13.2 #3: ashare-etf no longer inlines the
         governance section template — it delegates to
         renderGovernanceLedger({variant: "ashare_etf"}) from
-        ui/governanceLedger.js. The #etf-governance container id is
-        preserved as a JS hook (ashare_etf.js:1407 getElementById)."""
+        ui/governanceLedger.js. A separate mount slot keeps the shared
+        ledger's ID unique."""
         src = _read()
         css_styles = (REPO_ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
         css_editorial = (REPO_ROOT / "app" / "static" / "editorial.css").read_text(encoding="utf-8")
@@ -236,8 +216,9 @@ class TestGovernanceFooter:
         # Page must import + delegate to the shared renderer.
         assert "renderGovernanceLedger" in src
         assert 'variant: "ashare_etf"' in src
-        # The #etf-governance container id is preserved as a JS hook.
-        assert 'id="etf-governance"' in src
+        # A distinct mount slot avoids duplicating the shared ledger's ID.
+        assert 'id="etf-governance-content"' in src
+        assert 'getElementById("etf-governance-content")' in src
         # Legacy inline section template must NOT be reintroduced.
         assert 'class="card governance-ledger etf-governance"' not in src
         assert 'class="governance-ledger__grid etf-governance-grid"' not in src

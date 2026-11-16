@@ -19,7 +19,8 @@ def test_missing_history_renders_pending_state_not_zeros() -> None:
     assert "historyMissing" in block
     assert "etf-equity-awaiting" in block
     assert "等待历史数据" in block
-    assert "不会以 0 作为模拟结果" in block
+    assert "return `" in block
+    assert "模拟结果尚未生成" in block
 
 
 def test_pending_triggers_on_full_symbol_loss_or_missing_source() -> None:
@@ -39,13 +40,10 @@ def test_genuine_zero_positions_are_not_swallowed() -> None:
     assert "(summary?.months_simulated ?? 0) === 0" in block
 
 
-def test_chart_area_renders_awaiting_placeholder_when_history_missing() -> None:
-    # 解耦批视觉修缮（2026-10-11）：历史未就绪时 canvas 位置渲染等待占位，
-    # 不渲染空坐标系（§7.10 可用态构图）。
-    assert "_equityHistoryMissing(summary, meta)" in ETF
-    assert "etf-equity-canvas-awaiting" in ETF
-    assert "图表等待历史数据" in ETF
-    assert ".etf-equity-canvas-awaiting" in STYLES
+def test_missing_history_uses_one_notice_without_an_empty_chart_area() -> None:
+    assert "const historyMissing = _equityHistoryMissing(summary, meta, mode);" in ETF
+    assert '${historyMissing ? "" : `<div class="etf-equity-canvas-wrap">' in ETF
+    assert "图表等待历史数据" not in ETF
 
 
 def test_pending_card_has_dashed_placeholder_styling() -> None:

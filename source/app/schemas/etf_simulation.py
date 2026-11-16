@@ -37,6 +37,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.refresh import RefreshReceipt
+
 # Confirmed target weights from the strategy spec (表1, 定稿 2026-08-06).
 # Research only outputs the final weights; the simulation replays them
 # across the whole window (no historical weight versions).
@@ -71,19 +73,23 @@ class EtfSimulationParams(BaseModel):
     with commissions + slippage and a minimum cash reserve.
 
     Full strategy (2026-08-07): every DCA period's cash is split between
-    the HALO basket (6 ETFs — weekly DCA + quarterly rebalance) and the
-    cashflow ETF 159201 (weekly DCA only: buy-only, never rebalanced,
+    the HALO basket (6 ETFs — periodic DCA + quarterly rebalance) and the
+    cashflow ETF 159201 (periodic DCA only: buy-only, never rebalanced,
     never sold) at ``cashflow_ratio : 1`` (default 6:1). See
     ``cashflow_ratio`` for the split arithmetic.
     """
 
     # 资金投入
     initial_capital: Decimal = Field(
-        Decimal("100000"), gt=Decimal("0"),
+        Decimal("100000"),
+        gt=Decimal("0"),
+        multiple_of=Decimal("0.01"),
         description="初始建仓资金(一次性,按目标权重建仓)",
     )
     period_amount: Decimal = Field(
-        Decimal("5000"), ge=Decimal("0"),
+        Decimal("5000"),
+        ge=Decimal("0"),
+        multiple_of=Decimal("0.01"),
         description="每期定投金额(月定投=每月,周定投=每周);0 表示不定投",
     )
     # 每周/每期资金按 HALO:现金流 = cashflow_ratio:1 拆分(默认 6:1):
@@ -91,13 +97,15 @@ class EtfSimulationParams(BaseModel):
     #   halo_amount     = period_amount − cashflow_amount
     # 现金流部分只买入 159201(现金流ETF),不参与季末调仓、永不卖出。
     cashflow_ratio: Decimal = Field(
-        Decimal("6"), gt=Decimal("0"), le=Decimal("100"),
-        description="HALO 部分与现金流 ETF 部分的每周资金比例(HALO:现金流=ratio:1,默认 6:1)",
+        Decimal("6"),
+        gt=Decimal("0"),
+        le=Decimal("100"),
+        description="HALO 部分与现金流 ETF 部分的每期资金比例(HALO:现金流=ratio:1,默认 6:1)",
     )
     # 周定投与月定投只是资金到账频率的区别;首次建档后保持固定(说明书§2.2/表0)。
     frequency: Literal["week", "month"] = Field(
         "month",
-        description="定投频率:月定投(默认)或周定投(每周最后一个交易日)",
+        description="定投频率:月定投(默认)或周定投；周期结束后按该周期最后一个有价交易日计入",
     )
     lot_size: int = Field(100, ge=1, description="每手份额(默认 100 份)")
 
@@ -107,35 +115,47 @@ class EtfSimulationParams(BaseModel):
         description="研究确认的目标权重(表1);合计必须=1",
     )
     bandwidth_pct: Decimal = Field(
-        Decimal("0.20"), gt=Decimal("0"), le=Decimal("1"),
+        Decimal("0.20"),
+        gt=Decimal("0"),
+        le=Decimal("1"),
         description="带宽 = 目标权重 × bandwidth_pct,再与 floor 取大",
     )
     bandwidth_floor_pp: Decimal = Field(
-        Decimal("0.025"), gt=Decimal("0"), le=Decimal("0.5"),
+        Decimal("0.025"),
+        gt=Decimal("0"),
+        le=Decimal("0.5"),
         description="带宽下限(百分点,如 0.025 = 2.5pp)",
     )
 
     # 费用与现金约束
     commission_rate: Decimal = Field(
-        Decimal("0.00025"), ge=Decimal("0"), le=Decimal("0.01"),
+        Decimal("0.00025"),
+        ge=Decimal("0"),
+        le=Decimal("0.01"),
         description="佣金费率(万2.5)",
     )
     min_commission: Decimal = Field(
-        Decimal("5"), ge=Decimal("0"),
+        Decimal("5"),
+        ge=Decimal("0"),
         description="最低佣金(元/笔)",
     )
     slippage_rate: Decimal = Field(
-        Decimal("0.001"), ge=Decimal("0"), le=Decimal("0.05"),
+        Decimal("0.001"),
+        ge=Decimal("0"),
+        le=Decimal("0.05"),
         description="滑点:买价×(1+slip),卖价×(1−slip)",
     )
     min_cash_reserve: Decimal = Field(
-        Decimal("0"), ge=Decimal("0"),
+        Decimal("0"),
+        ge=Decimal("0"),
         description="交易后最低保留现金",
     )
 
     # 季末调仓时点:资金可用当日(0)或随后 1–2 个交易日;不机械等 5/10 日。
     rebalance_offset_days: int = Field(
-        0, ge=0, le=5,
+        0,
+        ge=0,
+        le=5,
         description="季末定投后 N 个交易日再复核带宽并调仓(0=当日)",
     )
 
@@ -158,8 +178,12 @@ class EtfSimulationEvent(BaseModel):
     rebalance_date: date | None = None
     rebalance_offset_days: int = 0
     kind: Literal[
-        "monthly_dca", "weekly_dca", "quarterly_rebalance", "no_trigger",
-        "monthly_dca_only", "quarterly_topup",
+        "monthly_dca",
+        "weekly_dca",
+        "quarterly_rebalance",
+        "no_trigger",
+        "monthly_dca_only",
+        "quarterly_topup",
     ]
     # Cash added to the account this period (``period_amount``), then
     # spent (partially or fully) on under-allocated ETFs.
@@ -184,7 +208,7 @@ class EtfSimulationEvent(BaseModel):
     # ``side`` is "buy" or "sell"; weights and drift are decimal strings.
     trade_rationale: dict[str, dict[str, str]] = Field(default_factory=dict)
     sell_count: int = 0  # number of HALO symbols sold in this event
-    buy_count: int = 0   # number of HALO symbols bought in this event
+    buy_count: int = 0  # number of HALO symbols bought in this event
     friction_cost: Decimal = Decimal("0")  # commissions + slippage this event
     notes: str = ""
 
@@ -234,16 +258,22 @@ class EtfSimulationSummary(BaseModel):
     final_cashflow_value: Decimal = Decimal("0")
     final_cashflow_shares: int = 0
     final_cashflow_cash: Decimal = Decimal("0")
-    peak_total_value: Decimal
-    trough_total_value: Decimal
-    max_drawdown_pct: Decimal
+    peak_total_value: Decimal = Field(
+        description="事件快照中包含定投的最高账户权益；不是净值回撤的峰值"
+    )
+    trough_total_value: Decimal = Field(
+        description="事件快照中包含定投的最低账户权益；不是净值回撤的谷值"
+    )
+    max_drawdown_pct: Decimal | None = Field(
+        description="按持仓每日可用价格估值、剔除外部定投入金后的单位净值最大回撤；不可可靠计算时为空"
+    )
     total_return_pct: Decimal
     rebalance_count: int
     # 季末加码次数(quarterly_topup):欠配符号在季末补买至目标权重,无卖出。
     # 与 rebalance_count(必须含卖出的调仓)分离,2026-08-11 方案 A。
     quarterly_topup_count: int = 0
     cumulative_friction: Decimal
-    months_simulated: int
+    months_simulated: int = Field(description="首末观察日期之间跨越的自然月数（含首尾月）")
     # Buy-and-hold benchmark for the same total cash outlay as the DCA
     # strategy (no rebalancing after opening day).
     lump_sum_final_value: Decimal = Decimal("0")
@@ -254,18 +284,62 @@ class EtfSimulationSummary(BaseModel):
     lump_sum_vs_dca_pct: Decimal = Decimal("0")
 
 
+class EtfHistorySourceRead(BaseModel):
+    latest_source: str | None = None
+    coverage_start: date | None = None
+    coverage_end: date | None = None
+    checked_from_date: date | None = None
+    cache_updated_at: datetime | None = None
+    observed_sources: list[str] = Field(default_factory=list)
+    price_adjustments: list[str] = Field(default_factory=list)
+    unattributed_bars: int = 0
+    previous_history_archive_sha256: str | None = None
+
+
 class EtfSimulationMeta(BaseModel):
-    data_source: str = "eastmoney_kline"
-    fetched_at: datetime
+    calculation_version: str = Field(
+        default="etf-simulation-decimal-input-v6",
+        description=(
+            "Decimal inputs; incomplete latest history is bounded to a common date and "
+            "missing prices for held positions are rejected; contributions require a completed "
+            "China-market week or month, with deferred reviews replayed chronologically; "
+            "intraday quote baskets are valuation-only and never create trades; "
+            "both portfolios start after seven ETFs have prices and use the same order costs; "
+            "drawdown uses daily cash-flow-adjusted unit values, including transaction costs."
+        ),
+    )
+    data_source: str = "unknown"
+    valuation_kind: Literal["daily_close", "intraday_quote"] = "daily_close"
+    valuation_observed_at: datetime | None = None
+    valuation_sources: list[str] = Field(default_factory=list)
+    intraday_quote_unavailable: bool = False
+    price_basis: Literal[
+        "unadjusted", "forward_adjusted", "backward_adjusted", "mixed", "unknown"
+    ] = "unknown"
+    fetched_at: datetime | None = None
     coverage_start: date
     coverage_end: date
     symbols_with_data: list[str] = Field(default_factory=list)
     symbols_missing: list[str] = Field(default_factory=list)
     source_status: Literal["ok", "partial", "stale", "unavailable"] = "ok"
+    history_snapshot_id: str | None = None
+    history_sources: dict[str, EtfHistorySourceRead] = Field(default_factory=dict)
+    history_refresh_job: RefreshReceipt | None = None
     # Earliest date on which all HALO symbols have data — the suggested
     # default from_month for the simulation (so the user starts at the
     # first month where every HALO ETF is already trading).
     halos_listing_start: date | None = None
+    basket_listing_start: date | None = None
+    replay_start: date | None = None
+    drawdown_status: Literal["complete", "partial", "unavailable"] = "unavailable"
+    drawdown_observed_days: int = 0
+    drawdown_missing_dates: list[date] = Field(default_factory=list)
+    commission_rate: Decimal | None = None
+    min_commission: Decimal | None = None
+    slippage_rate: Decimal | None = None
+    lump_sum_initial_shares: dict[str, int] = Field(default_factory=dict)
+    lump_sum_initial_cash: Decimal | None = None
+    lump_sum_initial_friction: Decimal | None = None
 
 
 class EtfSimulationResponse(BaseModel):

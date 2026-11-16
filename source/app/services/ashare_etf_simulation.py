@@ -5,10 +5,9 @@ Implements the 资金投入 strategy from 《ETF Rolling-252 Cov 策略与资金
 a rolling-252 ERC solver — research only outputs the final target weights
 (表1), and the engine replays those weights with the execution rules:
 
-- 初始建仓一次: on the first trading day of ``from_month``, deploy the whole
-  ``initial_capital`` towards the confirmed target weights, buying the most
-  under-allocated ETF one whole lot at a time until cash can't afford
-  another lot.
+- 初始建仓一次: on the first common trading day for all seven ETFs, split
+  initial capital between HALO and the cashflow ETF using the same ratio as
+  subsequent contributions; buy whole lots and retain unspent cash.
 - 常规定投只买不卖: on every DCA funding date (weekly or monthly per
   ``frequency`` — 表0: 周定投与月定投只是资金到账频率的区别) the account
   receives ``period_amount``; only ETFs below their target weight are
@@ -25,8 +24,9 @@ a rolling-252 ERC solver — research only outputs the final target weights
   drops below ``min_cash_reserve``.
 
 The engine is pure (no I/O). It walks the ACTUAL historical NAV series day
-by day, applying the rules as if the strategy had been running in real
-time — no look-ahead, no prediction. ``cost_value`` tracks the cumulative
+by day without using future prices. The separate lump-sum comparator assumes
+the final contribution total was available at the start and is a retrospective
+counterfactual. ``cost_value`` tracks the cumulative
 capital deployed (initial_capital + Σ period_amount), so the yield chart
 reads a cash-on-cash return on invested capital: ``return_pct =
 (total_value − cost_value) / cost_value``.
@@ -47,10 +47,13 @@ from app.schemas.etf_simulation import (
     EtfSimulationResponse,
     EtfSimulationSummary,
 )
+from app.services.ashare_etf_costs import estimate_order
+from app.services.ashare_etf_live_valuation import LiveEtfValuation
 
 logger = logging.getLogger(__name__)
 
 UTC = timezone.utc
+CHINA_TIME = timezone(timedelta(hours=8))
 
 # The strategy universe is FIXED at 6 ETFs (spec 表1) + 1 cashflow ETF.
 # The cashflow ETF (159201) receives its own weekly DCA leg and is NEVER
@@ -69,6 +72,8 @@ ALL_HALO_CODES: tuple[str, ...] = tuple(c for c, _ in HALO_SYMBOLS)
 
 CASHFLOW_CODE = "159201"
 CASHFLOW_NAME = "现金流ETF"
+# SZSE listing notice: https://investor.szse.cn/fund/dynamic/t20250224_611985.html
+CASHFLOW_LISTED_ON = date(2025, 2, 27)
 
 # Every code the simulation can trade: the 6 HALO symbols + the cashflow ETF.
 SIM_CODES: tuple[str, ...] = ALL_HALO_CODES + (CASHFLOW_CODE,)
@@ -128,6 +133,62 @@ class _SimState:
     cashflow_cash: Decimal = Decimal("0")
 
 
+@dataclass(slots=True)
+class _DrawdownTracker:
+    """Unitise external cash flows; the opening unit value is exactly one."""
+
+    units: Decimal
+    peak: Decimal = Decimal("1")
+    maximum: Decimal = Decimal("0")
+    observed_days: int = 0
+    missing_dates: list[date] | None = None
+    unavailable: bool = False
+
+    def observe_value(self, value: Decimal) -> None:
+        if self.unavailable:
+            return
+        unit_value = value / self.units
+        self.peak = max(self.peak, unit_value)
+        self.maximum = min(self.maximum, (unit_value - self.peak) / self.peak)
+
+    def observe_day(self, day: date, value: Decimal | None) -> None:
+        if value is None:
+            if self.missing_dates is None:
+                self.missing_dates = []
+            self.missing_dates.append(day)
+            return
+        self.observed_days += 1
+        self.observe_value(value)
+
+    def add_contribution(self, value: Decimal | None, amount: Decimal) -> None:
+        if amount == 0 or self.unavailable:
+            return
+        if value is None or value <= 0:
+            # Without the pre-contribution value, the unit issuance is unknown;
+            # subsequent values cannot repair this break in the calculation.
+            self.unavailable = True
+            return
+        self.units += amount * self.units / value
+
+
+def _drawdown_portfolio_value(
+    state: _SimState,
+    prices_by_code: dict[str, dict[date, float]],
+    day: date,
+) -> Decimal | None:
+    """Value every held share at that day's price without inventing observations."""
+    value = state.cash + state.cashflow_cash
+    holdings = {**state.shares, CASHFLOW_CODE: state.cashflow_shares}
+    for code, shares in holdings.items():
+        if shares <= 0:
+            continue
+        price = prices_by_code.get(code, {}).get(day)
+        if price is None or price <= 0:
+            return None
+        value += (Decimal(shares) * Decimal(str(price))).quantize(Decimal("0.01"))
+    return value.quantize(Decimal("0.01"))
+
+
 def _bandwidth_for(code: str, params: EtfSimulationParams) -> Decimal:
     """Per-symbol effective bandwidth = max(target × pct, floor_pp).
 
@@ -136,9 +197,7 @@ def _bandwidth_for(code: str, params: EtfSimulationParams) -> Decimal:
     gets 5.00pp.
     """
     target = params.target_weights.get(code, Decimal("0"))
-    return max(target * params.bandwidth_pct, params.bandwidth_floor_pp).quantize(
-        Decimal("0.0001")
-    )
+    return max(target * params.bandwidth_pct, params.bandwidth_floor_pp).quantize(Decimal("0.0001"))
 
 
 def _order_cost(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
@@ -147,10 +206,14 @@ def _order_cost(price: float, lots: int, params: EtfSimulationParams) -> Decimal
     Buy price pays slippage (ask = price × (1+slip)); commission is
     ``max(notional × rate, min_commission)`` on the pre-slippage notional.
     """
-    notional = Decimal(str(price)) * Decimal(str(lots * params.lot_size))
-    gross = notional * (Decimal("1") + params.slippage_rate)
-    commission = max(notional * params.commission_rate, params.min_commission)
-    return (gross + commission).quantize(Decimal("0.01"))
+    return estimate_order(
+        lots * params.lot_size,
+        Decimal(str(price)),
+        params.commission_rate,
+        params.min_commission,
+        params.slippage_rate,
+        side="BUY",
+    )[3]
 
 
 def _sell_proceeds(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
@@ -159,23 +222,30 @@ def _sell_proceeds(price: float, lots: int, params: EtfSimulationParams) -> Deci
     Sell price absorbs slippage (bid = price × (1−slip)); commission is
     deducted. Never negative (defensive against absurd price inputs).
     """
-    notional = Decimal(str(price)) * Decimal(str(lots * params.lot_size))
-    net = notional * (Decimal("1") - params.slippage_rate)
-    commission = max(notional * params.commission_rate, params.min_commission)
-    return max(net - commission, Decimal("0")).quantize(Decimal("0.01"))
+    return estimate_order(
+        lots * params.lot_size,
+        Decimal(str(price)),
+        params.commission_rate,
+        params.min_commission,
+        params.slippage_rate,
+        side="SELL",
+    )[3]
 
 
 def _order_friction(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
     """Total friction (slippage + commission) of an order for accounting."""
-    notional = Decimal(str(price)) * Decimal(str(lots * params.lot_size))
-    slippage = notional * params.slippage_rate
-    commission = max(notional * params.commission_rate, params.min_commission)
-    return (slippage + commission).quantize(Decimal("0.01"))
+    _, commission, slippage, _ = estimate_order(
+        lots * params.lot_size,
+        Decimal(str(price)),
+        params.commission_rate,
+        params.min_commission,
+        params.slippage_rate,
+        side="BUY",
+    )
+    return commission + slippage
 
 
-def _max_affordable_lots(
-    cash: Decimal, price: float, params: EtfSimulationParams
-) -> int:
+def _max_affordable_lots(cash: Decimal, price: float, params: EtfSimulationParams) -> int:
     """Largest whole-lot count one order can afford without breaching the reserve.
 
     Commission grows with notional so ``_order_cost`` is monotonic in lots —
@@ -222,9 +292,7 @@ def _target_shares(
     raw_weight = params.target_weights.get(code, Decimal("0"))
     if band is not None:
         raw_weight = max(raw_weight - band, Decimal("0"))
-    target_value = (portfolio_value * raw_weight).quantize(
-        Decimal("0.01")
-    )
+    target_value = (portfolio_value * raw_weight).quantize(Decimal("0.01"))
     if price is None or price <= 0:
         return 0
     lots = int(
@@ -235,9 +303,7 @@ def _target_shares(
     return lots * params.lot_size
 
 
-def _last_price_on_or_before(
-    nav: NavSeries | None, asof: date
-) -> float | None:
+def _last_price_on_or_before(nav: NavSeries | None, asof: date) -> float | None:
     """Last known close on-or-before ``asof`` (binary search; points ascending).
 
     Used ONLY for mark-to-market valuation of the cashflow sleeve: when a
@@ -262,41 +328,31 @@ def _last_price_on_or_before(
     return best
 
 
-def _portfolio_value(
+def _halo_portfolio_value(
     state: _SimState,
     nav_by_code: dict[str, NavSeries],
     asof: date,
 ) -> Decimal:
-    """Mark-to-market total = cash + Σ HALO shares × close + cashflow sleeve."""
+    """HALO weights use HALO assets and cash only; cashflow is a separate sleeve."""
     total = state.cash
     for code in ALL_HALO_CODES:
-        price = nav_by_code[code].by_date.get(asof)
+        price = _price_for_held_position(state, nav_by_code, code, asof)
         if price is None or price <= 0:
             continue
         total += Decimal(state.shares[code]) * Decimal(str(price))
-    cf = nav_by_code.get(CASHFLOW_CODE)
-    cf_price = _last_price_on_or_before(cf, asof)
-    if cf_price is not None and cf_price > 0:
-        total += Decimal(state.cashflow_shares) * Decimal(str(cf_price))
-    total += state.cashflow_cash
     return total.quantize(Decimal("0.01"))
 
 
-def _cashflow_listing_date(
+def _price_for_held_position(
+    state: _SimState,
     nav_by_code: dict[str, NavSeries],
-) -> date | None:
-    """First trading day the cashflow ETF (159201) has a cached NAV.
-
-    159201 listed on 2025-02-27; any DCA period BEFORE that date cannot buy
-    it, so the whole period's cash goes to the HALO basket instead (the
-    weekly budget is never left idle — 上市前全部改投 HALO,2026-08-07).
-    Returns ``None`` when the cashflow series is absent entirely (then the
-    cashflow leg never activates).
-    """
-    cf = nav_by_code.get(CASHFLOW_CODE)
-    if cf is not None and cf.points:
-        return cf.points[0][0]
-    return None
+    code: str,
+    asof: date,
+) -> Decimal | float | None:
+    price = nav_by_code[code].by_date.get(asof)
+    if (price is None or price <= 0) and state.shares[code] > 0:
+        raise ValueError(f"{code} 在 {asof} 的持仓价格缺失，无法可靠回放；请先更新历史行情")
+    return price
 
 
 def _buy_cashflow(
@@ -311,7 +367,7 @@ def _buy_cashflow(
     pool can afford (commission + slippage included); the unused remainder
     stays in the cashflow pool and rolls to the next period. Returns
     ``(lots_bought, friction)`` and mutates ``state``. A missing NAV (the
-    ETF wasn't listed yet, or a data gap) is a silent HOLD — the cash rolls.
+    ETF has a data gap) is a HOLD — the cash rolls.
     """
     cf = nav_by_code.get(CASHFLOW_CODE)
     price = cf.by_date.get(asof) if cf is not None else None
@@ -358,7 +414,7 @@ def _buy_underallocated(
     """
     lots_bought: dict[str, int] = {}
     friction = Decimal("0")
-    portfolio_value = _portfolio_value(state, nav_by_code, asof)
+    portfolio_value = _halo_portfolio_value(state, nav_by_code, asof)
     while True:
         best_code: str | None = None
         best_deficit = 0
@@ -367,9 +423,7 @@ def _buy_underallocated(
             if price is None or price <= 0:
                 continue
             band = _bandwidth_for(code, params) if respect_band else None
-            target_sh = _target_shares(
-                code, portfolio_value, price, params, band=band
-            )
+            target_sh = _target_shares(code, portfolio_value, price, params, band=band)
             deficit_lots = (target_sh - state.shares[code]) // params.lot_size
             if deficit_lots > best_deficit:
                 best_deficit = deficit_lots
@@ -387,6 +441,23 @@ def _buy_underallocated(
         lots_bought[best_code] = lots_bought.get(best_code, 0) + buy_lots
         friction += _order_friction(price, buy_lots, params)
     return lots_bought, friction
+
+
+def _initial_build(
+    state: _SimState,
+    nav_by_code: dict[str, NavSeries],
+    asof: date,
+    capital: Decimal,
+    params: EtfSimulationParams,
+) -> Decimal:
+    """Apply the same 6:1-style split and whole-lot costs to either portfolio."""
+    halo_cash, cashflow_cash = _split_period_cash(capital, params.cashflow_ratio)
+    state.cash += halo_cash
+    state.cashflow_cash += cashflow_cash
+    state.invested += capital
+    _, halo_friction = _buy_underallocated(state, nav_by_code, asof, params)
+    _, cashflow_friction = _buy_cashflow(state, nav_by_code, asof, params)
+    return halo_friction + cashflow_friction
 
 
 # ---------------------------------------------------------------------------
@@ -488,18 +559,23 @@ def _funding_dates_in_month(
     month_end: date,
     calendar: dict[date, float],
     frequency: str,
+    *,
+    completed_through: date | None = None,
 ) -> list[date]:
     """DCA funding dates within the calendar month [``month_first``, ``month_end``].
 
     - month frequency: exactly the month-end trading day (one funding per
-      calendar month).
-    - week frequency: the last trading day of every calendar week (Mon–Sun)
-      whose week-end falls inside the month — the "每周既定日期" of spec
-      表0. A week that spills into the next month (e.g. Dec 29–Jan 4) is
-      counted in the NEXT month's iteration, so each funding date is
-      generated exactly once.
+      completed calendar month when a cutoff is provided).
+    - week frequency: the last available trading date in each Mon–Sun
+      week, assigned to the calendar month containing that trading date.
+      When ``completed_through`` is provided, only weeks ending on or
+      before that date can contribute. This prevents an unfinished week
+      from being treated as a completed investment period.
     """
     if frequency == "month":
+        calendar_month_end = _advance_month(month_first) - timedelta(days=1)
+        if completed_through is not None and calendar_month_end > completed_through:
+            return []
         return [month_end]
     out: list[date] = []
     # Monday of the week containing ``month_first`` (may be in the previous
@@ -507,6 +583,8 @@ def _funding_dates_in_month(
     week_start = month_first - timedelta(days=month_first.weekday())
     while week_start <= month_end:
         sunday = week_start + timedelta(days=6)
+        if completed_through is not None and sunday > completed_through:
+            break
         funding: date | None = None
         cursor = sunday
         for _ in range(7):
@@ -527,6 +605,7 @@ def run_simulation(
     to_date: date | None,
     params: EtfSimulationParams,
     now: datetime | None = None,
+    live_valuation: LiveEtfValuation | None = None,
 ) -> dict:
     """Run the strategy simulation and return a serialisable dict.
 
@@ -535,16 +614,17 @@ def run_simulation(
     Caller is responsible for fetching from EtfHistoryService.
     """
     now = now or datetime.now(tz=UTC)
-    today = now.date()
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    today = now.astimezone(CHINA_TIME).date()
 
     if to_date is None:
         to_date = today
     if from_month > to_date:
         raise ValueError(f"from_month {from_month} must be <= to_date {to_date}")
 
-    # Validate inputs. The 6 HALO symbols are mandatory; the cashflow ETF
-    # is optional (it may not be listed yet for early from_month windows —
-    # its cash leg then rolls in the dedicated pool until a NAV appears).
+    # The cashflow series may be absent during a refresh, but no seven-ETF
+    # replay can start until all seven have a price on the same day.
     missing = [c for c in ALL_HALO_CODES if c not in nav_by_code]
     if missing:
         raise ValueError(f"missing NAV for HALO symbols: {missing}")
@@ -581,16 +661,42 @@ def run_simulation(
         if series and series.points:
             per_symbol_dates.append({d for d, _ in series.points})
     halos_listing_start: date | None = None
+    common_days: list[date] = []
     if len(per_symbol_dates) == len(ALL_HALO_CODES):
         common_days = sorted(set.intersection(*per_symbol_dates))
         if common_days:
             halos_listing_start = common_days[0]
 
-    # Merged trading calendar (union of every symbol's NAV dates) — the
-    # single calendar that drives month-end / DCA / rebalance scheduling.
+    # Restrict the replay to the first and last dates with a complete basket.
+    # Keep the intervening union calendar so a missing held-price is not
+    # silently disguised by moving the scheduled trade to another day.
+    basket_dates = [
+        {day for day, price in nav_by_code[code].points if price is not None and price > 0}
+        for code in SIM_CODES
+        if code in nav_by_code and nav_by_code[code].points
+    ]
+    basket_common = (
+        sorted(day for day in set.intersection(*basket_dates) if day >= CASHFLOW_LISTED_ON)
+        if len(basket_dates) == len(SIM_CODES)
+        else []
+    )
+    basket_listing_start = basket_common[0] if basket_common else None
+    start_month = date(from_month.year, from_month.month, 1)
+    eligible_days = [day for day in basket_common if start_month <= day <= to_date]
+    first_td = eligible_days[0] if eligible_days else None
+    latest_common = eligible_days[-1] if eligible_days else None
+
     merged_dates: set[date] = set()
     for s in nav_by_code.values():
-        merged_dates.update(d for d, _ in s.points)
+        merged_dates.update(d for d, _ in s.points if d <= to_date)
+    history_tail_incomplete = bool(
+        latest_common is not None and any(day > latest_common for day in merged_dates)
+    )
+    if first_td is not None and latest_common is not None:
+        merged_dates = {day for day in merged_dates if first_td <= day <= latest_common}
+        coverage_end = min(coverage_end, latest_common)
+    else:
+        merged_dates = set()
     merged_calendar: dict[date, float] = {d: None for d in merged_dates}
 
     state = _SimState(
@@ -607,42 +713,65 @@ def run_simulation(
     # valuation snapshot (no extra trading activity) taken on the latest
     # funding date of an ISO week — at most one entry per ISO week.
     weekly_snapshots: list[EtfSimulationPoint] = []
-    weekly_seen: set[str] = set()
+    weekly_index: dict[str, int] = {}
 
-    # ------------------------------------------------------------------
-    # 一次性投入基准 (当前总额期初全投, 2026-08-07)。
-    # 用户语义: 一次性投入 = 把"截至最新一次周度定投的累计投入总额"
-    # (initial_capital + 全部定投期数 × period_amount = 169000)在图表期初
-    # 按目标配置一次性买入并持有的权益曲线 —— 期初点 = 169000,下一周定投
-    # 后总额变 170000,曲线整体按 170000 重算。C_total 是窗口内全部 funding
-    # 期数 × period_amount + initial(期数用与主循环相同的 funding 日历)。
-    # ------------------------------------------------------------------
-    cursor_month = date(from_month.year, from_month.month, 1)
-    first_td = _first_trading_day(cursor_month, merged_calendar)
-    lump_unit: dict | None = None
-    lump_total_cash = Decimal("0")
-    lump_gain0 = Decimal("0")
-    if first_td is not None:
-        lump_unit = _build_lump_unit(
-            nav_by_code, first_td, _cashflow_listing_date(nav_by_code), params
+    def record_weekly(snap: EtfSimulationPoint) -> None:
+        week_key = _iso_week_key(snap.date)
+        previous_index = weekly_index.get(week_key)
+        if previous_index is None:
+            weekly_index[week_key] = len(weekly_snapshots)
+            weekly_snapshots.append(snap)
+        elif snap.date >= weekly_snapshots[previous_index].date:
+            # A month-end review and a later funding can share one ISO week.
+            weekly_snapshots[previous_index] = snap
+
+    # Periodic contributions become known only after the Mon–Sun week or
+    # calendar month has ended in China. A historical end date must not
+    # look ahead past itself.
+    completed_through = min(to_date, today - timedelta(days=1))
+    cursor_month = date(first_td.year, first_td.month, 1) if first_td else start_month
+    funding_schedule: list[tuple[date, date | None]] = []
+    while first_td is not None and cursor_month <= to_date:
+        month_end = _month_end_trading_day(cursor_month, merged_calendar)
+        if month_end is None or month_end < cursor_month or month_end > to_date:
+            cursor_month = _advance_month(cursor_month)
+            continue
+        funding_dates = _funding_dates_in_month(
+            cursor_month,
+            month_end,
+            merged_calendar,
+            params.frequency,
+            completed_through=completed_through,
         )
-        lump_gain0 = _lump_unit_gain(lump_unit, nav_by_code, first_td)
-        # 累计投入总额 = initial + 窗口内全部 funding 期数 × period_amount
-        # (与主循环同源:同一 funding 日历,不含未来/窗口外)。
-        lump_cursor = cursor_month
-        lump_periods = 0
-        while lump_cursor <= to_date:
-            lump_me = _month_end_trading_day(lump_cursor, merged_calendar)
-            if lump_me is None or lump_me > to_date or lump_me > coverage_end:
-                break
-            lump_periods += len(
-                _funding_dates_in_month(
-                    lump_cursor, lump_me, merged_calendar, params.frequency
-                )
-            )
-            lump_cursor = _advance_month(lump_cursor)
+        for fd in funding_dates:
+            if fd < first_td:
+                continue
+            review_date = None
+            month_last_day = _advance_month(cursor_month) - timedelta(days=1)
+            month_week_end = month_last_day + timedelta(days=6 - month_last_day.weekday())
+            # In weekly mode the quarter's final funding date is unknown
+            # until the week containing its last calendar day is complete.
+            quarter_is_known = params.frequency != "week" or month_week_end <= completed_through
+            if month_end.month in (3, 6, 9, 12) and fd == funding_dates[-1] and quarter_is_known:
+                rb = _advance_trading_days(month_end, params.rebalance_offset_days, merged_calendar)
+                if rb is not None and rb <= to_date and rb <= coverage_end:
+                    review_date = rb
+            funding_schedule.append((fd, review_date))
+        cursor_month = _advance_month(cursor_month)
+
+    # Retrospective comparator: the final contribution total is assumed to
+    # be available on the opening date. It is not a historically known signal.
+    lump_state: _SimState | None = None
+    lump_initial_friction: Decimal | None = None
+    if first_td is not None:
         lump_total_cash = params.initial_capital + params.period_amount * Decimal(
-            lump_periods
+            len(funding_schedule)
+        )
+        lump_state = _SimState(
+            shares={c: 0 for c in ALL_HALO_CODES}, cash=Decimal("0"), invested=Decimal("0")
+        )
+        lump_initial_friction = _initial_build(
+            lump_state, nav_by_code, first_td, lump_total_cash, params
         )
 
     # ------------------------------------------------------------------
@@ -653,71 +782,51 @@ def run_simulation(
     points: list[EtfSimulationPoint] = []
     events: list[EtfSimulationEvent] = []
     warnings: list[str] = []
+    if history_tail_incomplete:
+        warnings.append(f"历史行情未同步，曲线截至共同可用日期 {latest_common}")
+    if first_td is None:
+        warnings.append("七只 ETF 在所选区间没有共同可用行情，暂无法开始回测")
     if first_td is not None:
-        state.cash += params.initial_capital
-        state.invested += params.initial_capital
-        _, build_friction = _buy_underallocated(state, nav_by_code, first_td, params)
-        cumulative_friction += build_friction
-        # Cost anchor: the very first snapshot is the initial-build day with
-        # total_value == invested capital, so the yield view starts at
-        # exactly 0% — the user "sees" 0 return at the moment of investing,
-        # not a synthetic negative dip caused by same-day fees/slippage.
-        # The mark-to-market total_value stays REAL (fees already paid);
-        # only the anchor's return is pinned to 0 as the reference origin.
-        # Subsequent snapshots then show the honest drift (e.g. a small
-        # fees-only dip at the first month-end, then the market move).
+        cumulative_friction += _initial_build(
+            state, nav_by_code, first_td, params.initial_capital, params
+        )
         anchor = _snapshot(state, nav_by_code, first_td)
-        anchor_gain = _lump_unit_gain(lump_unit, nav_by_code, first_td)
-        anchor.lump_sum_value = _lump_sum_value(
-            lump_total_cash, anchor_gain, lump_gain0
-        )
-        anchor.return_pct = Decimal("0")
-        anchor.lump_sum_return_pct = Decimal("0")
+        _populate_comparison(anchor, lump_state, nav_by_code, first_td)
         points.append(anchor)
-        # 周级曲线从初始建仓日开始(2026-08-07):让"一次性投入"曲线在横坐标
-        # 初始日就从 当前累计投入总额(169000)开始,而非等第一个 funding 周。
-        week_key = _iso_week_key(first_td)
-        if week_key not in weekly_seen:
-            weekly_seen.add(week_key)
-            weekly_snapshots.append(anchor)
+        # The UI can retain this anchor separately when the same week has a
+        # later observation; the weekly series keeps the latest point.
+        record_weekly(anchor)
 
-    # 159201 上市日:上市前的定投周没有现金流 ETF 可买,整笔预算全部投入
-    # HALO 六只(2026-08-07,资金不闲置);上市日(含)当周起按 6:1 拆分。
-    cashflow_listing_date = _cashflow_listing_date(nav_by_code)
+    # Replay funding and delayed reviews in timestamp order. A review may
+    # fall after a subsequent weekly contribution; applying it immediately
+    # would let future trades alter the earlier portfolio state.
+    reviews_by_date: dict[date, list[date]] = {}
+    funding_dates = {fd for fd, _ in funding_schedule}
+    for fd, review_date in funding_schedule:
+        if review_date is not None:
+            reviews_by_date.setdefault(review_date, []).append(fd)
+    events_by_funding: dict[date, EtfSimulationEvent] = {}
+    # Evaluate daily even when the displayed series only has weekly/monthly
+    # points. The pre-funding valuation prices units before adding new cash.
+    prices_by_code = {code: nav.by_date for code, nav in nav_by_code.items()}
+    drawdown = _DrawdownTracker(params.initial_capital) if first_td is not None else None
+    replay_dates = sorted(merged_dates | funding_dates | set(reviews_by_date))
 
-    while cursor_month <= to_date:
-        month_end = _month_end_trading_day(cursor_month, merged_calendar)
-        if month_end is None or month_end > to_date:
-            cursor_month = _advance_month(cursor_month)
-            continue
-        if month_end > coverage_end:
-            # We've passed the data window.
-            warnings.append(f"simulation_truncated_at:{month_end}:coverage_end={coverage_end}")
-            break
-
-        # 1. Fund every DCA period inside this calendar month (one for
-        #    monthly, one per week for weekly — spec 表0), then deploy the
-        #    cash via only-buys DCA (spec §4) on each funding date.
-        funding_dates = _funding_dates_in_month(
-            cursor_month, month_end, merged_calendar, params.frequency
-        )
-        for fd in funding_dates:
+    for replay_date in replay_dates:
+        prior_value = _drawdown_portfolio_value(state, prices_by_code, replay_date)
+        if drawdown is not None:
+            drawdown.observe_day(replay_date, prior_value)
+        if replay_date in funding_dates:
+            fd = replay_date
+            if drawdown is not None:
+                drawdown.add_contribution(prior_value, params.period_amount)
             state.cash += params.period_amount
             state.invested += params.period_amount
 
-            # Split this period's cash into the HALO leg and the cashflow
-            # leg (HALO:cashflow = cashflow_ratio:1) — but ONLY from the
-            # day the cashflow ETF is listed. Before that every period's
-            # cash goes to the HALO basket (the weekly budget is never left
-            # idle). The HALO leg stays in ``state.cash`` so
-            # _buy_underallocated can deploy it or HOLD-roll it.
-            cashflow_amount = Decimal("0")
-            if cashflow_listing_date is not None and fd >= cashflow_listing_date:
-                _, cashflow_amount = _split_period_cash(
-                    params.period_amount, params.cashflow_ratio
-                )
-                state.cash -= cashflow_amount
-                state.cashflow_cash += cashflow_amount
+            # Every funded period uses the same split as the initial build.
+            _, cashflow_amount = _split_period_cash(params.period_amount, params.cashflow_ratio)
+            state.cash -= cashflow_amount
+            state.cashflow_cash += cashflow_amount
 
             # HALO DCA respects the band corridor (target − band): it tops
             # up only symbols that drifted below their band, so intra-quarter
@@ -759,105 +868,135 @@ def run_simulation(
                     Decimal(cf_lots * params.lot_size) * Decimal(str(cf_p))
                 ).quantize(Decimal("0.01"))
 
-            # 2. Quarter-end bandwidth review (spec §5): usually on the same
-            #    trading day as the DCA (offset=0); optionally 1–5 trading
-            #    days later so the review "sees" the post-DCA drift. The
-            #    review runs once per quarter-end month, attached to the
-            #    LAST funding date of the month.
-            is_quarter_end = month_end.month in (3, 6, 9, 12)
-            is_last_funding = fd == funding_dates[-1]
-            if is_quarter_end and is_last_funding:
-                offset = params.rebalance_offset_days
-                rb = (
-                    _advance_trading_days(month_end, offset, merged_calendar)
-                    if offset > 0
-                    else month_end
-                )
-                if rb is not None and rb <= to_date and rb <= coverage_end:
-                    rebalance_date = rb
-                else:
-                    rebalance_date = None
-            else:
-                rebalance_date = None
-
-            if rebalance_date is not None and rebalance_date != fd:
-                # Post-DCA, pre-rebalance snapshot at the funding date.
-                snap = _snapshot(state, nav_by_code, fd)
-                snap_gain = _lump_unit_gain(lump_unit, nav_by_code, fd)
-                snap.lump_sum_value = _lump_sum_value(
-                    lump_total_cash, snap_gain, lump_gain0
-                )
-                _populate_return_pcts(snap, snap_gain, lump_gain0)
-                points.append(snap)
-
-            if rebalance_date is not None:
-                trigger = _quarterly_rebalance(
-                    state, nav_by_code, rebalance_date, params, event
-                )
-                if trigger is not None:
-                    cumulative_friction += trigger[1]
-                event.date = rebalance_date
-                event.rebalance_date = rebalance_date
-                event.rebalance_offset_days = params.rebalance_offset_days
-
-            # 3. Snapshot at the end of this funding period (after the DCA
-            #    and, when the review happens the same day, after it).
-            snap_date = rebalance_date if rebalance_date is not None else fd
-            snap = _snapshot(state, nav_by_code, snap_date)
-            snap_gain = _lump_unit_gain(lump_unit, nav_by_code, snap_date)
-            snap.lump_sum_value = _lump_sum_value(
-                lump_total_cash, snap_gain, lump_gain0
-            )
-            _populate_return_pcts(snap, snap_gain, lump_gain0)
-            points.append(snap)
-
-            # 4. Emit one weekly valuation snapshot per ISO week. This is a
-            #    pure mark-to-market using the state AFTER this funding
-            #    period's trades — no new trading activity, just the
-            #    strategy portfolio valued on the snap date. Dedupe by
-            #    ISO week key so weekly frequency contributes exactly one
-            #    snapshot per week, and monthly frequency contributes one
-            #    snapshot per month (≈ 4 per ISO week).
-            week_key = _iso_week_key(snap_date)
-            if week_key not in weekly_seen:
-                weekly_seen.add(week_key)
-                weekly_snap = _snapshot(state, nav_by_code, snap_date)
-                weekly_snap.lump_sum_value = snap.lump_sum_value
-                # Reuse the lump_sum_value + return_pcts already computed
-                # for the monthly snap (same date, same valuation).
-                weekly_snap.return_pct = snap.return_pct
-                weekly_snap.lump_sum_return_pct = snap.lump_sum_return_pct
-                weekly_snapshots.append(weekly_snap)
-
+            events_by_funding[fd] = event
             events.append(event)
 
-        cursor_month = _advance_month(cursor_month)
+        # If a contribution and review share a day, the contribution is
+        # booked first, matching the strategy's same-day ordering.
+        for funding_date in reviews_by_date.get(replay_date, []):
+            event = events_by_funding[funding_date]
+            trigger = _quarterly_rebalance(state, nav_by_code, replay_date, params, event)
+            if trigger is not None:
+                cumulative_friction += trigger[1]
+            event.date = replay_date
+            event.rebalance_date = replay_date
+            event.rebalance_offset_days = params.rebalance_offset_days
+
+        if replay_date not in funding_dates and replay_date not in reviews_by_date:
+            continue
+        if drawdown is not None and prior_value is not None:
+            after_value = _drawdown_portfolio_value(state, prices_by_code, replay_date)
+            if after_value is not None:
+                # The same-day post-trade mark includes commission/slippage.
+                drawdown.observe_value(after_value)
+        snap = _snapshot(state, nav_by_code, replay_date)
+        _populate_comparison(snap, lump_state, nav_by_code, replay_date)
+        points.append(snap)
+        record_weekly(snap)
+
+    # Keep the curve and its summary current even when this week has not
+    # ended: this is a valuation only, not a new contribution or trade.
+    latest_observation = max(merged_calendar, default=None)
+    if points and latest_observation is not None and latest_observation > points[-1].date:
+        snap = _snapshot(state, nav_by_code, latest_observation)
+        _populate_comparison(snap, lump_state, nav_by_code, latest_observation)
+        points.append(snap)
+        record_weekly(snap)
+
+    # A live basket is valuation only: do not add its date to the trading
+    # calendar above, where it could create an early contribution or review.
+    live_applied = False
+    if (
+        points
+        and live_valuation is not None
+        and live_valuation.day <= to_date
+        and live_valuation.day > points[-1].date
+        and set(nav_by_code) <= set(live_valuation.prices)
+    ):
+        live_nav = {
+            code: NavSeries(
+                code=series.code,
+                market=series.market,
+                name=series.name,
+                points=[*series.points, (live_valuation.day, live_valuation.prices[code])],
+            )
+            for code, series in nav_by_code.items()
+        }
+        snap = _snapshot(state, live_nav, live_valuation.day)
+        _populate_comparison(snap, lump_state, live_nav, live_valuation.day)
+        points.append(snap)
+        record_weekly(snap)
+        live_applied = True
+        if drawdown is not None:
+            live_prices = {
+                code: {live_valuation.day: price} for code, price in live_valuation.prices.items()
+            }
+            drawdown.observe_day(
+                live_valuation.day,
+                _drawdown_portfolio_value(state, live_prices, live_valuation.day),
+            )
+
+    # An event can contain both a funding date and a later review date.
+    events.sort(key=lambda event: event.date)
 
     # Summary
     rebalance_count = sum(1 for e in events if e.kind == "quarterly_rebalance")
     topup_count = sum(1 for e in events if e.kind == "quarterly_topup")
-    summary = _summarize(points, cumulative_friction, rebalance_count, topup_count)
+    drawdown_status = (
+        "unavailable"
+        if drawdown is None or drawdown.unavailable or not drawdown.observed_days
+        else "partial"
+        if drawdown.missing_dates
+        else "complete"
+    )
+    summary = _summarize(
+        points,
+        cumulative_friction,
+        rebalance_count,
+        topup_count,
+        max_drawdown=(drawdown.maximum if drawdown_status != "unavailable" else None),
+    )
 
     # Source status: ok if all HALO symbols had any data
-    symbols_with_data = sorted({
-        s.code for s in series_with_data if s.code in ALL_HALO_CODES
-    })
+    symbols_with_data = sorted({s.code for s in series_with_data if s.code in ALL_HALO_CODES})
     halo_missing = [c for c in ALL_HALO_CODES if c not in symbols_with_data]
     if not series_with_data:
         source_status = "unavailable"
-    elif halo_missing:
+    elif halo_missing or first_td is None:
         source_status = "partial"
+    elif history_tail_incomplete:
+        source_status = "stale"
     else:
         source_status = "ok"
     meta = EtfSimulationMeta(
-        data_source="eastmoney_kline",
-        fetched_at=now,
+        data_source="unknown",
+        valuation_kind="intraday_quote" if live_applied else "daily_close",
+        valuation_observed_at=live_valuation.observed_at if live_applied else None,
+        valuation_sources=list(live_valuation.sources) if live_applied else [],
+        fetched_at=None,
         coverage_start=coverage_start,
         coverage_end=coverage_end,
         symbols_with_data=symbols_with_data,
         symbols_missing=halo_missing,
         source_status=source_status,  # type: ignore[arg-type]
         halos_listing_start=halos_listing_start,
+        basket_listing_start=basket_listing_start,
+        replay_start=first_td,
+        drawdown_status=drawdown_status,
+        drawdown_observed_days=drawdown.observed_days if drawdown else 0,
+        drawdown_missing_dates=(drawdown.missing_dates or []) if drawdown else [],
+        commission_rate=params.commission_rate,
+        min_commission=params.min_commission,
+        slippage_rate=params.slippage_rate,
+        lump_sum_initial_shares=(
+            {**lump_state.shares, CASHFLOW_CODE: lump_state.cashflow_shares}
+            if lump_state is not None
+            else {}
+        ),
+        lump_sum_initial_cash=(
+            lump_state.cash + lump_state.cashflow_cash if lump_state is not None else None
+        ),
+        lump_sum_initial_friction=lump_initial_friction,
     )
 
     return EtfSimulationResponse(
@@ -880,132 +1019,22 @@ def run_simulation(
     ).model_dump(mode="json")
 
 
-def _build_lump_unit(
-    nav_by_code: dict[str, NavSeries],
-    first_td: date,
-    listing: date | None,
-    params: EtfSimulationParams,
-) -> dict:
-    """1 元本金期初按目标配置的分数份额基准(无整手/最低佣金,费用按比例)。
-
-    - HALO 6/7: 按表1 目标权重分配。某个符号在 ``first_td`` 尚未上市
-      (如 563010 于 2023-07-14 上市,而窗口从 2023-07-03 开始)时,该
-      符号的资金份额作为现金保留,在其首个有价日按目标权重买入 —— 与
-      策略侧"符号无价时资金留现金、有价后补买"同源。
-    - 现金流 1/7: 159201 上市前以现金持有,上市首日一次性买入。
-    返回 {"halo": {code: {"notional", "shares", "buy_date"}}, "cf": {...}}。
-    """
-    unit: dict = {
-        "halo": {},
-        "cf": {"notional": Decimal("0"), "shares": Decimal("0"), "buy_date": None},
-    }
-    halo_cash = (Decimal("6") / Decimal("7")).quantize(Decimal("0.000001"))
-    cf_cash = (Decimal("1") / Decimal("7")).quantize(Decimal("0.000001"))
-    unit["cf"]["notional"] = cf_cash
-    for code in ALL_HALO_CODES:
-        series = nav_by_code.get(code)
-        w = params.target_weights.get(code, Decimal("0"))
-        notional = (halo_cash * w).quantize(Decimal("0.000001"))
-        if series is None or not series.points or w <= 0:
-            unit["halo"][code] = {"notional": notional, "shares": Decimal("0"), "buy_date": None}
-            continue
-        # 该符号首个 ≥ first_td 的有价交易日。
-        buy_date = next(
-            (d for d, _ in series.points if d >= first_td), None
-        )
-        if buy_date is None:
-            unit["halo"][code] = {"notional": notional, "shares": Decimal("0"), "buy_date": None}
-            continue
-        buy_price = Decimal(str(series.by_date[buy_date])) * (Decimal("1") + params.slippage_rate)
-        shares = (notional * (Decimal("1") - params.commission_rate)) / buy_price
-        unit["halo"][code] = {"notional": notional, "shares": shares, "buy_date": buy_date}
-    if listing is not None:
-        cf = nav_by_code.get(CASHFLOW_CODE)
-        p = cf.by_date.get(listing) if cf is not None else None
-        if p is not None and p > 0:
-            buy_price = Decimal(str(p)) * (Decimal("1") + params.slippage_rate)
-            unit["cf"]["shares"] = (
-                cf_cash * (Decimal("1") - params.commission_rate)
-            ) / buy_price
-            unit["cf"]["buy_date"] = listing
-    return unit
-
-
-def _lump_unit_gain(
-    unit: dict | None,
+def _populate_comparison(
+    snapshot: EtfSimulationPoint,
+    lump_state: _SimState | None,
     nav_by_code: dict[str, NavSeries],
     asof: date,
-) -> Decimal:
-    """1 元一次性投入基准在 ``asof`` 的市值(=单位增益 G(t))。
-
-    未上市符号/159201 上市前: 对应资金份额按现金持有(市值=notional);
-    上市日买入后: 按其份额以最后已知 NAV 估值。基准是分数份额、无整手
-    约束,所以 1 元本金可以精确按目标配置。
-    """
-    if unit is None:
-        return Decimal("0")
-    total = Decimal("0")
-    for code, leg in unit["halo"].items():
-        if asof < leg["buy_date"] if leg["buy_date"] is not None else False:
-            total += leg["notional"]
-            continue
-        if leg["shares"] <= 0:
-            total += leg["notional"] if leg["buy_date"] is None else Decimal("0")
-            continue
-        series = nav_by_code.get(code)
-        price = _last_price_on_or_before(series, asof)
-        if price is not None and price > 0:
-            total += leg["shares"] * Decimal(str(price))
-    cf = unit["cf"]
-    if cf["buy_date"] is not None and asof >= cf["buy_date"]:
-        cfs = nav_by_code.get(CASHFLOW_CODE)
-        p = _last_price_on_or_before(cfs, asof)
-        if p is not None and p > 0:
-            total += cf["shares"] * Decimal(str(p))
-        else:
-            total += cf["notional"]
-    else:
-        total += cf["notional"]
-    return total.quantize(Decimal("0.000001"))
-
-
-def _lump_sum_value(
-    total_cash: Decimal,
-    gain: Decimal,
-    gain0: Decimal,
-) -> Decimal:
-    """一次性投入基准市值 = 当前累计投入总额 × (gain / gain0)。
-
-    ``gain0`` 是期初单位增益;当窗口在期初没有任何可投标的(discovery 空
-    窗口下 first_td 无 NAV)时 gain0 = 0,此时基准无定义,返回 0(曲线该
-    段不画一次性投入),避免 0/0 除零。
-    """
-    if gain0 <= 0:
-        return Decimal("0")
-    return (total_cash * gain / gain0).quantize(Decimal("0.01"))
-
-
-def _populate_return_pcts(
-    snapshot: EtfSimulationPoint,
-    lump_gain: Decimal,
-    lump_gain0: Decimal,
 ) -> None:
-    """Fill ``snapshot.return_pct`` and ``snapshot.lump_sum_return_pct``.
-
-    - ``return_pct`` = (total_value − cost_value)/cost_value, cash-on-cash
-      return on the cumulative invested capital.
-    - ``lump_sum_return_pct`` = gain/gain0 − 1: the buy-and-hold benchmark
-      is ``C_total × gain / gain0`` (当前累计投入总额期初全投), so its
-      return is the unit gain normalised to the period-start (= 0 at the
-      anchor). Both are quantised to 4 decimal places (0.01% precision).
-    """
+    """Value both portfolios after their actual hypothetical order costs."""
     if snapshot.cost_value > 0:
         snapshot.return_pct = (
             (snapshot.total_value - snapshot.cost_value) / snapshot.cost_value
         ).quantize(Decimal("0.0001"))
-    if lump_gain0 > 0:
+    if lump_state is not None and lump_state.invested > 0:
+        lump_snapshot = _snapshot(lump_state, nav_by_code, asof)
+        snapshot.lump_sum_value = lump_snapshot.total_value
         snapshot.lump_sum_return_pct = (
-            (lump_gain / lump_gain0) - Decimal("1")
+            (lump_snapshot.total_value - lump_state.invested) / lump_state.invested
         ).quantize(Decimal("0.0001"))
 
 
@@ -1027,7 +1056,7 @@ def _snapshot(
     per_symbol_shares: dict[str, int] = {}
     per_symbol_value: dict[str, Decimal] = {}
     for code in ALL_HALO_CODES:
-        price = nav_by_code[code].by_date.get(asof)
+        price = _price_for_held_position(state, nav_by_code, code, asof)
         per_symbol_shares[code] = state.shares[code]
         if price is None or price <= 0:
             per_symbol_value[code] = Decimal("0")
@@ -1040,9 +1069,9 @@ def _snapshot(
     cf_value = Decimal("0")
     if cf_price is not None and cf_price > 0:
         per_symbol_shares[CASHFLOW_CODE] = state.cashflow_shares
-        cf_value = (
-            Decimal(state.cashflow_shares) * Decimal(str(cf_price))
-        ).quantize(Decimal("0.01"))
+        cf_value = (Decimal(state.cashflow_shares) * Decimal(str(cf_price))).quantize(
+            Decimal("0.01")
+        )
         per_symbol_value[CASHFLOW_CODE] = cf_value
         total += cf_value
     total += state.cashflow_cash
@@ -1073,7 +1102,7 @@ def _quarterly_rebalance(
     beyond its band the event records ``no_trigger`` and no sell happens.
     Mutates ``state`` in place and fills ``event``.
     """
-    total_value = _portfolio_value(state, nav_by_code, asof)
+    total_value = _halo_portfolio_value(state, nav_by_code, asof)
     if total_value <= 0:
         event.kind = "no_trigger"
         event.notes = "no holdings"
@@ -1098,17 +1127,14 @@ def _quarterly_rebalance(
     # 每周定投补仓的职责,把它标成"调仓"会在调仓记录里出现纯买入事件。
     # 只有存在超配超带宽的符号才触发(先卖超配 → 再买欠配,恢复目标权重)。
     triggered = any(
-        current_w[code] - target_w[code] > bandwidth[code] + 1e-9
-        for code in ALL_HALO_CODES
+        current_w[code] - target_w[code] > bandwidth[code] + 1e-9 for code in ALL_HALO_CODES
     )
     if not triggered:
         # 2026-08-11 (方案 A): 无超配超带宽时,季末把欠配符号补买至目标权重
         # (不卖超配,带宽内超配不动)。这是"季末加码"—— 独立的资金部署动作,
         # 与调仓(必须有卖出)语义分离,让每周定投 band 走廊外累计的现金在
         # 季末部署进组合,而非长期闲置。
-        underweight = any(
-            target_w[code] - current_w[code] > 1e-9 for code in ALL_HALO_CODES
-        )
+        underweight = any(target_w[code] - current_w[code] > 1e-9 for code in ALL_HALO_CODES)
         if not underweight:
             event.kind = "no_trigger"
             event.notes = "all drifts within per-symbol bandwidth"
@@ -1127,7 +1153,8 @@ def _quarterly_rebalance(
             trades[code] = notional
         event.kind = "quarterly_topup"
         event.rebalance_trades = trades
-        event.friction_cost = buy_friction.quantize(Decimal("0.01"))
+        # The same event already contains the funding trade's friction.
+        event.friction_cost += buy_friction.quantize(Decimal("0.01"))
         event.trade_rationale = _build_trade_rationale(trades, target_w, current_w, drift)
         event.sell_count = 0
         event.buy_count = len(trades)
@@ -1145,9 +1172,7 @@ def _quarterly_rebalance(
             target_sh = _target_shares(code, total_value, price, params)
             excess_lots = (state.shares[code] - target_sh) // params.lot_size
             if excess_lots > 0:
-                excess_value = Decimal(excess_lots * params.lot_size) * Decimal(
-                    str(price)
-                )
+                excess_value = Decimal(excess_lots * params.lot_size) * Decimal(str(price))
                 sells.append((code, excess_lots, excess_value))
     sells.sort(key=lambda x: -x[2])  # most-overweight first
 
@@ -1156,27 +1181,30 @@ def _quarterly_rebalance(
     for code, lots, _ in sells:
         price = nav_by_code[code].by_date[asof]
         proceeds = _sell_proceeds(price, lots, params)
+        if proceeds <= 0:
+            continue
         state.cash += proceeds
         state.shares[code] -= lots * params.lot_size
-        notional = (Decimal(lots * params.lot_size) * Decimal(str(price))).quantize(
-            Decimal("0.01")
-        )
+        notional = (Decimal(lots * params.lot_size) * Decimal(str(price))).quantize(Decimal("0.01"))
         trades[code] = -notional
         friction += _order_friction(price, lots, params)
+
+    if not trades:
+        event.kind = "no_trigger"
+        event.notes = "超配卖单扣除假设费用后预计到账不大于零，未执行卖出"
+        return None
 
     # 2. Buys after sells: under-allocated ETFs, most deficient first.
     buy_lots, buy_friction = _buy_underallocated(state, nav_by_code, asof, params)
     friction += buy_friction
     for code, lots in buy_lots.items():
         price = nav_by_code[code].by_date[asof]
-        notional = (Decimal(lots * params.lot_size) * Decimal(str(price))).quantize(
-            Decimal("0.01")
-        )
+        notional = (Decimal(lots * params.lot_size) * Decimal(str(price))).quantize(Decimal("0.01"))
         trades[code] = notional
 
     event.kind = "quarterly_rebalance"
     event.rebalance_trades = trades
-    event.friction_cost = friction.quantize(Decimal("0.01"))
+    event.friction_cost += friction.quantize(Decimal("0.01"))
     event.trade_rationale = _build_trade_rationale(trades, target_w, current_w, drift)
     event.sell_count = sum(1 for v in trades.values() if v < 0)
     event.buy_count = sum(1 for v in trades.values() if v > 0)
@@ -1216,6 +1244,8 @@ def _summarize(
     cumulative_friction: Decimal,
     rebalance_count: int,
     quarterly_topup_count: int = 0,
+    *,
+    max_drawdown: Decimal | None,
 ) -> EtfSimulationSummary:
     if not points:
         zero = Decimal("0")
@@ -1228,7 +1258,7 @@ def _summarize(
             final_cashflow_cash=zero,
             peak_total_value=zero,
             trough_total_value=zero,
-            max_drawdown_pct=zero,
+            max_drawdown_pct=None,
             total_return_pct=zero,
             rebalance_count=rebalance_count,
             quarterly_topup_count=quarterly_topup_count,
@@ -1244,19 +1274,6 @@ def _summarize(
     starting = cost_series[-1] if cost_series else Decimal("0")
     peak = max(series)
     trough = min(series)
-    # Max drawdown on the money series: running-peak drawdown, skipping
-    # zero-valued snapshots (pre-build) so they can't trip a phantom -100%.
-    running_peak = Decimal("0")
-    max_dd = Decimal("0")
-    for v in series:
-        if v <= 0:
-            continue
-        if v > running_peak:
-            running_peak = v
-        if running_peak > 0:
-            dd = (v - running_peak) / running_peak
-            if dd < max_dd:
-                max_dd = dd
     total_return = (final - starting) / starting if starting > 0 else Decimal("0")
     # Lump-sum benchmark: same total cash outlay, opened on from_month's
     # first trading day, no rebalancing. ``lump_sum_vs_dca_pct`` is the
@@ -1276,12 +1293,17 @@ def _summarize(
         final_cashflow_cash=points[-1].cashflow_cash_value.quantize(Decimal("0.01")),
         peak_total_value=peak.quantize(Decimal("0.01")),
         trough_total_value=trough.quantize(Decimal("0.01")),
-        max_drawdown_pct=max_dd,
+        max_drawdown_pct=max_drawdown,
         total_return_pct=total_return,
         rebalance_count=rebalance_count,
         quarterly_topup_count=quarterly_topup_count,
         cumulative_friction=cumulative_friction,
-        months_simulated=len(points),
+        # Calendar months spanned by the observed replay, not the number of
+        # weekly funding/rebalance snapshots in ``points``.
+        months_simulated=(points[-1].date.year - points[0].date.year) * 12
+        + points[-1].date.month
+        - points[0].date.month
+        + 1,
         lump_sum_final_value=lump_final.quantize(Decimal("0.01")),
         lump_sum_vs_dca_pct=vs_dca,
     )

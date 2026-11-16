@@ -16,12 +16,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.etf_simulation import EtfHistorySourceRead
+
 
 class EtfEquityCurvePosition(BaseModel):
     """One position in the user's portfolio (subset of rebalance plan row)."""
 
-    symbol: str = Field(..., description="ETF symbol e.g. '563010.SH'")
-    code: str | None = Field(None, description="Bare code without market suffix")
+    symbol: str = Field(
+        ..., description="Six-digit ETF code with optional market suffix, e.g. '563010.SH'"
+    )
+    code: str | None = Field(None, description="Six-digit code matching the symbol")
     shares: int = Field(..., ge=0)
     cost_price: Decimal | None = None
 
@@ -29,9 +33,7 @@ class EtfEquityCurvePosition(BaseModel):
 class EtfEquityCurveRequest(BaseModel):
     """Request body for ``POST /ashare-etf/equity-curve``."""
 
-    from_date: date | None = Field(
-        None, description="Window start; defaults to 5 years back"
-    )
+    from_date: date | None = Field(None, description="Window start; defaults to 5 years back")
     to_date: date | None = Field(None, description="Window end; defaults to today")
     positions: list[EtfEquityCurvePosition] = Field(default_factory=list)
     cash: Decimal = Field(Decimal("0"), ge=Decimal("0"))
@@ -45,18 +47,37 @@ class EtfEquityCurveSummary(BaseModel):
     peak_total_value: Decimal
     trough_total_value: Decimal
     max_drawdown_pct: Decimal  # peak → trough drawdown as negative pct
+    drawdown_peak_value: Decimal | None = Field(None, description="最大回撤发生前的峰值")
+    drawdown_trough_value: Decimal | None = Field(None, description="该峰值之后的回撤谷值")
+    drawdown_peak_date: date | None = None
+    drawdown_trough_date: date | None = None
     total_return_pct: Decimal  # (current - starting) / starting
-    cumulative_cost: Decimal   # starting market value (cash + Σ shares × cost)
+    cumulative_cost: Decimal  # starting market value (cash + Σ shares × cost)
     days_observed: int
 
 
 class EtfEquityCurveMeta(BaseModel):
     """Provenance + coverage metadata. Always returned, never empty."""
 
-    data_source: str = Field("eastmoney_kline", description="provider id")
-    fetched_at: datetime
+    calculation_version: str = Field(
+        "etf-holdings-static-common-start-v1",
+        description="固定当前份额的价格回放口径；从已覆盖持仓共同有行情的日期开始",
+    )
+    data_source: str = Field("unknown", description="actual provider id, mixed, or unknown")
+    valuation_kind: Literal["daily_close", "intraday_quote"] = "daily_close"
+    valuation_observed_at: datetime | None = None
+    valuation_sources: list[str] = Field(default_factory=list)
+    intraday_quote_unavailable: bool = False
+    fetched_at: datetime | None = None
+    price_basis: Literal[
+        "unadjusted", "forward_adjusted", "backward_adjusted", "mixed", "unknown"
+    ] = "unknown"
+    history_sources: dict[str, EtfHistorySourceRead] = Field(default_factory=dict)
     coverage_start: date
     coverage_end: date
+    valuation_start: date | None = Field(
+        None, description="所有已覆盖持仓均有同日行情后的实际估值起点"
+    )
     missing_dates: list[date] = Field(default_factory=list)
     symbols_with_data: list[str] = Field(default_factory=list)
     symbols_missing: list[str] = Field(default_factory=list)

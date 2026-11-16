@@ -13,6 +13,7 @@ Covers:
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -71,7 +72,11 @@ class _StubHistoryService(EtfHistoryService):
                 last_updated=datetime.now(tz=UTC),
                 points=[],
             )
-        points = [p for p in result.points if from_date <= p.trade_date <= to_date]
+        points = [
+            replace(p, source="eastmoney_kline", price_adjustment="unadjusted")
+            for p in result.points
+            if from_date <= p.trade_date <= to_date
+        ]
         return EtfHistorySnapshot(
             code=result.code,
             market=result.market,
@@ -117,6 +122,22 @@ def test_summarize_max_drawdown_and_total_return() -> None:
     # total return = (110-100)/100 = 10%
     assert summary["total_return_pct"] == Decimal("0.10")
     assert summary["days_observed"] == 4
+
+
+def test_drawdown_endpoints_are_a_chronological_peak_and_trough() -> None:
+    dates = [date(2026, 8, day) for day in range(1, 5)]
+    summary = _summarize(
+        sorted_dates=dates,
+        total_series=[Decimal("100"), Decimal("300"), Decimal("180"), Decimal("280")],
+        cash=Decimal("0"),
+        positions=[],
+    )
+    assert summary["max_drawdown_pct"] == Decimal("-0.4")
+    assert summary["trough_total_value"] == Decimal("100")  # global low precedes the peak
+    assert summary["drawdown_peak_value"] == Decimal("300")
+    assert summary["drawdown_trough_value"] == Decimal("180")
+    assert summary["drawdown_peak_date"] == dates[1]
+    assert summary["drawdown_trough_date"] == dates[2]
 
 
 def test_summarize_zero_starting_avoids_division() -> None:
@@ -179,12 +200,62 @@ async def test_build_equity_curve_single_symbol_happy_path() -> None:
     assert result["summary"]["peak_total_value"] == Decimal("1100")
     assert result["summary"]["trough_total_value"] == Decimal("950")
     assert result["meta"]["source_status"] == "ok"
+    assert result["meta"]["data_source"] == "eastmoney_kline"
+    assert result["meta"]["price_basis"] == "unadjusted"
+    assert result["meta"]["history_sources"]["563010"]["observed_sources"] == ["eastmoney_kline"]
+    assert result["meta"]["fetched_at"] == datetime(2026, 8, 4, tzinfo=UTC)
     assert result["meta"]["symbols_missing"] == []
     assert result["meta"]["symbols_with_data"] == ["563010.SH"]
 
 
 @pytest.mark.asyncio
-async def test_build_equity_curve_multi_symbol_uses_union_of_dates() -> None:
+async def test_equity_curve_reports_actual_provider_and_rejects_mixed_price_bases():
+    class MixedSources(_StubHistoryService):
+        async def get_snapshot(self, code, **kwargs):
+            snapshot = await super().get_snapshot(code, **kwargs)
+            if code == "512660":
+                snapshot.source = "sina_kline"
+                snapshot.points = [replace(p, source="sina_kline") for p in snapshot.points]
+            return snapshot
+
+    prices = [_make_point(date(2026, 8, 1), 1.0), _make_point(date(2026, 8, 2), 1.1)]
+    service = MixedSources(
+        {"563010": _fetch("563010", "SH", prices), "512660": _fetch("512660", "SH", prices)}
+    )
+    args = dict(
+        history_service=service,
+        positions=[
+            PositionRequest("563010.SH", "563010", 100, Decimal("1")),
+            PositionRequest("512660.SH", "512660", 100, Decimal("1")),
+        ],
+        cash=Decimal("0"),
+        from_date=date(2026, 8, 1),
+        to_date=date(2026, 8, 2),
+    )
+    result = await build_equity_curve(**args)
+    assert result["meta"]["data_source"] == "mixed"
+    assert result["meta"]["price_basis"] == "unadjusted"
+    assert result["meta"]["history_sources"]["512660"]["latest_source"] == "sina_kline"
+    assert result["total_value"] == [Decimal("200"), Decimal("220")]
+
+    class MixedBases(MixedSources):
+        async def get_snapshot(self, code, **kwargs):
+            snapshot = await super().get_snapshot(code, **kwargs)
+            if code == "512660":
+                snapshot.points = [
+                    replace(p, price_adjustment="forward_adjusted") for p in snapshot.points
+                ]
+            return snapshot
+
+    result = await build_equity_curve(**{**args, "history_service": MixedBases(service.by_code)})
+    assert result["meta"]["price_basis"] == "mixed"
+    assert result["meta"]["source_status"] == "unavailable"
+    assert result["total_value"] == []
+    assert "etf_history_mixed_price_basis" in result["warnings"]
+
+
+@pytest.mark.asyncio
+async def test_build_equity_curve_starts_after_all_held_symbols_have_a_price() -> None:
     pts_563 = [
         _make_point(date(2026, 8, 1), 1.00),
         _make_point(date(2026, 8, 3), 1.05),
@@ -192,6 +263,7 @@ async def test_build_equity_curve_multi_symbol_uses_union_of_dates() -> None:
     pts_512 = [
         _make_point(date(2026, 8, 2), 2.00),
         _make_point(date(2026, 8, 3), 2.10),
+        _make_point(date(2026, 8, 4), 2.10),
     ]
     service = _StubHistoryService(
         {
@@ -208,27 +280,48 @@ async def test_build_equity_curve_multi_symbol_uses_union_of_dates() -> None:
         ],
         cash=Decimal("50"),
         from_date=date(2026, 8, 1),
-        to_date=date(2026, 8, 3),
-        now=datetime(2026, 8, 3, 12, 0, tzinfo=UTC),
+        to_date=date(2026, 8, 4),
+        now=datetime(2026, 8, 4, 12, 0, tzinfo=UTC),
     )
 
-    # Union dates = {8/1, 8/2, 8/3}; cash=50 added every day
+    # The first complete basket is on 8/3; earlier partial totals would
+    # mistake a newly available holding for investment growth.
     assert [d.isoformat() for d in result["labels"]] == [
-        "2026-08-01",
-        "2026-08-02",
         "2026-08-03",
+        "2026-08-04",
     ]
-    # 8/1: only 563010 (100), no 512660 → 50 + 100 = 150
-    assert result["total_value"][0] == Decimal("150")
-    # 8/2: only 512660 (400), 563010 carries last-known (1.00 → 100) → 50 + 100 + 400 = 550
-    assert result["total_value"][1] == Decimal("550")
-    # 8/3: 563010 (105) + 512660 (420) + 50 = 575
-    assert result["total_value"][2] == Decimal("575")
-    # Missing dates: 8/2 (563010 missing, with prior last-known). 8/1 is
-    # 512660's first-ever day so we don't flag it (no last-known to carry).
-    assert date(2026, 8, 2) in result["meta"]["missing_dates"]
-    assert date(2026, 8, 1) not in result["meta"]["missing_dates"]
+    assert result["total_value"] == [Decimal("575"), Decimal("575")]
+    assert result["summary"]["total_return_pct"] == Decimal("0")
+    assert result["meta"]["calculation_version"] == "etf-holdings-static-common-start-v1"
+    assert result["meta"]["valuation_start"] == date(2026, 8, 3)
+    # After the complete start, a single missing day uses marked LKG data.
+    assert result["meta"]["missing_dates"] == [date(2026, 8, 4)]
     assert result["meta"]["source_status"] == "partial"
+
+
+@pytest.mark.asyncio
+async def test_build_equity_curve_without_any_complete_basket_is_unavailable() -> None:
+    service = _StubHistoryService(
+        {
+            "563010": _fetch("563010", "SH", [_make_point(date(2026, 8, 1), 1.0)]),
+            "512660": _fetch("512660", "SH", [_make_point(date(2026, 8, 2), 2.0)]),
+        }
+    )
+    result = await build_equity_curve(
+        history_service=service,
+        positions=[
+            PositionRequest("563010.SH", "563010", 100, Decimal("1")),
+            PositionRequest("512660.SH", "512660", 200, Decimal("2")),
+        ],
+        cash=Decimal("0"),
+        from_date=date(2026, 8, 1),
+        to_date=date(2026, 8, 2),
+    )
+    assert result["labels"] == []
+    assert result["total_value"] == []
+    assert result["summary"]["days_observed"] == 0
+    assert result["meta"]["source_status"] == "unavailable"
+    assert result["meta"]["valuation_start"] is None
 
 
 @pytest.mark.asyncio

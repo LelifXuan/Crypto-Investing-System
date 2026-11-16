@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -43,8 +45,8 @@ def _payload() -> dict:
             {
                 "symbol": item.symbol,
                 "shares": item.shares,
-                "cost_price": item.cost_price,
-                "current_price": item.current_price,
+                "cost_price": str(item.cost_price),
+                "current_price": str(item.current_price),
             }
             for item in _positions()
         ],
@@ -96,7 +98,8 @@ def test_quarterly_rebalance_can_sell_profitable_overweight_etf() -> None:
 
 def test_losing_overweight_inside_hard_band_is_not_forced_sell() -> None:
     positions = [
-        ETFPosition("563010.SH", 1300, 1.30, 1.00),
+        # 900 / 5900 is above the canonical 12% target, but inside 5pp.
+        ETFPosition("563010.SH", 900, 1.30, 1.00),
         ETFPosition("512660.SH", 1000, 1.00, 1.00),
         ETFPosition("516950.SH", 1000, 1.00, 1.00),
         ETFPosition("512400.SH", 1000, 1.00, 1.00),
@@ -114,8 +117,7 @@ def test_losing_overweight_inside_hard_band_is_not_forced_sell() -> None:
     )
 
     assert not any(
-        order["side"] == "SELL" and order["symbol"] == "563010.SH"
-        for order in result["orders"]
+        order["side"] == "SELL" and order["symbol"] == "563010.SH" for order in result["orders"]
     )
     row = next(item for item in result["rows"] if item["symbol"] == "563010.SH")
     assert "不强制卖出" in row["explanation"]
@@ -181,5 +183,5 @@ def test_rebalance_api_accepts_min_fee_and_returns_portfolio() -> None:
 
     assert response.status_code == 200
     data = response.json()
-    assert data["execution_constraints"]["min_fee"] == 5
+    assert Decimal(data["execution_constraints"]["min_fee"]) == Decimal("5")
     assert data["portfolio"]["trade_count"] == len(data["orders"])

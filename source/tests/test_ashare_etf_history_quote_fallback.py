@@ -26,9 +26,20 @@ async def test_daily_history_is_explicit_stale_fallback(monkeypatch, tmp_path) -
     (history_root / "512660.json").write_text(
         json.dumps(
             {
+                "code": "512660",
+                "market": "SH",
+                "secid": "1.512660",
                 "source": "sina_kline",
+                "coverage_start": "2026-08-21",
+                "coverage_end": "2026-08-24",
+                "last_updated": "2026-08-25T00:00:00+00:00",
                 "points": [
-                    {"date": "2026-08-21", "close": 1.0},
+                    {
+                        "date": "2026-08-21",
+                        "close": 1.0,
+                        "source": "sina_kline",
+                        "price_adjustment": "unadjusted",
+                    },
                     {
                         "date": "2026-08-24",
                         "open": 1.01,
@@ -36,6 +47,8 @@ async def test_daily_history_is_explicit_stale_fallback(monkeypatch, tmp_path) -
                         "low": 1.0,
                         "close": 1.04,
                         "volume": 123,
+                        "source": "sina_kline",
+                        "price_adjustment": "unadjusted",
                     },
                 ],
             }
