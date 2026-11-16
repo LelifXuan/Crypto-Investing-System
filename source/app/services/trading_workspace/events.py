@@ -1923,13 +1923,15 @@ class AssetImpactRule:
         if not isinstance(self.condition, str) or not _collapse(self.condition):
             raise AssetApplicabilityError("impact_condition_empty")
         object.__setattr__(self, "condition", _collapse(self.condition))
-        resolved = {normalize_subject(asset, self.event_type) for asset in self.assets}
+        # 资产代码用 normalize_asset：绝不能过宏观标的的 US→GLOBAL 别名，否则
+        # 「US 国债」这类资产会和事件标的作用域混在一处（跨身份混用）。
+        resolved = {normalize_asset(asset) for asset in self.assets}
         if not resolved:
             raise AssetApplicabilityError("impact_rule_requires_explicit_assets")
         object.__setattr__(self, "assets", tuple(sorted(resolved)))
 
     def applies_to(self, asset: str) -> bool:
-        return normalize_subject(asset, self.event_type) in self.assets
+        return normalize_asset(asset) in self.assets
 
 
 @dataclass(frozen=True, slots=True)
@@ -1982,7 +1984,7 @@ def asset_impacts(
     而不是借用别的资产的结论——跨资产泄漏 0 次由此保证。
     """
     cutoff = _as_utc(as_of, "as_of")
-    resolved_asset = normalize_subject(asset, "macro_release")
+    resolved_asset = normalize_asset(asset)
     impacts: list[AssetImpact] = []
     covered: set[str] = set()
     for rule in rules:

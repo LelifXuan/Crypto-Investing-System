@@ -1009,6 +1009,29 @@ def test_summarize_unlock_rejects_non_unlock_event():
         summarize_unlock(merge_events([_release("0.3")]).events[0], as_of=NOW)
 
 
+def test_impact_asset_codes_do_not_inherit_macro_country_alias():
+    """资产代码是工具身份，不是事件标的：``US`` 不得被归一成 GLOBAL。"""
+    rule = AssetImpactRule(
+        event_type="macro_release",
+        identity="us_core_cpi_mom",
+        channel="real_yield",
+        direction="suppresses",
+        condition="x",
+        assets=("US",),
+    )
+    assert rule.assets == ("US",)
+    assert rule.applies_to("US") is True
+    assert rule.applies_to("GLOBAL") is False
+    assert rule.applies_to("BTC") is False
+    book = asset_impacts("US", merge_events([_release("0.4")]).events, [rule], as_of=NOW)
+    assert book.asset == "US"
+    # 同一批事件对 GLOBAL 没有任何规则 ⇒ 0 影响（不借用 US 的结论）。
+    assert (
+        asset_impacts("GLOBAL", merge_events([_release("0.4")]).events, [rule], as_of=NOW).impacts
+        == ()
+    )
+
+
 def test_macro_impacts_are_per_asset_and_never_aggregated_into_one_score():
     release = _release("0.4", source_record_id="cpi")
     events = merge_events([release]).events
