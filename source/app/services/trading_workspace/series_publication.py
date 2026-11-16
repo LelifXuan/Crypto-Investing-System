@@ -845,12 +845,24 @@ class TraditionalCalendar:
 CRYPTO_24X7 = Crypto24x7Calendar()
 TRADITIONAL = TraditionalCalendar()
 
-CALENDAR_REGISTRY: MappingProxyType[str, Any] = MappingProxyType(
-    {
-        CRYPTO_24X7.calendar_id: CRYPTO_24X7,
-        TRADITIONAL.calendar_id: TRADITIONAL,
-    }
-)
+_CALENDAR_REGISTRY_MUTABLE: dict[str, Any] = {
+    CRYPTO_24X7.calendar_id: CRYPTO_24X7,
+    TRADITIONAL.calendar_id: TRADITIONAL,
+}
+CALENDAR_REGISTRY: MappingProxyType[str, Any] = MappingProxyType(_CALENDAR_REGISTRY_MUTABLE)
+
+
+def register_calendar(calendar: Any) -> None:
+    """登记一个 ``TradingCalendar`` 实现（P08.1 的 NYSE 日历由此接入）。
+
+    equity_calendar 依赖本模块的协议与错误类型，反向 import 会成环，因此改由
+    调用方（或 equity_calendar 模块导入时）显式登记。重复 id 覆盖是允许的：
+    登记表以「最新登记的实现」为准，便于测试替换。
+    """
+    calendar_id = getattr(calendar, "calendar_id", None)
+    if not isinstance(calendar_id, str) or not calendar_id.strip():
+        raise ValueError("calendar must expose a non-blank calendar_id")
+    _CALENDAR_REGISTRY_MUTABLE[calendar_id] = calendar
 
 
 def resolve_calendar(calendar_id: str) -> TradingCalendar:

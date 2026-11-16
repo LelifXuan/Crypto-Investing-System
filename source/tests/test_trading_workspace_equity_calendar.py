@@ -937,3 +937,36 @@ def test_week_helper_rejects_non_monday_anchor_and_unknown_year():
     with pytest.raises(ValueError):
         # calendar_id 不一致的发布结果不能套用 NYSE 的交易日报告。
         NYSE_US.weekly_trading_day_report(crypto_result)
+
+
+# --- 2026-11-17 集成：注册进 series_publication 的日历注册表 -----------------
+
+
+def test_nyse_calendar_is_resolvable_through_series_publication():
+    """P08.1 集成缺口（原报告第 1 条）：resolve_calendar 必须能取到 NYSE 日历。"""
+    from app.services.trading_workspace import series_publication as publication
+
+    calendar = publication.resolve_calendar("nyse-us")
+    assert calendar.calendar_id == "nyse-us"
+    # 必须与 equity 模块的 NYSE_US 是同一实现，不得回落到 crypto-24x7
+    from app.services.trading_workspace import equity_calendar
+
+    assert calendar is equity_calendar.NYSE_US
+
+
+def test_unregistered_calendar_still_refused_after_registration():
+    """登记 NYSE 不得让未注册 id 变成可用（不返回默认日历顶替）。"""
+    from app.services.trading_workspace import series_publication as publication
+
+    with pytest.raises(publication.CalendarNotIntegratedError):
+        publication.resolve_calendar("lse-uk")
+
+
+def test_crypto_and_traditional_calendars_unaffected_by_registration():
+    from app.services.trading_workspace import series_publication as publication
+
+    assert publication.resolve_calendar("crypto-24x7").calendar_id == "crypto-24x7"
+    assert (
+        publication.resolve_calendar("traditional-unverified").calendar_id
+        == "traditional-unverified"
+    )

@@ -1410,3 +1410,26 @@ def equity_calendar_availability(calendar_id: str) -> CalendarAvailability:
             evidence="equity_calendar.EQUITY_CALENDAR_REGISTRY",
         )
     return calendar.availability
+
+
+# ---------------------------------------------------------------------------
+# 与 series_publication.CALENDAR_REGISTRY 的挂接（P08.1 集成，2026-11-17）
+# ---------------------------------------------------------------------------
+# equity_calendar 依赖 series_publication 的协议与错误类型，反向在其模块级 import
+# 会成环；因此这里在**本模块导入时**把 NYSE 日历登记进去。若 series_publication
+# 尚未导入（调用方直接 import equity_calendar 的极端情形），登记失败不致命——
+# 但那时 resolve_calendar("nyse-us") 会明确拒绝，不会静默回落到 crypto-24x7。
+def _register_with_series_publication() -> str | None:
+    """把 NYSE 日历登记到 series_publication 注册表；返回实际 calendar_id。"""
+    try:
+        from app.services.trading_workspace import series_publication as publication
+    except Exception:  # noqa: BLE001 — 极端导入顺序下不阻断本模块可用性
+        return None
+    register = getattr(publication, "register_calendar", None)
+    if register is None:
+        return None
+    register(NYSE_US)
+    return NYSE_US.calendar_id
+
+
+NYSE_CALENDAR_ID_REGISTERED = _register_with_series_publication()
