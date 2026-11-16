@@ -14,9 +14,11 @@ from app.services.trading_workspace import (
     events,
     flow_context,
     lifecycle,
+    market_context,
     onchain_context,
     options_context,
     projection,
+    publication,
     rule_grades,
     series_publication,
     service,
@@ -154,4 +156,6 @@ __all__ = [
     "rule_grades",
     "onchain_context",
     "equity_calendar",
+    "market_context",
+    "publication",
 ]
