@@ -1200,6 +1200,25 @@ class EpisodeTracker:
     def _advance(
         self, record: EpisodeSnapshot, observation: ScanObservation
     ) -> tuple[EpisodeSnapshot, int, str | None]:
+        """推进一个 episode；重复投递按三路落地（2026-11-17 文档化）。
+
+        重复/重放有**三条**不同路径，容易被误读成一条，故在此固定语义
+        （由 ``test_trading_workspace_pit_consistency.py`` 断言三路都出现）：
+
+        1. ``as_of`` 早于 ``last_as_of`` → ``REJECT_DUPLICATE_OR_STALE``
+           （记录一次 rejection；时间不可倒流）。
+        2. 活态 episode 的**完全相同**重投（同一 as_of、无新 bar）→
+           ``duplicate_or_stale``，同样记 rejection。
+        3. **终态** episode 重投**它自己当前的状态** → **静默 no-op**：
+           ``outcome.rejection is None``、状态不变、attempts 不变。这不是
+           漏检——终态重投是刷新时的正常现象，记成 rejection 会让
+           ``revival_attempts`` 被例行刷新污染。
+
+        注意：终态 episode 冻结了 ``last_replayed_bar_index``，因此带「更新 bar」
+        的重投技术上会绕过上面第 2 条；若它携带**不同**的状态则走
+        ``terminal_state_no_revival``（终态无出边），而携带**相同**状态仍是第 3 条
+        的 no-op。顺序即实现顺序，改动时须同时更新该测试。
+        """
         if observation.as_of < record.last_as_of:
             return (
                 self._record_rejection(
