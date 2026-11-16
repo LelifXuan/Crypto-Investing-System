@@ -501,8 +501,11 @@ export async function renderPage({ commands } = {}) {
         product: urlState.product,
         signal,
         capabilities,
-        // 没有 LKG 时才允许回落示例合同；已有结果时失败必须保留它。
-        allowFixtureFallback: !gate.state.hasPayload,
+        // LKG 保护规则：已展示**真实**结果时，失败必须保留它，不得用示例合同
+        // 顶替可核验结果（G-S03「错误回执成功化 0」）。但若已展示的本身就是
+        // 示例数据（接口未接入），再切标的仍应拿到示例结构 —— 否则示例模式
+        // 一换标的就永久停在旧示例，页面等于坏了。
+        allowFixtureFallback: !gate.state.hasPayload || degraded,
       });
       if (!gate.isCurrent(ticket)) return false;
       const mismatch = workspaceIdentityMismatch(loaded.payload, {

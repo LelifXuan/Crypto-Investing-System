@@ -439,7 +439,17 @@ export function resolveWorkspaceSelection(payload, urlState) {
     activeRow = horizonRows.find((row) => !row.instrumentId) || null;
   }
 
-  const featureSet = data.featureSets.length ? data.featureSets[0] : null;
+  const { featureSet, featureSetNote } = pickFeatureSet(data.featureSets, {
+    market,
+    horizon,
+    // 归属锚点：合同 v1 的 FeatureSet 不带 instrument_id，只能借「当前行」的
+    // 已发布机会确定它属于谁。没有当前行就没有归属证据，不展示数值。
+    attributable: Boolean(activeRow),
+  });
+
+  // 发布视图只能由「当前行」链到：没有当前行就没有属于它的快照身份。
+  // 过去在 payload 只有一个 published_view 时无条件采用它，结果切到另一个
+  // 标的仍显示上一标的的 snapshot_id —— 快照身份与所选标的不匹配（G-U02）。
   let publishedView = null;
   if (activeRow) {
     const wanted = activeRow.plan
@@ -456,9 +466,6 @@ export function resolveWorkspaceSelection(payload, urlState) {
         ) || null;
     }
   }
-  if (!publishedView && data.publishedViews.length === 1) {
-    publishedView = data.publishedViews[0];
-  }
   const budgetPolicy = data.budgetPolicies.length ? data.budgetPolicies[0] : null;
 
   return {
@@ -472,6 +479,7 @@ export function resolveWorkspaceSelection(payload, urlState) {
     activeRow,
     plan: activeRow ? activeRow.plan : null,
     featureSet,
+    featureSetNote,
     publishedView,
     budgetPolicy,
     hasInstruments: pageInstruments.length > 0,
@@ -479,7 +487,38 @@ export function resolveWorkspaceSelection(payload, urlState) {
   };
 }
 
-/** 数据未到（loading/error）阶段的轻量选择对象：只含 URL 状态，不做假解析。 */
+/**
+ * 取与当前选择匹配的特征集。
+ *
+ * 合同 v1 的 FeatureSet 没有 instrument_id 字段（冻结，不在此升版）：它只带
+ * `profile_version`（市场前缀 + 级别 + 版本号）。因此匹配规则是：
+ *   1. 必须与当前市场、级别同名；
+ *   2. 必须有归属证据（当前行已发布机会，`attributable`）——同一 payload 可能
+ *      含多个标的，没有归属锚点时无法证明这份特征属于谁。
+ * 任一条件不满足就不展示数值（宁缺不串），只说明缺什么（G-U02 不串标的）。
+ */
+function pickFeatureSet(featureSets, { market, horizon, attributable = false }) {
+  const sets = Array.isArray(featureSets) ? featureSets.filter(Boolean) : [];
+  if (!sets.length) return { featureSet: null, featureSetNote: "" };
+  const prefix = `${market === MARKET_TRADITIONAL ? "traditional" : "crypto"}-`;
+  const matches = sets.filter((item) => {
+    const version = String(item.profile_version || "");
+    if (!version.startsWith(prefix)) return false;
+    // profile_version 形如「市场-级别-版本号」；级别同名才认。
+    return version.slice(prefix.length).startsWith(`${horizon}-`);
+  });
+  if (!matches.length) {
+    return { featureSet: null, featureSetNote: "该标的与级别尚无特征集发布。" };
+  }
+  if (!attributable) {
+    return {
+      featureSet: null,
+      featureSetNote: "特征集未带标的身份，当前级别又没有已发布机会可作归属依据，因此不展示数值。",
+    };
+  }
+  return { featureSet: matches[0], featureSetNote: "" };
+}
+
 export function selectionFromUrlState(urlState) {
   const market = normalizeMarket(urlState && urlState.market);
   return {
@@ -493,6 +532,7 @@ export function selectionFromUrlState(urlState) {
     activeRow: null,
     plan: null,
     featureSet: null,
+    featureSetNote: "",
     publishedView: null,
     budgetPolicy: null,
     hasInstruments: false,
@@ -825,12 +865,12 @@ function renderEvidenceGroup(title, bodyHtml) {
     </div>`;
 }
 
-function renderFeatureBlock(featureSet) {
+function renderFeatureBlock(featureSet, note = "") {
   if (!featureSet) {
     return `
       <div class="tws-empty">
         <p>尚未接入特征指标。</p>
-        <p class="tws-empty-hint">特征集发布后在此显示取值、可用态与版本。</p>
+        <p class="tws-empty-hint">${escapeHtml(note || "特征集发布后在此显示取值、可用态与版本。")}</p>
       </div>`;
   }
   const features = featureSet.features && typeof featureSet.features === "object" ? featureSet.features : {};
@@ -882,7 +922,19 @@ function renderObservationBlock(observations) {
 }
 
 function renderProvenance(publishedView, contractVersion) {
-  const view = publishedView || {};
+  if (!publishedView) {
+    // 没有属于当前行的发布视图时不摆假身份：快照、时间、来源都不填占位数值。
+    return `
+    <div class="tws-provenance">
+      <h3>发布版本与来源</h3>
+      <div class="tws-empty">
+        <p>当前标的与级别没有已发布快照。</p>
+        <p class="tws-empty-hint">不借用其他标的或级别的快照身份；发布后在此显示版本与来源。</p>
+      </div>
+      <p class="tws-caption">合同版本 <span class="tws-mono">${escapeHtml(contractVersion || PENDING_TEXT)}</span></p>
+    </div>`;
+  }
+  const view = publishedView;
   const refs = Array.isArray(view.source_refs) ? view.source_refs : [];
   return `
     <div class="tws-provenance">
@@ -912,7 +964,7 @@ export function renderEvidenceBand(payload, selection) {
   );
   const assetGroup = renderEvidenceGroup(
     "资产专属背景",
-    `${renderFeatureBlock(selection.featureSet)}${renderObservationBlock(selection.observations)}`,
+    `${renderFeatureBlock(selection.featureSet, selection.featureSetNote)}${renderObservationBlock(selection.observations)}`,
   );
   const eventsGroup = renderEvidenceGroup(
     "环境与事件",
@@ -969,12 +1021,13 @@ function renderStaleBanner(phase, shown, requested, options = {}) {
   const wantedHorizon = requested && requested.horizon ? horizonLabel(requested.horizon) : "";
   const switchedInstrument = Boolean(wantedInstrument && shownInstrument && wantedInstrument !== shownInstrument);
   const switchedHorizon = Boolean(wantedHorizon && shownHorizon && wantedHorizon !== shownHorizon);
-  // 身份漂移时必须点名旧内容在说谁，否则用户会把旧标的区间读成新标的（G-U02）。
-  const driftParts = [];
-  if (switchedInstrument) driftParts.push(`${wantedInstrument}（当前为 ${shownInstrument}）`);
-  else if (switchedHorizon) driftParts.push(`${wantedHorizon}（当前为 ${shownHorizon}）`);
-  const identityNote = driftParts.length
-    ? `下列仍是${driftParts.join("、")}的旧结果，新结果到达后自动替换。`
+  // 身份漂移时必须点名「正在展示谁、你想看谁」，否则用户会把旧标的区间
+  // 读成新标的（G-U02）。主语必须是**已展示**的身份。
+  const wantedParts = [];
+  if (switchedInstrument) wantedParts.push(`标的 ${wantedInstrument}`);
+  if (switchedHorizon) wantedParts.push(`级别 ${wantedHorizon}`);
+  const identityNote = wantedParts.length
+    ? `下列内容仍属于${shownInstrument ? ` ${shownInstrument}` : ""}${switchedHorizon ? ` ${shownHorizon}` : ""}；${wantedParts.join("、")} 的结果到达后自动替换。`
     : isRefreshing
       ? "新数据到达后自动替换，无需重复点击。"
       : "已保留上次成功结果，可稍后重试。";

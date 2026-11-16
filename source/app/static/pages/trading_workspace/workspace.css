@@ -129,16 +129,59 @@
   line-height: 1.6;
 }
 
-/* 已收到选择、数据尚未到达的控件：虚线边界，不用假 active 态。
-   与 .is-active（实线青绿）必须一眼可分，否则用户会以为数据已经换了。 */
-.tws-horizon-btn.is-pending,
-.tws-list-item.is-pending {
-  border-style: dashed;
-  border-color: var(--border-strong);
+/* --- 页面内按钮基线 ------------------------------------------------------
+ * editorial.css 有一条全站规则
+ *   button:not(.secondary):not(.ghost-button):...{ background: accent-strong }
+ * 它把本页所有按钮（级别切换、标的、重试）都刷成实心深色，于是
+ * `.is-active` 与普通/未到达状态在屏幕上几乎无法区分 —— 用户看不出
+ * 「数据已经换了」还是「还没换」（G-U02 直观可辨）。
+ * 这里用 #page-root 提高优先级，只在本页恢复语义令牌配色；不修改共享样式。
+ * 描述用的选择器刻意保持与具体状态无关的通用按钮基线，状态差异见下方 block。
+ */
+#page-root .tws-root .tws-horizon-btn,
+#page-root .tws-root .tws-list-item,
+#page-root .tws-root .tws-retry {
+  background: var(--surface);
+  background-image: none;
+  border: 1px solid var(--border);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+#page-root .tws-root .tws-horizon-btn {
   color: var(--text-secondary);
 }
 
-.tws-horizon-btn.is-pending {
+#page-root .tws-root .tws-horizon-btn:hover,
+#page-root .tws-root .tws-list-item:hover,
+#page-root .tws-root .tws-retry:hover {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+/* 已展示内容所属的标的/级别：实线青绿，与 pending 虚线形成对照。 */
+#page-root .tws-root .tws-horizon-btn.is-active,
+#page-root .tws-root .tws-list-item.is-active {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent-strong);
+  box-shadow: none;
+}
+
+/* 已收到选择、数据尚未到达：虚线边界 + 呼吸，绝不使用 active 的实心青绿。
+   两态一眼可分，用户不会把旧标的的数据当成新标的（G-U02）。 */
+#page-root .tws-root .tws-horizon-btn.is-pending,
+#page-root .tws-root .tws-list-item.is-pending {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+  background: var(--surface-muted);
+  box-shadow: none;
+}
+
+#page-root .tws-root .tws-horizon-btn.is-pending {
   animation: tws-skeleton-pulse 1600ms ease-in-out infinite;
 }
 

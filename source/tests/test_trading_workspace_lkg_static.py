@@ -135,7 +135,7 @@ def test_lkg_phase_is_derived_from_state_not_from_error(view_src: str):
 def test_lkg_banner_exists_and_names_shown_identity(view_src: str, css_src: str):
     assert "tws-lkg-banner" in view_src
     assert "data-ws-lkg=" in view_src
-    assert "下列仍是" in view_src, "身份漂移时必须点名旧内容属于哪个标的/级别"
+    assert "下列内容仍属于" in view_src, "身份漂移时必须点名旧内容属于哪个标的/级别"
     css_block = css_src[css_src.index(".tws-lkg-banner {") :]
     css_block = css_block[: css_block.index("\n}")]
     assert "var(--" in css_block
@@ -144,10 +144,14 @@ def test_lkg_banner_exists_and_names_shown_identity(view_src: str, css_src: str)
         assert float(size) >= 11, "字号低于可读性下限 11px"
 
 
-def test_fixture_fallback_disabled_when_lkg_exists(index_src: str):
-    """已有 LKG 时不得用示例合同顶替可核验结果（G-S03 错误回执成功化 0）。"""
+def test_fixture_fallback_disabled_when_real_lkg_exists(index_src: str):
+    """已展示真实结果时不得用示例合同顶替它（G-S03 错误回执成功化 0）。
+
+    例外必须显式：已展示的若本来就是示例（degraded），换标的仍需拿到示例结构，
+    否则示例模式一换选择就永久停在旧示例，页面等同于坏了。
+    """
     assert "allowFixtureFallback = true" in index_src
-    assert "allowFixtureFallback: !gate.state.hasPayload" in index_src
+    assert "allowFixtureFallback: !gate.state.hasPayload || degraded" in index_src
     assert "if (!allowFixtureFallback) throw error;" in index_src
     assert "if (!allowFixtureFallback) {" in index_src
 
@@ -203,6 +207,71 @@ def test_click_handler_does_not_pair_new_selection_with_old_payload(index_src: s
     assert "applyUrlState(urlState, { replace: false })" in handler
     assert "void load()" in handler
     assert "render()" not in handler, "点击后同步重渲染会闪出「新选择 × 旧载荷」的错误配对"
+
+
+def test_render_uses_payload_own_url_state_not_current_url(index_src: str):
+    """渲染已展示载荷时必须用它自己请求时的 URL 状态解析（身份自洽）。
+
+    用「此刻 URL」重解释旧载荷会让旧标的的区间被读成新标的（G-U02 串标的）。
+    """
+    render_block = index_src[index_src.index("const render = () =>") :]
+    render_block = render_block[: render_block.index("const load = async (")]
+    assert "state.payloadMeta" in render_block
+    assert "payloadMeta.urlState" in render_block, "必须取载荷自带的 urlState"
+    assert "resolveWorkspaceSelection(state.payload, shownUrlState)" in render_block
+
+
+def test_feature_set_is_bound_to_a_published_row_before_showing_values(view_src: str):
+    """合同 v1 的 FeatureSet 不带 instrument_id：没有归属锚点时不展示数值。
+
+    否则切换标的会把上一标的的特征值继续显示（G-U02 串标的）。
+    """
+    assert "function pickFeatureSet(" in view_src
+    block = view_src[view_src.index("function pickFeatureSet(") :]
+    block = block[: block.index("\n}\n") + 3]
+    assert "attributable" in block, "特征集必须要求归属证据"
+    assert "!attributable" in block
+    assert "不展示数值" in block
+    # 归属锚点来自当前行（已发布机会），不是「payload 只有一份就采用」
+    assert "attributable: Boolean(activeRow)" in view_src
+
+
+def test_published_view_is_not_borrowed_across_instruments(view_src: str):
+    """快照身份只能由当前行链到；不得在「只有一份 published_view」时无条件采用。"""
+    block = view_src[view_src.index("  let publishedView = null;") :]
+    block = block[: block.index("const budgetPolicy")]
+    assert "if (activeRow)" in block
+    assert "data.publishedViews.length === 1" not in block, (
+        "无条件采用唯一 published_view 会把别的标的快照身份套到当前标的上（G-U02）"
+    )
+    assert "function renderProvenance(publishedView, contractVersion)" in view_src
+    assert "当前标的与级别没有已发布快照" in view_src
+
+
+def test_page_button_states_override_shared_editorial_rule(css_src: str):
+    """editorial.css 把全站按钮刷成实心深色，本页必须显式恢复语义配色。
+
+    否则 `.is-active` 与 `.is-pending` 在屏幕上无法区分，用户看不出数据是否已换
+    （G-U02 直观可辨）。规则用 #page-root 提高优先级，不改共享样式。
+    """
+    assert "#page-root .tws-root .tws-horizon-btn.is-active" in css_src
+    assert "#page-root .tws-root .tws-horizon-btn.is-pending" in css_src
+    assert "#page-root .tws-root .tws-list-item.is-pending" in css_src
+
+    def declaration_block(anchor: str) -> str:
+        """取含 anchor 的规则体（`{` 之后到 `}`），只检查声明不看选择器。"""
+        start = css_src.index(anchor)
+        body_start = css_src.index("{", start) + 1
+        return css_src[body_start : css_src.index("}", body_start)]
+
+    active_block = declaration_block(".tws-list-item.is-active {")
+    pending_block = declaration_block(".tws-list-item.is-pending {")
+    assert "border-style: dashed" in pending_block
+    assert "border-style: dashed" not in active_block, "active 与 pending 必须一眼可分"
+    assert "var(--" in active_block and "var(--" in pending_block
+    for block in (active_block, pending_block):
+        hex_colors = re.findall(r"#[0-9a-fA-F]{3,8}\b", block)
+        assert not hex_colors, f"不得新增十六进制颜色（只用语义令牌）: {hex_colors}"
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +419,7 @@ const htmlRefresh = view.renderWorkspaceShell(fixture, sel, {
 });
 assert(htmlRefresh.includes('data-ws-lkg="refreshing"'), "refreshing banner marker");
 assert(htmlRefresh.includes("新数据到达后自动替换"), "same-identity refresh copy");
-assert(!htmlRefresh.includes("下列仍是"), "no drift copy when identity matches");
+assert(!htmlRefresh.includes("下列内容仍属于"), "no drift copy when identity matches");
 
 // ready 相位不得残留旧快照痕迹
 const htmlReady = view.renderWorkspaceShell(fixture, sel, { phase: "ready" });
@@ -469,6 +538,35 @@ assert(
     === page.workspaceSelectionKey({ market: "crypto", horizon: "daily", instrument: "btc" }),
   "same selection same key",
 );
+
+// ---- 10. 跨标的归属：切标的不得继承上一标的的快照/特征值（G-U02） --------
+const btcSel = view.resolveWorkspaceSelection(fixture, url);
+assert(btcSel.publishedView && btcSel.publishedView.snapshot_id, "BTC row has its snapshot");
+assert(btcSel.featureSet, "BTC row (attributed) shows features");
+
+const xautUrl = view.parseWorkspaceUrlState({
+  pathname: "/crypto",
+  search: "?horizon=daily&instrument=xaut-usdt-synth&product=linear_perp",
+});
+const xautSel = view.resolveWorkspaceSelection(fixture, xautUrl);
+assert(xautSel.instrument.instrument_id === "xaut-usdt-synth", "XAUT resolved");
+assert(
+  xautSel.publishedView === null,
+  "XAUT must not borrow BTC's published snapshot identity",
+);
+assert(xautSel.featureSet === null, "XAUT must not show BTC's feature values");
+assert(xautSel.featureSetNote, "XAUT explains why features are absent");
+const htmlXaut = view.renderWorkspaceShell(fixture, xautSel, { phase: "ready" });
+const btcSnapshotId = btcSel.publishedView.snapshot_id;
+const btcFeatureValue = String(Object.values(btcSel.featureSet.features)[0]);
+assert(!htmlXaut.includes(btcSnapshotId), "BTC snapshot id leaked into XAUT html");
+assert(!htmlXaut.includes(btcFeatureValue), "BTC feature value leaked into XAUT html");
+assert(htmlXaut.includes("没有已发布快照"), "XAUT provenance states absence explicitly");
+
+// 同一标的同一级别：归属成立，数值必须回来（不能因为保守把真数据也藏掉）
+const btcHtml = view.renderWorkspaceShell(fixture, btcSel, { phase: "ready" });
+assert(btcHtml.includes(btcSnapshotId), "BTC snapshot shown on its own view");
+assert(btcHtml.includes(btcFeatureValue), "BTC feature value shown on its own view");
 
 console.log("lkg behavior ok");
 """
