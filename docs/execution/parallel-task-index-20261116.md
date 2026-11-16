@@ -35,7 +35,11 @@
 | 技术债 T4 worker 写锁 | 完成（待集成） | indicator_monitoring 973 行改造 + worker 接入；12 writer 测试过；与 T1 在 worker 文件上无冲突（M 已核） |
 | FIX-1 扫描价位守卫 | 完成（待集成） | 6 文件 199 行；80 测试过（含新 test_strategy_price_guard_render.py） |
 | FIX-2 跨页核验渲染 | 完成（待集成） | **9 失败实为 8002 无后端的环境问题，真实代码缺陷仅 1 处**（注释被切片吞入触发禁令词）；四态浏览器契约 5/5、17 测试（M 起实例复核 17/17） |
-| 证据审查报告 | 未完成 | 代理两次中断（网络断连）+ 无产出；4 目录历史证据仍在，报告待新代理或 M 补 |
+| 证据审查报告 | 完成（M 补写） | `docs/trading-validity-audit-20261116-evidence.md`：五页 P1×3/P2×2；前序代理留 40 张截图 |
+| **P1-1 MACD 空态** | 完成（已修） | 平盘残差 ~2e-10 曾当有效动量渲染科学计数法刻度；相对尺度归零 + 无判别力不挂图 + 摘要降级；6 守卫（含 Node 实执行）+ 浏览器实证 |
+| W2-A P01.2 周K发布 | 完成（待集成） | series_publication 1291 行 + 43 测（M 复核 101/101）；复用 research_horizons 常量且零改既有文件；缺口语义细化（MISSING_DAYS/UNCLOSED/LEADING/TRAILING_PARTIAL）；traditional 三方法全部 raise 明确未接入；乘数=0 绝不按 1 处理 |
+| W2-B P03.1 两类规则 | 运行 | setups.py（趋势回调/突破复测 × 多空，G-O01 ≥80 组） |
+| W2-B2 P04 预算风险 | 运行 | budget.py（50/30/10/10 分池 + 数量求解 + 缺参数降级，G-R01—R03） |
 | 逐页审查 ×3 | 运行 | 策略衍生品 / 金融配置 / 证据事件 |
 | W1-M 合同冻结 | 完成 | `app/schemas/trading_workspace.py` + 反例 fixture + 12 项合同测试全绿 |
 | W0-A 来源与日历缺口盘点 | 完成 | 24 项来源能力 / 12 独立缺口；三大阻塞：大宗美股日历缺失、周K未发布+四币硬编码、乘数口径未登记 |
