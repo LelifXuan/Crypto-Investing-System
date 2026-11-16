@@ -365,8 +365,10 @@ def test_identity_failures_have_stable_reason_codes(overrides, expected_code):
 
 def test_unregistered_archive_source_is_a_capability_boundary():
     """未登记来源属"能力边界"，不是调用方契约违反——端点据此降级而非 409。"""
+    # 2026-11-17：gateio:futures.candlesticks 已登记（生产库 96k 根 K 线的真实来源），
+    # 未登记反例改用确实没有契约的来源。
     with pytest.raises(HistoryAssemblyError) as exc:
-        resolve_research_series(identity(venue="gateio"), source="gateio:futures.candlesticks")
+        resolve_research_series(identity(venue="binance"), source="binance:futures.klines")
     assert exc.value.code == "archive_source_not_registered"
     assert exc.value.code in CAPABILITY_REASON_CODES
     assert exc.value.code not in INTEGRITY_REASON_CODES
@@ -644,10 +646,17 @@ def test_archive_assembly_empty_input_is_refused():
 def test_capability_probe_reports_real_values():
     assert history_capability(identity(), source=None) == ("unconfirmed", "no_closed_candles")
     assert history_capability(identity(), source=SOURCE_KEY) == ("swing_bridge", None)
-    assert history_capability(identity(venue="gateio"), source="gateio:futures.candlesticks") == (
+    assert history_capability(identity(venue="binance"), source="binance:futures.klines") == (
         "unconfirmed",
         "archive_source_not_registered",
     )
+    # 2026-11-17：Gate 期货 K 线是生产库唯一归档来源，契约已登记（张数口径）
+    from app.services.trading_workspace.history_assembly import ARCHIVE_SOURCE_CONTRACTS
+
+    gateio = ARCHIVE_SOURCE_CONTRACTS["gateio:futures.candlesticks"]
+    assert gateio.provider == "gateio"
+    assert gateio.volume_basis("SWAP") == "contracts"
+    assert gateio.quote_volume_archived is False
 
 
 def test_closed_rows_helpers_normalises_naive_and_drops_forming_rows():

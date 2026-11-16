@@ -262,6 +262,27 @@ ARCHIVE_SOURCE_CONTRACTS: Mapping[str, ArchiveSourceContract] = MappingProxyType
                 "market_candles 只持久化一列 volume；quote_volume 因此未归档。"
             ),
         ),
+        # 2026-11-17（P0#1 报告阻塞项 #2）：生产库 96k 根 K 线全部来自
+        # gateio:futures.candlesticks，但契约只登记了 OKX → 真实请求一律降级
+        # unconfirmed，永远产不出机会。此处按**适配器实际解析**登记该来源。
+        #
+        # 口径依据（app/integrations/gateio.py::parse_futures_candle）：列表形态取
+        # row[1] 作为 volume；Gate 期货 K 线该字段是**合约张数**（contracts），
+        # 不是基础币数量。换算需要 quanto_multiplier，而乘数尚未在本层登记
+        # （W0-A 缺口 M1/M2/M3），因此：volume_basis 如实声明 contracts，
+        # 依赖成交量的 RVOL/AVWAP 仍必须保持不可用（不得把张数当币数）。
+        "gateio:futures.candlesticks": ArchiveSourceContract(
+            source_key="gateio:futures.candlesticks",
+            provider="gateio",
+            source_url="https://www.gate.io/docs/developers/futures/ws/en/",
+            volume_basis_by_product=MappingProxyType({"SWAP": "contracts"}),
+            quote_volume_archived=False,
+            notes=(
+                "Gate 期货 K 线 volume 为合约张数（contracts），换算基础币数量需 "
+                "quanto_multiplier；该乘数未在本层登记，故 RVOL/AVWAP 等成交量派生指标"
+                "必须继续不可用。quote_volume 未归档。"
+            ),
+        ),
     }
 )
 
