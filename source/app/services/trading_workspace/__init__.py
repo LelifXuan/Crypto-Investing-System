@@ -8,6 +8,19 @@ Instrument/Series 身份注册（G-D01 正反例）、既有 instrument 目录�
 
 from __future__ import annotations
 
+from app.services.trading_workspace import (
+    budget,
+    events,
+    flow_context,
+    lifecycle,
+    options_context,
+    projection,
+    rule_grades,
+    series_publication,
+    service,
+    setups,
+    structure_bridge,
+)
 from app.services.trading_workspace.features import (
     FEATURE_KEY_ATR14_4H,
     FEATURE_KEY_ATR14_DAILY,
@@ -125,4 +138,16 @@ __all__ = [
     "sma",
     "trend_state",
     "true_range",
+    # W2/W3 模块（2026-11-17）：按模块命名空间再导出，避免顶层符号爆炸。
+    "lifecycle",
+    "budget",
+    "projection",
+    "service",
+    "setups",
+    "series_publication",
+    "structure_bridge",
+    "events",
+    "flow_context",
+    "options_context",
+    "rule_grades",
 ]

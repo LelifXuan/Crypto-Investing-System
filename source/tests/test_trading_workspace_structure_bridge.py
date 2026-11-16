@@ -854,8 +854,21 @@ def test_bridge_is_pure_and_does_not_mutate_its_inputs():
     assert (frame.model_dump(mode="json"), bars) == snapshot
 
 
-def test_package_reexports_nothing_extra_so_the_bridge_stays_an_optional_module():
-    """桥接是 P02.2 的独立模块：不擅自改动 ``trading_workspace.__init__`` 导出表。"""
-    import app.services.trading_workspace as package
+def test_bridge_stays_optional_and_only_depends_on_swing_schema():
+    """桥接保持可选模块：依赖面只有 research_swing 的 schema 类型（纯数据）。
 
-    assert "structure_bridge" not in package.__all__
+    原断言是「__init__ 不得出现 structure_bridge」——那是给执行代理的越权保护
+    （编排方案 §2：公共导出表由主控维护）。主控统一追加模块命名空间导出后，
+    真正要守护的不变量是依赖面：桥接只消费 schema 类型，不 import 研究摆动服务
+    的实现/状态机，因此包级导出不会把重实现链路拖进任何部署。
+    """
+    import inspect
+
+    import app.services.trading_workspace as package
+    from app.services.trading_workspace import structure_bridge
+
+    assert "structure_bridge" in package.__all__, "M 已统一导出模块命名空间"
+    source = inspect.getsource(structure_bridge)
+    assert "from app.schemas.research_swing import" in source
+    assert "from app.services.research_swing import" not in source
+    assert "import app.services.research_swing" not in source
