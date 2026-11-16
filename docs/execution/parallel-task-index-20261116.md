@@ -48,7 +48,12 @@
 | W3-B P07.3 期权背景 | 运行 | options_context.py（A09：IV 插值/25D 偏斜/OI 聚合/时钟分离） |
 | 前端真实 API 接线 | 完成（已提交） | 能力清单探测 → 未就绪直接降级；页面横幅明示「结构示例」；console_errs=0 |
 | 服务层结构接入 | 完成（已提交） | swing_frame 生产路径 > explicit 注入 > unconfirmed；structure_source 透传 |
-| W3-C P07.1 资金/参与度 | 运行 | flow_context.py（A06/A07：CVD 分段/现货与永续分列/存量 vs 流量费率单位） |
+| W3-C P07.1 资金/参与度 | 完成（已提交） | flow_context.py 49 测：CVD 分段/现货与永续分列/存量 vs 流量/费率单位/基差条件/拥挤分位 |
+| P02.2 结构桥接 | 完成（已提交） | structure_bridge 31 测 + 服务层 swing_frame 接线与 structure_source 透传 |
+| P09.4 规则等级 | 完成（待提交） | rule_grades.py 20 测：只降不升、证据不足禁声明优势、组合曲线永不声明 |
+| P07.3 期权背景 | 运行 | options_context.py + 测试（IV 插值/25D/OI/时钟分离） |
+| P08.1 传统资产日历 | 运行 | equity_calendar.py（NYSE 假日/半日/DST，未登记年份拒绝） |
+| P05.3 LKG/切换 | 运行 | 前端 LKG + AbortController + 迟到响应丢弃 |
 | 逐页审查 ×3 | 运行 | 策略衍生品 / 金融配置 / 证据事件 |
 | W1-M 合同冻结 | 完成 | `app/schemas/trading_workspace.py` + 反例 fixture + 12 项合同测试全绿 |
 | W0-A 来源与日历缺口盘点 | 完成 | 24 项来源能力 / 12 独立缺口；三大阻塞：大宗美股日历缺失、周K未发布+四币硬编码、乘数口径未登记 |
@@ -222,3 +227,16 @@ acceptance: [G-U02, G-U03, G-P03]
 | W1-B | | | | | |
 | W1-A | | | | | |
 | W1-C | | | | | |
+
+## P08 传统资产（2026-11-17 完成）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| P08.1 美股交易日历 | 完成 | equity_calendar.py 1412 行 / 65 测：NYSE 2026-2028 官方核验（10/10/9 假日、2/1/2 半日），≤2025 与 ≥2029 明确 not_registered 拒载；半日=D1 根不缺口；DST 走 zoneinfo 不硬编码偏移；六类分区（present/missing/pending/closed/unexpected_bar_days/beyond_boundary_days）并校验并集覆盖 |
+| P08.1 集成闭合 | 完成 | NYSE 日历注册进 series_publication.CALENDAR_REGISTRY（register_calendar + 延迟 import 避免环依赖）；resolve_calendar("nyse-us") 可用且与 equity 模块同一实现；未注册 id 仍拒 |
+| P08.2 商品换月 | 未实施 | contract_roll_schedule 仅占位（status=not_implemented），需真实合约日历 |
+| P08.3/P08.4 | 未实施 | 依赖首批商品/美股工具的真实来源选定（用户待定项） |
+
+**日历能力边界（如实）**：仅 2026/2027/2028 三个自然年；跨 2025-2026 或 2028-2029
+的周边界会因一侧未登记而被拒绝，不会产出伪造的「5 天完整周」。官方年度表不含
+临时休市（国葬/极端天气），需新增登记修订而非外推。
