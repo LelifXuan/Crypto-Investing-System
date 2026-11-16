@@ -10,7 +10,7 @@ def test_full_canvas_shell_contract_is_present() -> None:
     for selector_id in ("app-sidebar", "app-page-title", "app-page-context", "page-root"):
         assert f'id="{selector_id}"' in TEMPLATE
     assert "/static/editorial.css" in TEMPLATE
-    assert "data-shell-action=\"toggle-sidebar\"" in TEMPLATE
+    assert 'data-shell-action="toggle-sidebar"' in TEMPLATE
     assert 'id="app-inspector"' not in TEMPLATE
 
 
@@ -19,7 +19,7 @@ def test_shared_back_to_top_control_is_available_on_every_page() -> None:
     assert 'data-shell-action="back-to-top"' in TEMPLATE
     assert 'aria-label="返回页面顶部"' in TEMPLATE
     assert 'if (action === "back-to-top") scrollPageToTop();' in MAIN
-    assert 'prefers-reduced-motion: reduce' in MAIN
+    assert "prefers-reduced-motion: reduce" in MAIN
     assert ".app-back-top {" in EDITORIAL
     assert "knowledge-back-top" not in TEMPLATE
 

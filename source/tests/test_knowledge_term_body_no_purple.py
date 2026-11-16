@@ -29,7 +29,7 @@ def _strip_comments(css: str) -> str:
     out = []
     i = 0
     while i < len(css):
-        if css[i:i + 2] == "/*":
+        if css[i : i + 2] == "/*":
             end = css.find("*/", i + 2)
             if end == -1:
                 break
@@ -42,7 +42,7 @@ def _strip_comments(css: str) -> str:
 
 def _knowledge_body_block(css: str) -> str:
     css = _strip_comments(css)
-    selector = "body[data-page=\"knowledge-base\"] .knowledge-body {"
+    selector = 'body[data-page="knowledge-base"] .knowledge-body {'
     idx = css.index(selector)
     block_end = css.index("}", idx)
     return css[idx:block_end]

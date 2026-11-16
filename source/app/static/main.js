@@ -1,6 +1,7 @@
-import { setRoot, bindTooltipEscape, renderNavSkeleton, revealStagger, updatePageContext } from "./core/dom.js";
+import { setRoot, bindTooltipEscape, renderNavSkeleton, revealStagger, clearPageReveals, updatePageContext } from "./core/dom.js";
 import { createCommandRegistry } from "./core/commandRegistry.js";
-import { api, dataQualityTracker } from "./core/api.js";
+import { renderDisclosureToggle, setDisclosureState } from "./ui/disclosure.js";
+import { dataQualityTracker } from "./core/api.js";
 import { registerDataQualityTracker, startShellHealth } from "./core/shellHealth.js";
 
 // P1-STATE-001: shell health chips start as "unknown" and turn truthful on
@@ -34,8 +35,9 @@ const loadPageModule = (path) => {
 };
 
 const pageModules = {
+  "research-workbench": () => loadPageModule("./pages/research.js"),
   "market-analysis": () => loadPageModule("./pages/analysis.js"),
-  "monitoring-overview": () => loadPageModule("./pages/monitoring.js"),
+  "monitoring-overview": () => loadPageModule("./pages/monitoringHome.js"),
   "market-structure": () => loadPageModule("./pages/structure/index.js"),
   "market-events": () => loadPageModule("./pages/market_events.js"),
   "macro-calendar": () => loadPageModule("./pages/macro_calendar.js"),
@@ -48,13 +50,14 @@ const pageModules = {
 };
 
 const PAGE_META = {
+  "research-workbench": { title: "市场研究", group: "研究", route: "/research-page", layout: "research" },
   "monitoring-overview": { title: "监控总览", group: "研究", route: "/monitoring-page", layout: "overview" },
   "market-events": { title: "市场事件", group: "研究", route: "/market-events-page", layout: "overview" },
   "macro-calendar": { title: "宏观日历", group: "研究", route: "/macro-calendar-page", layout: "overview" },
   "market-analysis": { title: "技术指标", group: "Crypto", route: "/indicators-page", layout: "analysis" },
   "market-structure": { title: "形态结构", group: "Crypto", route: "/structure-page", layout: "analysis" },
   "btc-derivatives": { title: "BTC 衍生品市场", group: "Crypto", route: "/btc-derivatives-page", layout: "analysis" },
-  "ai-strategy": { title: "AI 策略", group: "Crypto", route: "/strategy-page", layout: "workbench" },
+  "ai-strategy": { title: "机会扫描", group: "Crypto", route: "/strategy-page", layout: "workbench" },
   "ashare-etf": { title: "A股 ETF", group: "配置", route: "/ashare-etf-page", layout: "workbench" },
   "gold-allocation": { title: "黄金配置", group: "配置", route: "/gold-allocation-page", layout: "workbench" },
   "knowledge-base": { title: "知识百科", group: "参考", route: "/knowledge-page", layout: "reference" },
@@ -160,6 +163,7 @@ function loadScriptOnce(src, globalName) {
 }
 
 async function ensureAssetsForPage(pageId) {
+  if (pageId === "research-workbench") ensureStylesheetOnce(`/static/research.css${assetVersion}`, "research.css");
   if (
     pageId === "market-analysis" ||
     pageId === "btc-derivatives" ||
@@ -174,93 +178,15 @@ async function ensureAssetsForPage(pageId) {
 function prefetchPage(pageId) {
   const loadModule = pageModules[pageId];
   if (!loadModule) return;
+  // Navigation intent may warm code/assets only. Market reads belong to the
+  // mounted page: even a GET can start source work when its cache is cold.
   void Promise.all([ensureAssetsForPage(pageId), loadModule()]).catch((error) => {
     console.debug("page:prefetch:skipped", pageId, error);
   });
 }
 
-// 解耦批 2（2026-10-11）：数据层 idle 预取。模块预载解决"点第一下不等代码"，
-// 这里解决"切过去才开始抓数据"——首屏稳定后按页把【默认视图】的已发布快照
-// 在空闲槽里拉进客户端缓存（各方法 ttl 8-300s），切页时页面自身的请求直接
-// 命中缓存；TTL 过期后的重取落在服务端发布快照读上（10-80ms），不再是计算。
-// 只列参数稳定的默认视图：payload 由用户输入构成的（ETF simulation）不预取，
-// 由服务端 memo + 页面自有加载兜底；ttl=0 的方法（strategy/scan force 语义）
-// 预取无意义，同样不列。每轮空闲槽只取一页，hidden 时不发。
-const IDLE_DATA_PREFETCH = {
-  "monitoring-overview": (a) => [a.getMacroOverview(), a.getMonitoringDashboard("btc-usdt-perp", "1d")],
-  "market-analysis": (a) => [a.getAnalysisBundle("btc-usdt-perp", "1d", "default")],
-  "market-structure": (a) => [a.getStructureBundle("btc-usdt-perp", "1d", { candlesLimit: 180 })],
-  "market-events": (a) => [a.getMarketEvents(50, false), a.getSupplyEventCalendar()],
-  "macro-calendar": (a) => [a.getMacroCalendar(300)],
-  "ashare-etf": (a) => [a.getEtfQuotes("all")],
-  // 2026-10-11（加载归因批）：BTC 页初始 filters.expiryMode 锁定 "fixed"，
-  // 预取必须对齐同一变体——此前预取 constant_maturity 而页面首个 GET 打
-  // fixed，命中无已发布快照的变体时服务端 read_rebuild 同步构建
-  // （实测 TTFB 3.4s），预取等于白做。
-  "btc-derivatives": (a) => [a.getBtcDerivativesDashboard({ expiryMode: "fixed" })],
-  "gold-allocation": (a) => [a.getGoldWorkbench()],
-};
-
-let idleDataPrefetchScheduled = false;
-function scheduleIdleDataPrefetch() {
-  if (idleDataPrefetchScheduled) return;
-  idleDataPrefetchScheduled = true;
-  const entries = Object.entries(IDLE_DATA_PREFETCH);
-  let index = 0;
-  const step = () => {
-    if (index >= entries.length) return;
-    const [pageId, make] = entries[index++];
-    if (!document.hidden && pageId !== activePageId) {
-      for (const task of make(api)) {
-        task.catch((error) => {
-          console.debug("page:idle-data-prefetch:skipped", pageId, error?.message || error);
-        });
-      }
-    }
-    if ("requestIdleCallback" in window) {
-      window.requestIdleCallback(step, { timeout: 5000 });
-    } else {
-      window.setTimeout(step, 1500);
-    }
-  };
-  // 晚于模块预取启动，避免与首屏资源抢带宽。
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(step, { timeout: 8000 });
-  } else {
-    window.setTimeout(step, 5000);
-  }
-}
-
-// P3 切页预载：hover 预取已覆盖"有意向"的路径；这里在首屏稳定后按导航
-// 顺序空闲预取各页模块（只取模块本体，图表等重资产仍按需），让"点第一下"
-// 也不用等模块冷加载。每轮空闲槽只取一个，绝不挤占交互。
-let idlePrefetchScheduled = false;
-function scheduleIdleModulePrefetch() {
-  const order = Object.keys(pageModules);
-  let index = 0;
-  const step = () => {
-    if (index >= order.length) return;
-    const pageId = order[index++];
-    const loadModule = pageModules[pageId];
-    if (loadModule && pageId !== activePageId) {
-      void loadModule().catch((error) => {
-        console.debug("page:idle-prefetch:skipped", pageId, error);
-      });
-    }
-    if ("requestIdleCallback" in window) {
-      window.requestIdleCallback(step, { timeout: 3000 });
-    } else {
-      window.setTimeout(step, 1200);
-    }
-  };
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(step, { timeout: 4000 });
-  } else {
-    window.setTimeout(step, 2500);
-  }
-}
-
 function setActiveNavigation(pageId) {
+  if (["gold-allocation", "ashare-etf", "knowledge-base"].includes(pageId)) setReferenceTools(true);
   document.querySelectorAll("[data-page-link]").forEach((link) => {
     const isActive = link.getAttribute("data-page-link") === pageId;
     link.classList.toggle("is-active", isActive);
@@ -268,6 +194,13 @@ function setActiveNavigation(pageId) {
     if (isActive) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
+}
+
+function setReferenceTools(open) {
+  const body = document.getElementById("reference-tools-body");
+  if (!body) return;
+  body.hidden = !open;
+  setDisclosureState(document.querySelector('[data-shell-action="toggle-tools"]'), open);
 }
 
 function setPendingNavigation(pageId) {
@@ -322,7 +255,13 @@ function setShellPanel(panel, open, trigger = null, moveFocus = true) {
   if (!open) { shellLayer?.destroy(); shellLayer = null; }
   if (open && moveFocus) {
     shellReturnFocus = trigger || document.activeElement;
-    requestAnimationFrame(() => target?.querySelector(FOCUSABLE_SELECTOR)?.focus());
+    requestAnimationFrame(() => {
+      // Initial drawer focus must not overwrite a newer user focus choice,
+      // run after close, or steal focus from a subsequently opened overlay.
+      if (!document.body.classList.contains(className) || !isTopOverlay(target)
+        || target?.contains(document.activeElement)) return;
+      target?.querySelector(FOCUSABLE_SELECTOR)?.focus();
+    });
   } else if (shellReturnFocus instanceof HTMLElement) {
     if (moveFocus) shellReturnFocus.focus();
     shellReturnFocus = null;
@@ -340,12 +279,17 @@ function scrollPageToTop() {
 }
 
 function installAppShell() {
+  const tools = document.getElementById("reference-tools-toggle");
+  if (tools) tools.innerHTML = renderDisclosureToggle({controls:"reference-tools-body",variant:"inline",
+    expanded:!document.getElementById("reference-tools-body")?.hidden,
+    expandLabel:"展开配置与参考",collapseLabel:"收起配置与参考",data:{shellAction:"toggle-tools"}});
   const icons = {
-    overview: '<svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg>',
+    workbench: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M15 9v11M6 16l3-3 3 2"/></svg>',
+    overview: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3.3 19a10 10 0 1 1 17.4 0M12 14l4-4M8 20h8"/><circle cx="12" cy="14" r="1"/></svg>',
     events: '<svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg>',
     calendar: '<svg viewBox="0 0 24 24"><path d="M5 6h14v14H5zM8 3v6M16 3v6M5 10h14"/></svg>',
-    analysis: '<svg viewBox="0 0 24 24"><path d="M4 18 9 12l4 3 7-9M4 20h16"/></svg>',
-    structure: '<svg viewBox="0 0 24 24"><path d="M5 17 9 7l5 10 5-8M4 20h16"/></svg>',
+    analysis: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 3v4m0 9v5M12 3v2m0 7v9M18 3v8m0 6v4"/><rect x="4" y="7" width="4" height="9"/><rect x="10" y="5" width="4" height="7"/><rect x="16" y="11" width="4" height="6"/></svg>',
+    structure: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5.7 16.1 9.3 6.9M11.5 6.3l7 6.4M18.1 14.5 6.9 17.5"/><circle cx="5" cy="18" r="2"/><circle cx="10" cy="5" r="2"/><circle cx="20" cy="14" r="2"/></svg>',
     derivatives: '<svg viewBox="0 0 24 24"><path d="M5 6h14M5 12h14M5 18h14M8 4v4M15 10v4M11 16v4"/></svg>',
     strategy: '<svg viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M4 12h4M16 12h4M7 7l2 2M15 15l2 2M17 7l-2 2M9 15l-2 2M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0"/></svg>',
     etf: '<svg viewBox="0 0 24 24"><path d="M4 19h16M6 16V9M11 16V5M16 16v-4M20 16V7"/></svg>',
@@ -362,6 +306,7 @@ function installAppShell() {
     if (action === "open-nav") setShellPanel("nav", true, control);
     if (action === "close-nav") setShellPanel("nav", false);
     if (action === "back-to-top") scrollPageToTop();
+    if (action === "toggle-tools") setReferenceTools(document.getElementById("reference-tools-body")?.hidden);
     if (action === "toggle-sidebar") {
       if (matchMedia("(max-width: 1279px)").matches) {
         setShellPanel("nav", false);
@@ -411,6 +356,7 @@ function clearRouteAnimationClasses(pageRoot) {
 
 async function transitionOutCurrentPage(pageRoot) {
   if (!pageRoot || pageRoot.childElementCount === 0) return;
+  clearPageReveals(pageRoot);
   clearRouteAnimationClasses(pageRoot);
   pageRoot.classList.add("page-transition-out");
   await Promise.race([
@@ -509,6 +455,13 @@ async function boot() {
     return;
   }
   activePageId = pageId;
+  let enteredMountedPage = false;
+  const enterMountedPage = () => {
+    if (enteredMountedPage) return;
+    enteredMountedPage = true;
+    transitionInNewPage(pageRoot, isRouteTransition);
+  };
+  pageRoot?.addEventListener("page:mounted", enterMountedPage);
   try {
     activeCommandScope = commands.createScope(pageId);
     const renderResult = await renderPage({ commands: activeCommandScope });
@@ -519,25 +472,16 @@ async function boot() {
     if (renderResult && typeof renderResult.mount === "function") {
       await activeController.mount();
     }
-    transitionInNewPage(pageRoot, isRouteTransition);
-    if (pageId !== "ai-strategy") {
-      // AI strategy has the largest local renderer graph. Warm it once after
-      // the first visible page renders so opening the workbench remains within
-      // the 500 ms SPA-shell budget even on a cold browser context.
-      setTimeout(() => prefetchPage("ai-strategy"), 0);
-    }
-    if (!idlePrefetchScheduled) {
-      idlePrefetchScheduled = true;
-      scheduleIdleModulePrefetch();
-      scheduleIdleDataPrefetch();
-    }
+    enterMountedPage();
   } catch (error) {
     console.error("page:render:error", pageId, error);
     activeCommandScope?.destroy();
     activeCommandScope = null;
     activeController = null;
     renderFatalPageError("页面渲染失败", "页面初始化过程中出现运行时错误，请刷新或稍后重试。", "render");
-    transitionInNewPage(pageRoot, isRouteTransition);
+    enterMountedPage();
+  } finally {
+    pageRoot?.removeEventListener("page:mounted", enterMountedPage);
   }
 }
 
@@ -550,7 +494,18 @@ const scheduleBoot = () => {
     if (pendingSpaNavigation) {
       const pending = pendingSpaNavigation;
       pendingSpaNavigation = null;
-      navigateToPage(pending.pageId, pending.href);
+      if (pending.pageId === activePageId) {
+        // The latest intent can be the page that just finished mounting.
+        // Restore its URL only when a prior back/forward changed it.
+        if (!pending.fromHistory && new URL(pending.href, location.href).href !== location.href) {
+          window.history.pushState({ pageId: pending.pageId, href: pending.href }, "", pending.href);
+        }
+        setActiveNavigation(pending.pageId);
+      } else if (pending.fromHistory) {
+        navigateFromHistory(pending.pageId);
+      } else {
+        navigateToPage(pending.pageId, pending.href);
+      }
     }
   });
 };
@@ -568,13 +523,34 @@ function navigateToPage(pageId, href) {
   scheduleBoot();
 }
 
+function navigateFromHistory(pageId) {
+  spaNavigationInFlight = true;
+  document.body.dataset.page = pageId;
+  setDocumentTitleForPage(pageId);
+  scheduleBoot();
+}
+
 function requestNavigation(pageId, href = PAGE_META[pageId]?.route) {
-  if (!PAGE_META[pageId] || !href || pageId === activePageId) return;
+  if (!PAGE_META[pageId] || !href) return;
   if (spaNavigationInFlight) {
+    // The previous controller remains active until the target has mounted.
+    // A click back to it is a new intent, not a click on the current target.
+    // Conversely, clicking the target again cancels any queued detour.
+    if (pageId === document.body.dataset.page) {
+      if (new URL(href, location.href).href === location.href) {
+        pendingSpaNavigation = null;
+        setPendingNavigation(null);
+      } else {
+        pendingSpaNavigation = { pageId, href };
+        setPendingNavigation(pageId);
+      }
+      return;
+    }
     pendingSpaNavigation = { pageId, href };
     setPendingNavigation(pageId);
     return;
   }
+  if (pageId === activePageId) return;
   navigateToPage(pageId, href);
 }
 
@@ -604,7 +580,7 @@ function installSpaRouter() {
     if (!link) return;
     const pageId = link.getAttribute("data-page-link");
     if (!pageId || !pageModules[pageId]) return;
-    if (activePageId === pageId) {
+    if (activePageId === pageId && !spaNavigationInFlight) {
       event.preventDefault();
       return;
     }
@@ -617,14 +593,18 @@ function installSpaRouter() {
     const state = event.state;
     const pageId = (state && state.pageId) || document.body.dataset.page;
     if (!pageId || !pageModules[pageId]) return;
+    if (spaNavigationInFlight) {
+      // The browser already moved its history cursor. Queue the target
+      // without pushState and let the current controller finish first.
+      pendingSpaNavigation = { pageId, href: location.href, fromHistory: true };
+      setPendingNavigation(pageId);
+      return;
+    }
     if (pageId === activePageId) return;
     // A queued nav click is moot once the user navigates via back/forward —
     // clear it so the boot finally doesn't bounce back to the stale target.
     pendingSpaNavigation = null;
-    spaNavigationInFlight = true;
-    document.body.dataset.page = pageId;
-    setDocumentTitleForPage(pageId);
-    scheduleBoot();
+    navigateFromHistory(pageId);
   });
 }
 

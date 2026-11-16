@@ -40,9 +40,8 @@ export function waitForAbortableDelay(ms, signal) {
 
 /**
  * Wait for a tracked precompute task without leaving timers behind when the
- * SPA page is unmounted. Completed tasks intentionally disappear from the
- * in-memory queue, so `missing` after a known task key means "re-read the
- * published snapshot"; failures remain available as `error`.
+ * SPA page is unmounted. A completed task still requires the caller to
+ * re-read and verify the published snapshot; an unknown task is not success.
  */
 export async function waitForPrecomputeTask(taskKey, options = {}) {
   if (!taskKey) return { status: "untracked" };
@@ -59,7 +58,11 @@ export async function waitForPrecomputeTask(taskKey, options = {}) {
     if (status?.status === "error") {
       throw new Error(status.last_error || "后台数据任务失败");
     }
-    if (status?.status === "missing") return status;
+    if (status?.status === "completed") return status;
+    if (status?.status === "missing") throw new Error("后台任务状态不可用，请重试");
+    // Evidence can arrive before the expensive decision is published. Keep
+    // progress reads within the same abort scope as task polling.
+    await options.onProgress?.(status, attempt);
     await waitForAbortableDelay(intervalMs, signal);
   }
   throw new Error("后台数据任务等待超时");

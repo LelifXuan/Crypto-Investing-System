@@ -25,7 +25,7 @@ def _read(path: Path) -> str:
 
 def test_knowledge_workspace_middle_column_is_not_reading_measure_capped() -> None:
     css = _read(EDITORIAL)
-    selector = "body[data-page=\"knowledge-base\"] .knowledge-workspace {"
+    selector = 'body[data-page="knowledge-base"] .knowledge-workspace {'
     idx = css.index(selector)
     block_end = css.index("}", idx)
     block = css[idx:block_end]
@@ -43,7 +43,7 @@ def test_knowledge_workspace_middle_column_is_not_reading_measure_capped() -> No
 
 def test_knowledge_content_column_is_not_reading_measure_capped() -> None:
     css = _read(EDITORIAL)
-    selector = "body[data-page=\"knowledge-base\"] .knowledge-content-column {"
+    selector = 'body[data-page="knowledge-base"] .knowledge-content-column {'
     idx = css.index(selector)
     block_end = css.index("}", idx)
     block = css[idx:block_end]
@@ -58,9 +58,7 @@ def test_knowledge_content_column_is_not_reading_measure_capped() -> None:
         "knowledge-content-column must drop the reading-measure cap using a "
         "valid max-width value so the card grid can grow with its grid track"
     )
-    assert "max-width: 1fr" not in block, (
-        "1fr is a grid track unit, not a valid max-width value"
-    )
+    assert "max-width: 1fr" not in block, "1fr is a grid track unit, not a valid max-width value"
 
 
 def test_knowledge_guide_card_uses_shared_neutral_surface() -> None:

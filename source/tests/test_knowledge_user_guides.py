@@ -21,7 +21,10 @@ def reveal_navigation(page):
 
 def navigate_with_sidebar(page, label):
     reveal_navigation(page)
-    page.get_by_role("link", name=label, exact=True).click()
+    link = page.get_by_role("link", name=label, exact=True)
+    if label in {"知识百科", "黄金配置", "A股 ETF"} and not link.is_visible():
+        page.locator('[data-shell-action="toggle-tools"]').click()
+    link.click()
 
 
 @pytest.mark.parametrize("page_id,route", PAGES)
@@ -68,16 +71,20 @@ def test_guide_fab_content_preference_focus_and_unmount(page_id, route, width, h
         # The restored guide is readable without a navigation scrim over its content.
         capture_workbench(page, f"guide-{page_id}-{width}-ready-open")
 
-        # Palette pointer/Tab/Escape must not dismiss the guide underneath.
+        # Monitoring has no manual maintenance commands. Other pages retain
+        # actual operations; their palette must not dismiss the guide beneath.
         page.keyboard.press("Control+k")
         palette = page.get_by_role("dialog", name="工作台命令")
-        expect(palette).to_be_visible()
-        palette.get_by_role("combobox").click()
-        page.keyboard.press("Tab")
-        assert palette.evaluate("el => el.contains(document.activeElement)")
-        capture_workbench(page, f"guide-{page_id}-{width}-palette")
-        page.keyboard.press("Escape")
-        expect(palette).to_be_hidden()
+        if page_id == "monitoring-overview":
+            expect(palette).to_be_hidden()
+        else:
+            expect(palette).to_be_visible()
+            palette.get_by_role("combobox").click()
+            page.keyboard.press("Tab")
+            assert palette.evaluate("el => el.contains(document.activeElement)")
+            capture_workbench(page, f"guide-{page_id}-{width}-palette")
+            page.keyboard.press("Escape")
+            expect(palette).to_be_hidden()
         expect(panel).to_be_visible()
         assert page.evaluate("document.body.style.overflow") != "hidden"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -93,7 +100,7 @@ def test_guide_fab_content_preference_focus_and_unmount(page_id, route, width, h
             {
                 "monitoring-overview": "监控总览",
                 "btc-derivatives": "BTC 衍生品",
-                "ai-strategy": "AI 策略",
+                "ai-strategy": "机会扫描",
             }[page_id],
         )
         expect(fab).to_have_count(1)
@@ -110,4 +117,42 @@ def test_guide_fab_content_preference_focus_and_unmount(page_id, route, width, h
         expect(fab).to_have_attribute("aria-expanded", "false")
         expect(panel).to_be_hidden()
         assert errors == []
+        browser.close()
+
+
+def test_mobile_drawer_initial_focus_does_not_overwrite_guide_focus():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844}, reduced_motion="reduce")
+        install_strategy_fixture(page)
+        page.goto(f"{BASE_URL}/btc-derivatives-page")
+        fab = page.locator(".page-guide-fab")
+        expect(fab).to_have_count(1)
+        # Hold the opening frame so focus can move before initial drawer focus.
+        # Flushing it must preserve that newer intent, not focus sidebar-close.
+        page.evaluate("""() => {
+          const original = window.requestAnimationFrame;
+          window.__heldDrawerFrames = [];
+          try {
+            window.requestAnimationFrame = callback => {
+              window.__heldDrawerFrames.push(callback); return 0;
+            };
+            document.querySelector('[data-shell-action="open-nav"]').click();
+          } finally {
+            window.requestAnimationFrame = original;
+          }
+        }""")
+        # Let drawer visibility settle before moving focus, while its initial
+        # autofocus callback remains held. No arbitrary timing delay is needed.
+        expect(fab).to_be_visible()
+        fab.focus()
+        expect(fab).to_be_focused()
+        page.evaluate("""() => {
+          window.__heldDrawerFrames.forEach(callback => callback(performance.now()));
+          delete window.__heldDrawerFrames;
+        }""")
+        expect(fab).to_be_focused()
+        page.keyboard.press("Space")
+        expect(page.locator("#page-guide-panel-btc-derivatives")).to_be_visible()
+        expect(fab).to_have_attribute("aria-expanded", "true")
         browser.close()

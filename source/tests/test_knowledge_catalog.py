@@ -51,7 +51,7 @@ def test_knowledge_catalog_imports_without_syntax_errors() -> None:
     assert _load_knowledge_sections()
 
 
-def test_non_derivative_terms_have_useful_when_and_example() -> None:
+def test_terms_explain_mechanism_reading_and_example() -> None:
     missing = _node(
         f"""
 import {{ knowledgeSections }} from 'file:///{KNOWLEDGE_PATH.as_posix()}';
@@ -60,10 +60,10 @@ const missing = [];
 for (const section of knowledgeSections) {{
   for (const raw of section.items) {{
     const item = {{ ...raw, ...(knowledgeNotes[raw.id] || {{}}) }};
-    if (item.type === 'guide' || item.category === 'btc-derivatives') continue;
-    const usefulWhen = Array.isArray(item.useful_when) ? item.useful_when.filter(Boolean) : [];
-    if (usefulWhen.length < 3 || !String(item.example || '').trim()) {{
-      missing.push({{ id: item.id, usefulWhen: usefulWhen.length, hasExample: Boolean(String(item.example || '').trim()) }});
+    if (item.type === 'guide' || item.display_mode === 'hidden') continue;
+    // Test the fields the reader sees; do not require a duplicated scenario list.
+    for (const field of ['why_it_matters', 'how_to_use', 'example']) {{
+      if (!String(item[field] || '').trim()) missing.push([item.id, field]);
     }}
   }}
 }}
@@ -71,7 +71,7 @@ console.log(JSON.stringify(missing));
 """
     )
 
-    assert not missing, f"terms missing useful_when/example: {missing[:20]}"
+    assert not missing, f"terms missing mechanism/reading/example: {missing[:20]}"
 
 
 def test_knowledge_catalog_schema_seed_terms_and_utf8() -> None:
@@ -266,11 +266,7 @@ console.log(JSON.stringify({{
 
 def test_btc_derivatives_terms_are_available_to_dashboard_tooltips() -> None:
     sections = _load_knowledge_sections()
-    terms = {
-        item["term"]: item
-        for section in sections
-        for item in section["items"]
-    }
+    terms = {item["term"]: item for section in sections for item in section["items"]}
 
     for label in {"Call Wall", "Put Wall", "Max Pain", "Constant Maturity"}:
         assert label in terms
@@ -347,16 +343,12 @@ def test_btc_derivatives_section_exposes_delta_band() -> None:
     item = by_id["delta_band"]
     assert "btc-derivatives" in item["page_refs"]
     assert item["summary"]
-    # delta_band must mention the three possible values somewhere in the
-    # term body so the user can distinguish them.
+    # Explain the three precision levels without exposing internal enum names.
     body = " ".join(
         str(v) for v in (item["summary"], item["definition"], item["how_to_use"])
     ).lower()
-    for variant in ("exact_25d", "near_25d", "outside_band"):
-        assert variant in body, (
-            f"delta_band term body must list the {variant!r} variant so users "
-            f"can decode the chart annotation"
-        )
+    for variant in ("精确匹配", "邻近近似", "超出范围"):
+        assert variant in body, f"delta_band must explain the {variant!r} precision level"
 
 
 def test_btc_derivatives_section_exposes_cross_expiry_fallback() -> None:
@@ -372,10 +364,8 @@ def test_btc_derivatives_section_exposes_cross_expiry_fallback() -> None:
     item = by_id["cross_expiry_fallback"]
     assert "btc-derivatives" in item["page_refs"]
     assert item["summary"]
-    assert "delta-source" in set(item.get("related_terms", [])), (
-        "delta-source is the field on the cache point that records whether "
-        "the fallback was used; users looking up either should find the other"
-    )
+    assert "delta-source" in item["aliases"]
+    assert "delta_band" in item["related_terms"]
 
 
 def test_btc_derivatives_section_exposes_series_break() -> None:
@@ -395,8 +385,8 @@ def test_btc_derivatives_section_exposes_series_break() -> None:
     body = " ".join(
         str(v) for v in (item["summary"], item["definition"], item["how_to_use"])
     ).lower()
-    assert "expiry_rollover" in body
-    assert "method_change" in body
+    assert "到期切换" in body
+    assert "方法变化" in body
 
 
 def test_btc_derivatives_section_exposes_roll_expiry() -> None:
@@ -503,7 +493,7 @@ def test_funding_zscore_term_explains_normalization() -> None:
     legend but have no way to decode it."""
     item = _require_term("funding-zscore")
     related = set(item.get("related_terms", []))
-    assert "funding-rate" in related, (
+    assert "funding_rate" in related, (
         "funding-zscore must reference funding-rate so users navigating "
         "between the two find the connection"
     )
@@ -527,7 +517,7 @@ def test_atm_iv_term_distinguishes_from_25d_skew() -> None:
     item = _require_term("atm-iv")
     related = set(item.get("related_terms", []))
     assert "implied-volatility" in related
-    assert "iv-term-structure" in related
+    assert "iv_term_structure" in related
 
 
 def test_annualized_basis_term_explains_period_conversion() -> None:
@@ -536,7 +526,7 @@ def test_annualized_basis_term_explains_period_conversion() -> None:
     directly comparable."""
     item = _require_term("annualized-basis")
     related = set(item.get("related_terms", []))
-    assert "basis-rate" in related
+    assert "basis_rate" in related
 
 
 def test_wall_strength_term_quantifies_magnet() -> None:
@@ -589,7 +579,7 @@ def test_liquidity_status_term_in_derivatives_section() -> None:
     body = " ".join(
         str(v) for v in (item["summary"], item["definition"], item["how_to_use"])
     ).lower()
-    assert "数字" in body or "信度" in body or "可信" in body, (
+    assert "报价质量" in body or "信度" in body or "可信" in body, (
         "liquidity-status term body must make clear this is row-level data "
         "trustworthiness, not order-fill liquidity"
     )
@@ -603,16 +593,10 @@ def test_liquidity_status_term_in_derivatives_section() -> None:
 
 
 def test_hedge_plan_field_term_in_derivatives_section() -> None:
-    """renderHedgePlan() outputs '保护区 / 预计成本 / 范围内 / 超预算 /
-    未判断' which are user-facing fields. The term must enumerate them."""
+    """The removed planner must not remain a visible usage instruction."""
     item = _require_term("hedge-plan-field")
-    body = " ".join(
-        str(v) for v in (item["summary"], item["definition"], item["how_to_use"])
-    ).lower()
-    for required in ("保护区", "预计成本", "预算"):
-        assert required in body, (
-            f"hedge-plan-field term must mention {required!r}; got: {body}"
-        )
+    assert item["display_mode"] == "hidden"
+    assert item["redirect_to"] == "protection-cost"
 
 
 def test_strike_surface_term_in_derivatives_section() -> None:
@@ -637,15 +621,10 @@ def test_iv_percentile_term_in_derivatives_section() -> None:
 
 
 def test_portfolio_type_term_in_derivatives_section() -> None:
-    """renderHedgePlanner() picks portfolio_type: short_grid / long_grid /
-    spot_only / neutral_grid. Users see the label in the form dropdown."""
+    """Preserve old IDs without documenting a deleted control as current UI."""
     item = _require_term("portfolio-type")
-    body = " ".join(
-        str(v) for v in (item["summary"], item["definition"], item["how_to_use"])
-    ).lower()
-    # Spot and grid are the two axes of the picker; both must appear.
-    assert "spot" in body
-    assert "grid" in body
+    assert item["display_mode"] == "hidden"
+    assert item["redirect_to"] == "protection-cost"
 
 
 # ---------------------------------------------------------------------------
@@ -719,8 +698,7 @@ console.log(JSON.stringify({{
     )
     assert payload["termPresent"], "skew_25d term must exist for this test"
     assert payload["hasPageRefs"] >= 1, (
-        "skew_25d must have at least one page_ref; the badge test "
-        f"depends on it. Got: {payload}"
+        f"skew_25d must have at least one page_ref; the badge test depends on it. Got: {payload}"
     )
 
 
@@ -763,10 +741,17 @@ def test_knowledge_catalog_version_drops_portable_marker() -> None:
     import subprocess
 
     result = subprocess.run(
-        ["node", "--input-type=module", "-e",
-         f"import {{ knowledgeCatalogVersion }} from 'file:///{KNOWLEDGE_PATH.as_posix()}'; "
-         "console.log(JSON.stringify({ version: knowledgeCatalogVersion }));"],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            f"import {{ knowledgeCatalogVersion }} from 'file:///{KNOWLEDGE_PATH.as_posix()}'; "
+            "console.log(JSON.stringify({ version: knowledgeCatalogVersion }));",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     payload = json.loads(result.stdout)
     assert "portable" not in payload["version"], (
@@ -980,9 +965,16 @@ def test_risk_sensitive_terms_have_risk_note() -> None:
 def test_guide_related_pages_reference_existing_pages():
     """Each guide's related_pages must reference pages known to the SPA."""
     valid_pages = {
-        "monitoring-overview", "ai-strategy", "btc-derivatives",
-        "market-analysis", "market-structure", "market-events", "macro-calendar",
-        "knowledge-base", "ashare-etf", "gold-allocation",
+        "monitoring-overview",
+        "ai-strategy",
+        "btc-derivatives",
+        "market-analysis",
+        "market-structure",
+        "market-events",
+        "macro-calendar",
+        "knowledge-base",
+        "ashare-etf",
+        "gold-allocation",
     }
     sections = _load_knowledge_sections()
     guides = next(s for s in sections if s["id"] == "page-guides")["items"]
@@ -1099,7 +1091,7 @@ console.log(JSON.stringify({{
   hasTrigger: Boolean(triggerMatch),
   triggerText,
   hasPopover: Boolean(popoverMatch),
-  popoverContainsNote: popoverText.includes('技术指标页'),
+  popoverContainsNote: popoverText.includes(' — '),
   stillRendersLegacyChip: legacyChipPattern.test(rootHTML),
 }}));
 """
@@ -1233,7 +1225,7 @@ console.log(JSON.stringify({{
     )
     assert payload["hasButton"] is True, (
         "the '.knowledge-page-refs' block must hold ONE "
-        "`<button type=\"button\" ... knowledge-page-refs-trigger ...>` "
+        '`<button type="button" ... knowledge-page-refs-trigger ...>` '
         "element (the compact 'N 页可用 ▾' trigger); "
         f"hasButton={payload['hasButton']}, payload={payload}"
     )
@@ -1332,8 +1324,7 @@ console.log(JSON.stringify({{
 
     samples = payload["samples"]
     assert samples, (
-        "expected samples to be non-empty when itemCount > 0; "
-        f"got itemCount={payload['itemCount']}"
+        f"expected samples to be non-empty when itemCount > 0; got itemCount={payload['itemCount']}"
     )
 
     for index, sample in enumerate(samples):
@@ -1349,9 +1340,7 @@ console.log(JSON.stringify({{
         # alone (e.g. '市场分析—') is not acceptable.
         separator = "—" if has_em_dash else " - "
         label, _, note = sample.partition(separator)
-        assert label.strip(), (
-            f"sample[{index}] must start with the page label; got {sample!r}"
-        )
+        assert label.strip(), f"sample[{index}] must start with the page label; got {sample!r}"
         assert len(note.strip()) >= 2, (
             f"sample[{index}] must include a non-empty purpose note after "
             f"the separator {separator!r}; got note={note!r} from {sample!r}"

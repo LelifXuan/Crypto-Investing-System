@@ -1,14 +1,8 @@
-"""Regression guards for the UI3 interaction audit round (2026-10-02).
+"""UI3 API facade guard and retirement of event management controls.
 
-Finding: the market-events freeze/unfreeze buttons called a non-existent
-``api.request`` method — the action silently failed every time (TypeError
-swallowed into console.error) with no visible feedback. Fixed by routing the
-calls through ``requestJson`` and surfacing failures as a transient status
-note. The guard also pins the general contract: page modules must not call
-non-existent API facade members.
-
-Usage of the new audit tooling:
-    python tests/ui3_interaction_audit.py --pages market-events
+The 2026-10-02 audit fixed undefined api.request calls in freeze controls.
+The 2026-10-26 reading flow retires those controls while keeping stored facts;
+the general guard against non-existent facade methods remains in force.
 """
 
 from __future__ import annotations
@@ -23,25 +17,19 @@ STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 STATIC_JS = sorted((ROOT / "app/static").rglob("*.js"))
 
 
-def test_freeze_unfreeze_uses_request_json_facade() -> None:
-    """冻结/解冻必须走真实存在的 requestJson，不得调用 api.request。"""
-    assert "requestJson(`/market-events/${eventId}/unfreeze`" in EVENTS_JS
-    assert "requestJson(`/market-events/${eventId}/freeze`" in EVENTS_JS
-    assert "api.request(" not in EVENTS_JS, (
-        "market_events.js must not call api.request — the API facade exposes "
-        "requestJson(), and api.request is undefined (regression 2026-10-02)."
-    )
+def test_events_page_has_no_freeze_write_flow_or_undefined_facade() -> None:
+    """News reading has no per-event management operations."""
+    assert "event-freeze-btn" not in EVENTS_JS
+    assert "/unfreeze" not in EVENTS_JS and "/freeze" not in EVENTS_JS
+    assert "api.request(" not in EVENTS_JS
 
 
-def test_freeze_failure_is_user_visible() -> None:
-    """冻结/解冻失败必须可感知：瞬态错误提示 + role=status + 按钮恢复。"""
-    assert "events-freeze-error-note" in EVENTS_JS
-    assert 'note.setAttribute("role", "status")' in EVENTS_JS
-    assert "冻结失败，请稍后重试。" in EVENTS_JS
-    assert "解冻失败，请稍后重试。" in EVENTS_JS
-    # finally must re-enable the button so a failed click doesn't stick
-    assert "btn.disabled = false;" in EVENTS_JS
-    assert ".events-freeze-error-note" in STYLES
+def test_stored_freeze_facts_remain_without_management_error_ui() -> None:
+    """Retiring controls does not overwrite the existing event fact."""
+    assert "is_frozen" in EVENTS_JS
+    assert "events-freeze-error-note" not in EVENTS_JS
+    assert "冻结失败，请稍后重试。" not in EVENTS_JS
+    assert "解冻失败，请稍后重试。" not in EVENTS_JS
 
 
 def test_no_page_module_calls_undefined_api_member() -> None:
@@ -61,7 +49,4 @@ def test_no_page_module_calls_undefined_api_member() -> None:
         for method in re.findall(r"\bapi\.(\w+)\s*\(", text):
             if method not in defined:
                 broken.append(f"{fpath.name}: api.{method}()")
-    assert not broken, (
-        "page modules call API facade methods that do not exist: "
-        f"{broken}"
-    )
+    assert not broken, f"page modules call API facade methods that do not exist: {broken}"

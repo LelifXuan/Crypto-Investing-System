@@ -21,9 +21,9 @@ def test_data_source_status_card_names_btc_endpoint_explicitly():
 
 
 def test_backend_proxy_card_copy_is_labeled_context_only():
-    text = (
-        ROOT / "app/services/strategy_unified/direction_resolution.py"
-    ).read_text(encoding="utf-8")
+    text = (ROOT / "app/services/strategy_unified/direction_resolution.py").read_text(
+        encoding="utf-8"
+    )
     assert "BTC 市场代理上下文：仅供市场环境参考，不参与本资产方向判定。" in text
     assert "asset_scope" in text
     service = (ROOT / "app/services/strategy_unified/unified_service.py").read_text(
@@ -37,9 +37,9 @@ def test_backend_proxy_card_copy_is_labeled_context_only():
 
 
 def test_no_default_asset_lens_on_generic_signal():
-    text = (
-        ROOT / "app/services/strategy_unified/direction_resolution.py"
-    ).read_text(encoding="utf-8")
+    text = (ROOT / "app/services/strategy_unified/direction_resolution.py").read_text(
+        encoding="utf-8"
+    )
     # The generic ModuleSignal must not default to any asset lens; only the
     # BTC-specific derivatives builder may declare the BTC lens explicitly.
     assert 'asset_lens: str = ""' in text

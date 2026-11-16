@@ -19,6 +19,7 @@ Usage:
   python tests/ui3_interaction_audit.py --pages monitoring-overview
   BASE_URL=http://127.0.0.1:8002 python tests/ui3_interaction_audit.py
 """
+
 from __future__ import annotations
 
 import argparse
@@ -154,7 +155,10 @@ def main() -> int:
         page_errors: list[str] = []
         console_errors: list[str] = []
         page.on("pageerror", lambda e: page_errors.append(f"{page.url}: {e}"))
-        page.on("console", lambda m: console_errors.append(f"{page.url}: {m.text}") if m.type == "error" else None)
+        page.on(
+            "console",
+            lambda m: console_errors.append(f"{page.url}: {m.text}") if m.type == "error" else None,
+        )
 
         shot_count = 0
 
@@ -194,13 +198,17 @@ def main() -> int:
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(350)
                 if page.locator("#strategy-detail-panel:visible").count():
-                    page.locator("#strategy-detail-panel [data-close], #strategy-detail-panel .strategy-detail-close").first.click(timeout=1500)
+                    page.locator(
+                        "#strategy-detail-panel [data-close], #strategy-detail-panel .strategy-detail-close"
+                    ).first.click(timeout=1500)
                     page.wait_for_timeout(300)
             if page.url.rstrip("/") != page_url.rstrip("/"):
                 page.goto(page_url, wait_until="domcontentloaded")
                 page.wait_for_timeout(SETTLE_MS)
                 return
-            page.evaluate("window.scrollTo(0, arguments0 || 0)".replace("arguments0", str(int(prev_scroll))))
+            page.evaluate(
+                "window.scrollTo(0, arguments0 || 0)".replace("arguments0", str(int(prev_scroll)))
+            )
 
         for pid, route in pages.items():
             page_url = f"{BASE}{route}"
@@ -264,7 +272,9 @@ def main() -> int:
                     before_panels = visible_panels()
                     before_style = el.evaluate(STYLE_JS)
                     before_pop = hover_popover_count()
-                    before_html = page.evaluate("document.getElementById('page-root')?.innerHTML.length || 0")
+                    before_html = page.evaluate(
+                        "document.getElementById('page-root')?.innerHTML.length || 0"
+                    )
                     # disabled controls never dispatch clicks — record and skip
                     disabled_ctl = el.evaluate(
                         "el => el.disabled === true || el.getAttribute('aria-disabled') === 'true'"
@@ -323,13 +333,19 @@ def main() -> int:
                         after_panels = visible_panels()
                         aria_after = None
                         try:
-                            aria_after = page.locator(cand["path"]).first.get_attribute("aria-expanded")
+                            aria_after = page.locator(cand["path"]).first.get_attribute(
+                                "aria-expanded"
+                            )
                         except Exception:
                             pass
-                        after_html = page.evaluate("document.getElementById('page-root')?.innerHTML.length || 0")
+                        after_html = page.evaluate(
+                            "document.getElementById('page-root')?.innerHTML.length || 0"
+                        )
                         scroll_moved = abs(page.evaluate("window.scrollY") - scroll_before) > 8
                         url_moved = page.url.rstrip("/") != url_before.rstrip("/")
-                        same_page_url = page.url.split("?")[0].rstrip("/") == url_before.split("?")[0].rstrip("/")
+                        same_page_url = page.url.split("?")[0].rstrip("/") == url_before.split("?")[
+                            0
+                        ].rstrip("/")
                         # panels take priority over URL moves: the workbench
                         # writes inspect= state into the URL when opening the
                         # inspector, which is still an inspector-opened click.
@@ -375,7 +391,11 @@ def main() -> int:
                             entry["outcome"] = "navigation"
                         elif url_moved:
                             entry["outcome"] = "url-state-updated"
-                        elif aria_before is not None and aria_after is not None and aria_before != aria_after:
+                        elif (
+                            aria_before is not None
+                            and aria_after is not None
+                            and aria_before != aria_after
+                        ):
                             entry["outcome"] = "disclosure-toggled"
                         elif scroll_moved:
                             entry["outcome"] = "scroll-action"
@@ -387,7 +407,11 @@ def main() -> int:
                     # issue detection: any error since err_before
                     new_errors = (len(page_errors) + len(console_errors)) - err_before
                     if new_errors:
-                        last = (page_errors + console_errors)[-1] if (page_errors or console_errors) else "unknown error"
+                        last = (
+                            (page_errors + console_errors)[-1]
+                            if (page_errors or console_errors)
+                            else "unknown error"
+                        )
                         entry["issues"] = [last]
                         issues += 1
                         err_before = len(page_errors) + len(console_errors)
@@ -416,6 +440,7 @@ def main() -> int:
             drawer_results: list[dict] = []
             if pid == "ai-strategy":
                 err_before = len(page_errors) + len(console_errors)
+
                 def open_drawer():
                     cell = page.locator(".scan-cell").first
                     cell.scroll_into_view_if_needed()
@@ -465,7 +490,9 @@ def main() -> int:
                                 f"{ctrl['tag']}:has-text('{(ctrl['text'][:20] or ctrl['tag']).replace(chr(39), '')}')"
                             )
                             if not target.count():
-                                target = page.locator(f"#strategy-detail-panel {ctrl['tag']}").nth(i)
+                                target = page.locator(f"#strategy-detail-panel {ctrl['tag']}").nth(
+                                    i
+                                )
                             if not target.count():
                                 entry["outcome"] = "skipped-not-found"
                                 drawer_results.append(entry)
@@ -474,9 +501,13 @@ def main() -> int:
                             el2.scroll_into_view_if_needed(timeout=1500)
                             box2 = el2.bounding_box()
                             if box2:
-                                page.mouse.move(box2["x"] + box2["width"] / 2, box2["y"] + box2["height"] / 2)
+                                page.mouse.move(
+                                    box2["x"] + box2["width"] / 2, box2["y"] + box2["height"] / 2
+                                )
                                 page.wait_for_timeout(300)
-                                page.mouse.click(box2["x"] + box2["width"] / 2, box2["y"] + box2["height"] / 2)
+                                page.mouse.click(
+                                    box2["x"] + box2["width"] / 2, box2["y"] + box2["height"] / 2
+                                )
                                 page.wait_for_timeout(800)
                             entry["outcome"] = "clicked"
                             tested += 1
@@ -525,7 +556,9 @@ def main() -> int:
     )
     print(json.dumps(report["summary"], ensure_ascii=False))
     for pid, data in report["pages"].items():
-        print(f"{pid}: tested={data['tested']} issues={data['issues']} overflow={data['horizontalOverflow']}")
+        print(
+            f"{pid}: tested={data['tested']} issues={data['issues']} overflow={data['horizontalOverflow']}"
+        )
     return 0
 
 

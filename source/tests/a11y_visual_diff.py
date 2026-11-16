@@ -17,6 +17,7 @@ Usage:
   python tests/a11y_visual_diff.py --pages monitoring-overview,market-analysis
   python tests/a11y_visual_diff.py --threshold-ssim 0.93 --threshold-pixel 0.03
 """
+
 from __future__ import annotations
 
 import argparse
@@ -154,12 +155,12 @@ def compute_ssim(img_a: Image.Image, img_b: Image.Image) -> float:
     mu_a = convolve(a, window, mode="reflect")
     mu_b = convolve(b, window, mode="reflect")
 
-    mu_a_sq = mu_a ** 2
-    mu_b_sq = mu_b ** 2
+    mu_a_sq = mu_a**2
+    mu_b_sq = mu_b**2
     mu_ab = mu_a * mu_b
 
-    sigma_a_sq = convolve(a ** 2, window, mode="reflect") - mu_a_sq
-    sigma_b_sq = convolve(b ** 2, window, mode="reflect") - mu_b_sq
+    sigma_a_sq = convolve(a**2, window, mode="reflect") - mu_a_sq
+    sigma_b_sq = convolve(b**2, window, mode="reflect") - mu_b_sq
     sigma_ab = convolve(a * b, window, mode="reflect") - mu_ab
 
     ssim_map = ((2 * mu_ab + C1) * (2 * sigma_ab + C2)) / (
@@ -172,7 +173,7 @@ def compute_ssim(img_a: Image.Image, img_b: Image.Image) -> float:
 def _gaussian_window(size: int, sigma: float) -> np.ndarray:
     """Create a 2D Gaussian kernel."""
     x = np.arange(size) - size // 2
-    g1 = np.exp(-(x ** 2) / (2 * sigma ** 2))
+    g1 = np.exp(-(x**2) / (2 * sigma**2))
     g2d = np.outer(g1, g1)
     return g2d / g2d.sum()
 
@@ -285,11 +286,13 @@ def main(argv: list[str]) -> int:
             ok = capture_screenshot(pid, PAGE_ROUTES[pid], out)
             tag = "OK" if ok else "WARN"
             print(f"{tag} → {out.relative_to(REPO_ROOT)}")
-            report["results"].append({
-                "page_id": pid,
-                "action": "baseline-captured",
-                "content_detected": ok,
-            })
+            report["results"].append(
+                {
+                    "page_id": pid,
+                    "action": "baseline-captured",
+                    "content_detected": ok,
+                }
+            )
     else:
         print(f"[diff] comparing {len(page_ids)} pages against baselines...")
         print(f"  thresholds: SSIM >= {args.threshold_ssim}, pixel_diff <= {args.threshold_pixel}")
@@ -308,7 +311,11 @@ def main(argv: list[str]) -> int:
         pass_count = sum(1 for r in report["results"] if r.get("verdict") == "PASS")
         warn_count = sum(1 for r in report["results"] if r.get("verdict") == "WARN")
         fail_count = sum(1 for r in report["results"] if r.get("verdict") == "FAIL")
-        no_base = sum(1 for r in report["results"] if r.get("verdict") in ("no-baseline", "captured-no-baseline"))
+        no_base = sum(
+            1
+            for r in report["results"]
+            if r.get("verdict") in ("no-baseline", "captured-no-baseline")
+        )
         report["summary"] = {
             "total": len(report["results"]),
             "pass": pass_count,
@@ -318,7 +325,9 @@ def main(argv: list[str]) -> int:
         }
         print()
         print("=" * 60)
-        print(f"visual diff: {pass_count} PASS, {warn_count} WARN, {fail_count} FAIL, {no_base} no-baseline")
+        print(
+            f"visual diff: {pass_count} PASS, {warn_count} WARN, {fail_count} FAIL, {no_base} no-baseline"
+        )
         print("=" * 60)
 
     out_log = SCREENSHOT_DIR / "visual_diff_report.json"

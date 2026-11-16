@@ -4,6 +4,7 @@ Captures fullPage screenshots + objective DOM metrics for every route,
 supplementary viewports for key pages, drawer interaction, cold-start state,
 and the three decision journeys. Writes audit-artifacts/<...>.png + metrics.json.
 """
+
 import json
 import os
 import time
@@ -27,8 +28,14 @@ ROUTES = {
     "ai-strategy": "/strategy-page",
     "gold-allocation": "/gold-allocation-page",
 }
-KEY_PAGES = {"monitoring-overview", "ai-strategy", "market-analysis",
-             "market-structure", "btc-derivatives", "gold-allocation"}
+KEY_PAGES = {
+    "monitoring-overview",
+    "ai-strategy",
+    "market-analysis",
+    "market-structure",
+    "btc-derivatives",
+    "gold-allocation",
+}
 metrics = {}
 errors_global = []
 
@@ -179,7 +186,8 @@ with sync_playwright() as p:
         page.wait_for_timeout(4000)
         journey["A2_strategy_url"] = page.url
         journey["A2_selection_kept"] = page.evaluate(
-            "document.querySelector('#app-page-title')?.textContent || ''")
+            "document.querySelector('#app-page-title')?.textContent || ''"
+        )
         snapshot(page, "journey/A2-strategy-from-monitoring")
     except Exception as exc:
         journey["A_error"] = str(exc)
@@ -223,5 +231,5 @@ with sync_playwright() as p:
 (OUT / "metrics.json").write_text(
     json.dumps(metrics, ensure_ascii=False, indent=1), encoding="utf-8"
 )
-print("captured:", len(list(OUT.rglob('*.png'))), "screenshots")
+print("captured:", len(list(OUT.rglob("*.png"))), "screenshots")
 print("pageerrors:", len(errors_global))

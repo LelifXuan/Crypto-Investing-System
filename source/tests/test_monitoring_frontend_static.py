@@ -39,8 +39,7 @@ def test_monitoring_js_old_card_titles_not_used_as_primary() -> None:
     block = content[start:end]
     for label in OLD_PRIMARY_LABELS:
         assert label not in block, (
-            f"Old label {label!r} still appears as primary card title in "
-            "renderTerminalSummary()."
+            f"Old label {label!r} still appears as primary card title in renderTerminalSummary()."
         )
 
 
@@ -75,7 +74,7 @@ def test_monitoring_surfaces_have_clear_vertical_separation() -> None:
     # section spacing is owned by the page-root 24px gap. The diff shell
     # rule must exist but must not re-add stacked margin.
     idx = content.index(diff_shell_selector)
-    block = content[idx:content.index("}", idx)]
+    block = content[idx : content.index("}", idx)]
     assert "margin-top: 0" in block or "margin-top" not in block
 
 

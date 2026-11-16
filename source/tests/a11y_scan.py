@@ -20,6 +20,7 @@ Usage:
   python tests/a11y_scan.py --pages monitoring-overview,market-analysis
   python tests/a11y_scan.py --threshold-contrast 4.5
 """
+
 from __future__ import annotations
 
 import argparse
@@ -74,7 +75,7 @@ def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
         hex_color = "".join(c * 2 for c in hex_color)
     if len(hex_color) != 6:
         return (0, 0, 0)
-    return tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+    return tuple(int(hex_color[i : i + 2], 16) for i in (0, 2, 4))
 
 
 def parse_color(color_str: str) -> tuple[int, int, int, float] | None:
@@ -87,7 +88,7 @@ def parse_color(color_str: str) -> tuple[int, int, int, float] | None:
         return (*rgb, 1.0)
 
     # rgb() / rgba()
-    m = re.match(r'rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)', color_str)
+    m = re.match(r"rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)", color_str)
     if m:
         r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
         a = float(m.group(4)) if m.group(4) else 1.0
@@ -98,6 +99,7 @@ def parse_color(color_str: str) -> tuple[int, int, int, float] | None:
 
 def relative_luminance(r: int, g: int, b: int) -> float:
     """Compute WCAG relative luminance."""
+
     def linearize(c: float) -> float:
         c = c / 255.0
         return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -135,11 +137,13 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
     }""")
     for img in img_results:
         if not img["hasAlt"]:
-            findings.append({
-                "check": "img-alt",
-                "severity": "FAIL",
-                "detail": f"<img> missing alt: {img['src']}",
-            })
+            findings.append(
+                {
+                    "check": "img-alt",
+                    "severity": "FAIL",
+                    "detail": f"<img> missing alt: {img['src']}",
+                }
+            )
 
     # 2. Check all <button> for accessible text
     btn_results = page.evaluate("""() => {
@@ -152,11 +156,13 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
     }""")
     for btn in btn_results:
         if not btn["text"] and not btn["hasAriaLabel"]:
-            findings.append({
-                "check": "button-text",
-                "severity": "WARN",
-                "detail": "<button> with no visible text or aria-label",
-            })
+            findings.append(
+                {
+                    "check": "button-text",
+                    "severity": "WARN",
+                    "detail": "<button> with no visible text or aria-label",
+                }
+            )
 
     # 3. Check heading hierarchy
     heading_results = page.evaluate("""() => {
@@ -167,21 +173,25 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
     }""")
     if heading_results:
         if heading_results[0] != 1:
-            findings.append({
-                "check": "heading-hierarchy",
-                "severity": "WARN",
-                "detail": f"First heading is h{heading_results[0]}, not h1",
-            })
-        for i in range(1, len(heading_results)):
-            if heading_results[i] > heading_results[i - 1] + 1:
-                findings.append({
+            findings.append(
+                {
                     "check": "heading-hierarchy",
                     "severity": "WARN",
-                    "detail": (
-                        f"Skipped heading level: h{heading_results[i - 1]} "
-                        f"→ h{heading_results[i]}"
-                    ),
-                })
+                    "detail": f"First heading is h{heading_results[0]}, not h1",
+                }
+            )
+        for i in range(1, len(heading_results)):
+            if heading_results[i] > heading_results[i - 1] + 1:
+                findings.append(
+                    {
+                        "check": "heading-hierarchy",
+                        "severity": "WARN",
+                        "detail": (
+                            f"Skipped heading level: h{heading_results[i - 1]} "
+                            f"→ h{heading_results[i]}"
+                        ),
+                    }
+                )
 
     # 4. Check color contrast on text elements
     # Fix: walk up DOM to find actual rendered background (not transparent)
@@ -264,11 +274,13 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
         if ratio < threshold:
             low_contrast_count += 1
             if low_contrast_count <= 5:  # report first 5
-                findings.append({
-                    "check": "color-contrast",
-                    "severity": "WARN",
-                    "detail": f"Contrast {ratio:.1f}:1 < {threshold}:1 — '{item['text'][:20]}'",
-                })
+                findings.append(
+                    {
+                        "check": "color-contrast",
+                        "severity": "WARN",
+                        "detail": f"Contrast {ratio:.1f}:1 < {threshold}:1 — '{item['text'][:20]}'",
+                    }
+                )
 
     # 5. Check form labels
     form_results = page.evaluate("""() => {
@@ -288,11 +300,13 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
             and not inp["hidden"]
             and inp["type"] not in ("hidden", "submit", "button")
         ):
-            findings.append({
-                "check": "form-label",
-                "severity": "WARN",
-                "detail": f"<input type={inp['type']}> missing label (id={inp['id']})",
-            })
+            findings.append(
+                {
+                    "check": "form-label",
+                    "severity": "WARN",
+                    "detail": f"<input type={inp['type']}> missing label (id={inp['id']})",
+                }
+            )
 
     # 6. Check aria-* on interactive elements
     aria_results = page.evaluate("""() => {
@@ -302,11 +316,13 @@ def scan_page(page, page_id: str, threshold_contrast: float) -> dict:
       return interactive.length;
     }""")
     if aria_results == 0:
-        findings.append({
-            "check": "aria-usage",
-            "severity": "WARN",
-            "detail": "No ARIA attributes found on any element",
-        })
+        findings.append(
+            {
+                "check": "aria-usage",
+                "severity": "WARN",
+                "detail": "No ARIA attributes found on any element",
+            }
+        )
 
     # 7. Check focus-visible styles (static check on CSS)
     # This is done once globally, not per-page
@@ -335,27 +351,36 @@ def check_css_a11y_static() -> list[dict]:
 
     # Check for prefers-reduced-motion
     if "prefers-reduced-motion" not in css_text:
-        findings.append({
-            "check": "reduced-motion",
-            "severity": "FAIL",
-            "detail": "No @media (prefers-reduced-motion) rule in styles.css",
-        })
+        findings.append(
+            {
+                "check": "reduced-motion",
+                "severity": "FAIL",
+                "detail": "No @media (prefers-reduced-motion) rule in styles.css",
+            }
+        )
     else:
         # Check if it actually disables animations
         if "animation: 0.01ms" not in css_text and "animation: none" not in css_text:
-            findings.append({
-                "check": "reduced-motion",
-                "severity": "WARN",
-                "detail": "prefers-reduced-motion rule exists but may not fully disable animations",
-            })
+            findings.append(
+                {
+                    "check": "reduced-motion",
+                    "severity": "WARN",
+                    "detail": (
+                        "prefers-reduced-motion rule exists "  # Preserve the full diagnostic.
+                        "but may not fully disable animations"
+                    ),
+                }
+            )
 
     # Check for :focus-visible styles
     if ":focus-visible" not in css_text and ":focus" not in css_text:
-        findings.append({
-            "check": "focus-visible",
-            "severity": "WARN",
-            "detail": "No :focus-visible or :focus styles defined",
-        })
+        findings.append(
+            {
+                "check": "focus-visible",
+                "severity": "WARN",
+                "detail": "No :focus-visible or :focus styles defined",
+            }
+        )
 
     return findings
 

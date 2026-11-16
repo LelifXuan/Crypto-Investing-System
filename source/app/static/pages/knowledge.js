@@ -3,6 +3,7 @@ import {
   knowledgeCatalogVersion,
   knowledgeLevelFilters,
   knowledgeSections,
+  normalizeKnowledgeQuery,
 } from "../core/knowledge.js";
 import { escapeHtml, knowledgeTooltip, setRoot } from "../core/dom.js";
 import { mountDropdown } from "../ui/dropdown.js";
@@ -31,11 +32,18 @@ const HIDDEN_KNOWLEDGE_TAGS = new Set([
 let isMounted = false;
 let hashListenerInstalled = false;
 let searchTimer = null;
+let highlightTimer = null;
+let highlightedCard = null;
 // 挂载时保存的渲染上下文:unmount 时用于拆除。
 let activeRoot = null;
+let renderRevision = 0;
+let sectionDropdown = null;
+let levelDropdown = null;
 
 function visibleKnowledgeTags(item) {
-  const tags = [item.family, ...(item.tags || [])].filter(Boolean);
+  // Reading level is useful beside the title; internal families such as
+  // options-history and macro-liquidity are implementation metadata.
+  const tags = [{ basic: "基础", intermediate: "进阶", advanced: "高级" }[item.level], ...(item.tags || [])].filter(Boolean);
   return [...new Set(tags.map((tag) => String(tag).trim()).filter(Boolean))]
     .filter((tag) => !HIDDEN_KNOWLEDGE_TAGS.has(String(tag).toLowerCase()))
     .slice(0, 3);
@@ -56,14 +64,14 @@ const state = {
 };
 
 // Catalog 是静态 import 的：摊平一次，后续筛选与术语索引直接复用，
-// 避免每次渲染都重新 flatMap 146 项。
+// 避免每次渲染都重新摊平整个目录。
 const ALL_ITEMS = mergedSections.flatMap((section) =>
   section.items.map((item) => ({ ...item, section_id: section.id, section_title: section.title })),
 );
 const ITEM_BY_ID = new Map(ALL_ITEMS.map((item) => [String(item.id), item]));
 
 function normalize(value) {
-  return String(value || "").trim().toLowerCase();
+  return normalizeKnowledgeQuery(value);
 }
 
 function allItems() {
@@ -114,12 +122,11 @@ function renderSectionsHtml(sections) {
     .map((section) => {
       // collapsedSections 持有"用户已展开过的章节 id" — 默认 Set 为空,所以
       // 所有章节首屏默认折叠。
-      const isOpen = state.collapsedSections.has(section.id);
+      const isOpen = Boolean(normalize(state.query)) || state.collapsedSections.has(section.id);
       return `
       <section class="knowledge-section-card ${isOpen ? "is-open" : "is-collapsed"}" id="section-${escapeHtml(section.id)}">
         <header class="knowledge-section-header">
           <div class="knowledge-section-heading">
-            <p class="eyebrow">${escapeHtml(section.id.toUpperCase())}</p>
             <h2>${escapeHtml(section.title)}</h2>
           </div>
           <div class="knowledge-section-controls">
@@ -261,14 +268,10 @@ function updateMetrics() {
   const key = [knowledgeCatalogVersion, ALL_ITEMS.length, visibleTerms, state.query].join("|");
   if (metricsEl.dataset.metricsKey === key) return;
   metricsEl.dataset.metricsKey = key;
-  metricsEl.innerHTML = `
-    <span><small>目录版本</small><strong>${escapeHtml(knowledgeCatalogVersion)}</strong></span>
-    <span><small>全部条目</small><strong>${ALL_ITEMS.filter((item) => item.display_mode !== "hidden").length}</strong></span>
-    <span><small>当前匹配</small><strong>${visibleTerms}</strong></span>
-  `;
+  metricsEl.textContent = `${visibleTerms} 项`;
 }
 
-function updateKnowledgeContent() {
+function updateKnowledgeContent({ immediate = false } = {}) {
   const sections = filteredSections();
   updateMetrics();
 
@@ -276,12 +279,17 @@ function updateKnowledgeContent() {
   if (contentEl) {
     // rAF:同步 146 卡重渲染不阻塞触发的 input/change 事件。
     const html = renderSectionsHtml(sections);
-    if (typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(() => {
-        contentEl.innerHTML = html;
-      });
-    } else {
+    const revision = ++renderRevision;
+    const apply = () => {
+      // A delayed filter render must not overwrite newer hash navigation or a
+      // different SPA page after unmount.
+      if (revision !== renderRevision || !isMounted) return;
       contentEl.innerHTML = html;
+    };
+    if (!immediate && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(apply);
+    } else {
+      apply();
     }
   }
 }
@@ -360,7 +368,8 @@ function renderGuideCard(item) {
 // must not appear in the rendered knowledge-page DOM, as enforced by
 // tests/test_knowledge_catalog.py::test_knowledge_page_remounts_when_spa_dom_belongs_to_previous_page).
 const KNOWLEDGE_PAGE_LABEL = {
-  "market-analysis": "市场分析",
+  "research-workbench": "研究工作台",
+  "market-analysis": "技术指标",
   "market-structure": "形态结构",
   "ai-strategy": "AI 策略",
   "monitoring-overview": "监控总览",
@@ -372,6 +381,7 @@ const KNOWLEDGE_PAGE_LABEL = {
   "btc-derivatives": "BTC 衍生品",
 };
 const KNOWLEDGE_PAGE_NOTE = {
+  "research-workbench": "主次周期 / 触发与失效 / 研究证据",
   "market-analysis": "技术指标页",
   "market-structure": "摆动 / 突破 / 回踩",
   "ai-strategy": "信号 / 风险 / 决策",
@@ -422,26 +432,31 @@ function renderPageRefsBadge(item) {
 }
 
 function renderTermBody(item) {
+  const references = (item.references || [])
+    .filter((reference) => /^https:\/\//.test(reference.url))
+    .map((reference) => `<a href="${escapeHtml(reference.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(reference.title)}</a>`)
+    .join(" · ");
   const related = (item.related_terms || [])
     .slice(0, 5)
     .map((term) => {
       const target = findKnowledgeTerm(term);
       return target
-        ? `<a class="status-chip chip-neutral" href="#${escapeHtml(target.id)}">${escapeHtml(term)}</a>`
+        ? `<a class="status-chip chip-neutral" href="#${escapeHtml(target.id)}">${escapeHtml(target.term)}</a>`
         : "";
     })
     .filter(Boolean)
     .join("");
   return `<div class="knowledge-body">
-        ${renderField("定义", item.definition)}
+        ${item.definition === item.summary ? "" : renderField("含义", item.definition)}
         ${renderField("为什么重要", item.why_it_matters)}
         ${renderField("公式 / 口径", item.formula)}
-        ${renderField("如何使用", item.how_to_use)}
-        ${renderField("适用场景", item.useful_when)}
+        ${renderField("怎么看", item.how_to_use)}
+        ${Array.isArray(item.useful_when) && item.useful_when.length === 1 && item.useful_when[0] === item.how_to_use ? "" : renderField("适用场景", item.useful_when)}
         ${renderField("关键阈值", item.thresholds)}
-        ${renderField("风险提示", item.risk_note)}
+        ${renderField("容易误读", item.risk_note)}
         ${renderField("示例", item.example)}
         ${related ? `<div class="knowledge-field"><strong>相关术语</strong><div class="knowledge-chip-row">${related}</div></div>` : ""}
+        ${references ? `<div class="knowledge-field"><strong>参考来源</strong><p>${references}</p></div>` : ""}
       </div>`;
 }
 
@@ -452,18 +467,20 @@ function renderTermCard(item) {
     <article class="knowledge-item-card ${isCompact ? "is-compact" : ""}" id="${escapeHtml(item.id)}">
       <div class="list-card-head">
         <div class="knowledge-entry-copy">
-          <strong>${escapeHtml(item.term)}</strong>
+          <div class="knowledge-entry-heading">
+            <strong>${escapeHtml(item.term)}</strong>
+            <div class="knowledge-card-actions">
+              ${renderPageRefsBadge(item)}
+              ${isCompact ? "" : `<button class="ghost-button knowledge-toggle-button" data-toggle-knowledge="#${escapeHtml(item.id)}" aria-expanded="false">
+                <span data-toggle-label>阅读</span>
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5 6 3 3 3-3"/></svg>
+              </button>`}
+            </div>
+          </div>
           ${item.summary ? `<p class="knowledge-card-summary">${escapeHtml(item.summary)}</p>` : ""}
           <div class="knowledge-meta-row">
             ${renderTags(tags)}
           </div>
-        </div>
-        <div class="knowledge-card-actions">
-          ${renderPageRefsBadge(item)}
-          ${isCompact ? "" : `<button class="ghost-button knowledge-toggle-button" data-toggle-knowledge="#${escapeHtml(item.id)}" aria-expanded="false">
-            <span data-toggle-label>阅读</span>
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5 6 3 3 3-3"/></svg>
-          </button>`}
         </div>
       </div>
     </article>
@@ -486,18 +503,35 @@ function openTermCard(card) {
 }
 
 function focusHashTarget() {
-  const rawHash = decodeURIComponent(window.location.hash || "").replace(/^#/, "");
+  let rawHash;
+  try {
+    rawHash = decodeURIComponent(window.location.hash || "").replace(/^#/, "");
+  } catch {
+    return; // A malformed pasted URL must not break the reference page.
+  }
   if (!rawHash) return;
+  window.clearTimeout(searchTimer);
+  searchTimer = null;
   // 章节跳转(#section-xxx 来自左侧导航):直接展开该章节并滚动到标题,
   // 不进入 openTermCard() 流程(那个是术语卡片用的)。
   if (rawHash.startsWith("section-")) {
     const sectionId = rawHash.slice("section-".length);
+    if (!mergedSections.some((section) => section.id === sectionId)) return;
+    ensureTargetVisible(rawHash);
     expandSection(sectionId);
     const sectionEl = document.getElementById(rawHash);
     if (sectionEl) {
-      window.requestAnimationFrame(() => sectionEl.scrollIntoView({ behavior: "smooth", block: "start" }));
+      window.requestAnimationFrame(() => {
+        if (isMounted && document.getElementById(rawHash) === sectionEl) sectionEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     }
     return;
+  }
+  const target = findKnowledgeTerm(rawHash);
+  if (!target) return;
+  if (rawHash !== target.id) {
+    rawHash = target.id;
+    window.history?.replaceState(null, "", `#${encodeURIComponent(rawHash)}`);
   }
   // If the target card is not in the DOM (filter hid it), clear
   // the filter so the card becomes visible. Without this, related-
@@ -512,9 +546,16 @@ function focusHashTarget() {
   openTermCard(card);
   card.classList.remove("knowledge-highlight");
   window.requestAnimationFrame(() => {
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (!isMounted || document.getElementById(rawHash) !== card) return;
+    card.scrollIntoView({ behavior: "smooth", block: "start" });
+    highlightedCard?.classList.remove("knowledge-highlight");
+    highlightedCard = card;
     card.classList.add("knowledge-highlight");
-    window.setTimeout(() => card.classList.remove("knowledge-highlight"), 1800);
+    window.clearTimeout(highlightTimer);
+    highlightTimer = window.setTimeout(() => {
+      card.classList.remove("knowledge-highlight");
+      if (highlightedCard === card) highlightedCard = null;
+    }, 1800);
   });
 }
 
@@ -554,13 +595,19 @@ function expandAncestorsForCard(card) {
 // not in the DOM.
 function ensureTargetVisible(hashId) {
   if (!hashId) return false;
-  if (document.getElementById(hashId)) return true;
+  const item = ITEM_BY_ID.get(hashId);
+  const allowed = item && matchesFilter(item) && matchesQuery(item, normalize(state.query))
+    && (state.section === "all" || state.section === item.section_id);
+  const sectionAllowed = hashId.startsWith("section-") && !state.query && state.section === "all" && state.level === "all";
+  if (document.getElementById(hashId) && (allowed || sectionAllowed)) return true;
   let mutated = false;
   if (state.query) { state.query = ""; mutated = true; }
   if (state.section !== "all") { state.section = "all"; mutated = true; }
   if (state.level !== "all") { state.level = "all"; mutated = true; }
   if (mutated) {
-    updateKnowledgeContent();
+    window.clearTimeout(searchTimer);
+    searchTimer = null;
+    updateKnowledgeContent({ immediate: true });
     syncFilterControls();
   }
   return Boolean(document.getElementById(hashId));
@@ -571,8 +618,10 @@ function syncFilterControls() {
   if (search) search.value = state.query;
   const section = document.getElementById("knowledge-section-filter");
   if (section) section.value = state.section;
+  sectionDropdown?.setValue(state.section, { silent: true });
   const level = document.getElementById("knowledge-level-filter");
   if (level) level.value = state.level;
+  levelDropdown?.setValue(state.level, { silent: true });
 }
 
 function resetState() {
@@ -587,33 +636,21 @@ function resetState() {
 }
 
 function renderKnowledgeLayout() {
+  sectionDropdown?.destroy();
+  levelDropdown?.destroy();
+  sectionDropdown = levelDropdown = null;
   const sections = filteredSections();
-  const totalTerms = ALL_ITEMS.filter((item) => item.display_mode !== "hidden").length;
   const visibleTerms = sections.reduce((sum, section) => sum + section.items.length, 0);
   setRoot(`
-    <section id="knowledge-top" class="knowledge-hero knowledge-top-anchor">
-      <div class="section-head">
-        <div>
-          <p class="eyebrow">KNOWLEDGE BASE</p>
-          <h2 class="page-display-title">研究参考手册 ${knowledgeTooltip("Knowledge Base / 知识百科", "tone-neutral")}</h2>
-          <p class="section-summary">从概念、计算口径到执行边界，集中查阅交易系统中真正影响判断的术语与方法。</p>
-        </div>
-      </div>
-      <div class="knowledge-catalog-stats knowledge-metrics">
-        <span><small>目录版本</small><strong>${escapeHtml(knowledgeCatalogVersion)}</strong></span>
-        <span><small>全部条目</small><strong>${totalTerms}</strong></span>
-        <span><small>当前匹配</small><strong>${visibleTerms}</strong></span>
-      </div>
-    </section>
     <div class="knowledge-workspace">
-      <aside class="knowledge-index-rail" aria-label="知识百科目录与筛选">
-        <label class="field">
-          <span>搜索</span>
-          <input id="knowledge-search" type="search" placeholder="搜索术语或口径" value="${escapeHtml(state.query)}" />
+      <aside class="knowledge-index-rail" aria-label="研究参考手册目录与筛选">
+        <label id="knowledge-top" class="field knowledge-hero knowledge-top-anchor">
+          <span class="knowledge-search-heading"><span>搜索</span><small class="knowledge-catalog-stats knowledge-metrics" role="status" aria-live="polite">${visibleTerms} 项</small></span>
+          <input id="knowledge-search" type="search" aria-label="搜索术语或口径" placeholder="搜索术语或口径" value="${escapeHtml(state.query)}" />
         </label>
         <nav class="knowledge-section-nav" aria-label="章节目录">
           <span class="knowledge-rail-label">章节</span>
-          ${mergedSections.map((section) => `<a href="#section-${escapeHtml(section.id)}"><span>${escapeHtml(section.title)}</span><small>${section.items.length}</small></a>`).join("")}
+          ${mergedSections.map((section) => `<a href="#section-${escapeHtml(section.id)}"><span>${escapeHtml(section.title)}</span><small>${section.items.filter((item) => item.display_mode !== "hidden").length}</small></a>`).join("")}
         </nav>
         <div class="knowledge-toolbar knowledge-toolbar-extended">
         <label class="field">
@@ -643,27 +680,13 @@ function renderKnowledgeLayout() {
           </button>
         </label>
         </div>
+        <small class="knowledge-catalog-version">更新 ${escapeHtml(knowledgeCatalogVersion)}</small>
       </aside>
       <main class="knowledge-content-column">
         <div class="knowledge-sections">
         ${renderSectionsHtml(sections)}
         </div>
       </main>
-      <aside class="knowledge-reference-rail" aria-label="阅读说明">
-        <section>
-          <p class="eyebrow">READING GUIDE</p>
-          <h2>如何使用</h2>
-          <ol>
-            <li><span>01</span><p><strong>先查定义</strong><small>确认术语及计算口径。</small></p></li>
-            <li><span>02</span><p><strong>再看用途</strong><small>理解它回答什么问题。</small></p></li>
-            <li><span>03</span><p><strong>最后核对风险</strong><small>避免把指标当成单独结论。</small></p></li>
-          </ol>
-        </section>
-        <section class="knowledge-reference-note">
-          <p class="eyebrow">EDITORIAL NOTE</p>
-          <p>标签只用于索引；页面引用说明术语出现在哪里，不代表该页面采用它作为唯一判断依据。</p>
-        </section>
-      </aside>
     </div>
   `);
   activeRoot = document;
@@ -676,8 +699,8 @@ function renderKnowledgeLayout() {
   });
   const sectionRoot = document.querySelector('.dropdown[data-dropdown-id="knowledge-section-filter"]');
   if (sectionRoot) {
-    mountDropdown(sectionRoot, {
-      items: [{ value: "all", label: "全部分区" }, ...mergedSections.map((i) => ({ value: i.id, label: i.title }))],
+    sectionDropdown = mountDropdown(sectionRoot, {
+      items: [{ value: "all", label: "全部分区" }, ...mergedSections.filter((section) => section.items.some((item) => item.display_mode !== "hidden")).map((i) => ({ value: i.id, label: i.title }))],
       value: state.section,
       placeholder: "选择分区",
       onChange: (v) => {
@@ -688,7 +711,7 @@ function renderKnowledgeLayout() {
   }
   const levelRoot = document.querySelector('.dropdown[data-dropdown-id="knowledge-level-filter"]');
   if (levelRoot) {
-    mountDropdown(levelRoot, {
+    levelDropdown = mountDropdown(levelRoot, {
       items: knowledgeLevelFilters.map((i) => ({ value: i.key, label: i.label })),
       value: state.level,
       placeholder: "选择等级",
@@ -729,7 +752,15 @@ export async function renderKnowledge() {
         window.clearTimeout(searchTimer);
         searchTimer = null;
       }
+      window.clearTimeout(highlightTimer);
+      highlightTimer = null;
+      highlightedCard?.classList.remove("knowledge-highlight");
+      highlightedCard = null;
+      sectionDropdown?.destroy();
+      levelDropdown?.destroy();
+      sectionDropdown = levelDropdown = null;
       isMounted = false;
+      renderRevision += 1;
       activeRoot = null;
       resetState();
     },

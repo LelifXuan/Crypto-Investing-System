@@ -8,14 +8,19 @@
   --surface: #f5f7fa;
   --surface-elevated: #fbfcfe;
   --surface-muted: #edf0f5;
+  /* Static material: a white edge fading into the existing cool surface.
+     High opacity keeps numeric contrast stable; no composited blur on data. */
+  --surface-panel-fill: linear-gradient(155deg, rgba(255, 255, 255, 0.96), rgba(251, 252, 254, 0.9));
+  --surface-panel-edge: rgba(255, 255, 255, 0.9);
+  --surface-shell-fill: linear-gradient(180deg, rgba(251, 252, 254, 0.72), rgba(229, 233, 240, 0.94));
+  --surface-selected-fill: linear-gradient(135deg, rgba(255, 255, 255, 0.62), rgba(232, 231, 240, 0.88));
   --panel: #f5f7fa;
   --panel-strong: #fbfcfe;
   --panel-accent: #e8e9f2;
   --text-primary: #211d2b;
   --text-secondary: #5f5968;
-  /* #746c7d 在冷灰白的两个主表面上保持 AA 对比度
-     (4.89 / 4.68)，同时保留清晰的信息层级。 */
-  --text-tertiary: #746c7d;
+  /* 六个根表面上的小字对比度均不低于 4.5:1。 */
+  --text-tertiary: #6b6374;
   --ink: #211d2b;
   --muted: #746c7d;
   --muted-strong: #5f5968;
@@ -83,7 +88,7 @@
   --radius: 14px;
   --radius-sm: 10px;
   --radius-card: 10px;
-  --shadow-soft: 0 1px 2px rgba(33, 29, 43, 0.04), 0 8px 24px rgba(33, 29, 43, 0.04);
+  --shadow-soft: inset 0 1px 0 var(--surface-panel-edge), 0 1px 2px rgba(33, 29, 43, 0.025), 0 6px 18px rgba(33, 29, 43, 0.035);
   --shadow-card: 0 1px 2px rgba(33, 29, 43, 0.04), 0 12px 32px rgba(33, 29, 43, 0.055);
   --shadow-hover: 0 2px 4px rgba(33, 29, 43, 0.05), 0 16px 40px rgba(33, 29, 43, 0.07);
   --shadow-button: 0 1px 2px rgba(64, 54, 95, 0.12), 0 5px 14px rgba(64, 54, 95, 0.1);
@@ -151,18 +156,19 @@
   --dur-route-skeleton: 120ms;
   --dur-route-enter: 160ms;
   --dur-shimmer: 1.6s;
-  /* Frosted glass: neutral transparent panels used by topbar / page-guide / tooltip.
+  /* Frosted glass: neutral floating panels, not the persistent application shell.
      Solid fallback under prefers-reduced-transparency. */
-  --glass-bg: rgba(255, 255, 255, 0.18);
+  --glass-bg: rgba(255, 255, 255, 0.76);
   --glass-bg-deep: rgba(255, 255, 255, 0.32);
   --glass-tint: rgba(255, 255, 255, 0.10);
   --glass-border: rgba(255, 255, 255, 0.6);
   --glass-border-outer: rgba(31, 42, 58, 0.14);
   --glass-edge: rgba(255, 255, 255, 0.85);
   --glass-highlight: rgba(255, 255, 255, 0.85);
-  --glass-blur: 28px;
+  --glass-blur: 20px;
   --glass-blur-deep: 16px;
   --glass-shadow: 0 32px 80px rgba(31, 42, 58, 0.22), 0 12px 28px rgba(31, 42, 58, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(31, 42, 58, 0.08);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.38), rgba(255, 255, 255, 0) 58%);
   --surface-glass: rgba(245, 248, 252, 0.76);
   --surface-glass-strong: rgba(251, 252, 254, 0.9);
   --surface-glass-soft: rgba(235, 240, 246, 0.62);
@@ -199,6 +205,10 @@
      See docs/design-guidelines.md §7.9 (charts) for the chart palette
      contract. */
   --series-price:           #2c3849;     /* 收盘价 / Spot / BTC 价格 (analysis + btc-derivatives) */
+  --series-ema-30:          #d9534f;
+  --series-ema-60:          #d3aa18;
+  --series-ema-90:          #3979d6;
+  --series-ema12-signal:    #e99696;
   --series-ema-short:       #dcb09a;     /* EMA12 (analysis + btc-derivatives) */
   --series-ema-mid:         #a89569;     /* EMA20 / EMA30 (analysis + btc-derivatives) */
   --series-ema-mid-alt:     #cba071;     /* EMA20 btc-derivatives 用 (区别于 analysis EMA20) */
@@ -330,6 +340,7 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
   overflow-y: auto;
   color: var(--text-secondary);
   background: var(--bg-strong);
+  background-image: var(--surface-shell-fill);
   border-right: 1px solid var(--border);
 }
 
@@ -373,6 +384,18 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 
 .editorial-nav { display: grid; gap: 18px; padding: 20px 0; }
 .editorial-nav-group { display: grid; gap: 3px; }
+.editorial-reference-tools { display: grid; gap: 18px; }
+#reference-tools-toggle .disclosure-toggle--inline {
+  padding-inline: 10px;
+  font-weight: 500;
+  border-color: transparent;
+  box-shadow: none;
+}
+#reference-tools-body:not([hidden]) { display: grid; gap: 18px; }
+body.is-sidebar-collapsed #reference-tools-toggle .disclosure-toggle__label {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 .editorial-nav-group h2 {
   margin: 0 10px 7px;
   color: var(--text-secondary);
@@ -412,7 +435,7 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 
 .editorial-nav a:hover { color: var(--ink); background: rgba(255,255,255,0.48); }
 .editorial-nav a:active { transform: scale(0.96); }
-.editorial-nav a.is-active { color: var(--accent-strong); background: var(--accent-soft); font-weight: 600; }
+.editorial-nav a.is-active { color: var(--accent-strong); background: var(--accent-soft); background-image: var(--surface-selected-fill); box-shadow: inset 0 1px 0 var(--surface-panel-edge), inset 0 0 0 1px var(--border-light); font-weight: 600; }
 .editorial-nav a.is-active::before { opacity: 1; transform: scaleY(1); }
 .editorial-nav a.is-pending {
   color: var(--accent-strong);
@@ -448,6 +471,9 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 
 .app-sidebar-guide {
   min-height: 0;
+  /* Short desktop/tablet viewports scroll the sidebar instead of shrinking
+     this action beneath the health footer and losing its pointer hit area. */
+  flex-shrink: 0;
   margin-top: auto;
 }
 
@@ -458,6 +484,9 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 
 .app-sidebar-guide .page-guide-fab {
   position: static;
+  /* This is a navigation action, not an overlaid glass panel. */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr);
   gap: 10px;
@@ -546,7 +575,7 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 
 .app-page-identity { min-width: 0; }
 .app-page-identity.is-route-entering {
-  animation: pageIdentityIn 160ms var(--ease-out);
+  animation: pageIdentityIn var(--dur-route-enter) var(--ease-out);
   will-change: opacity, transform;
 }
 @keyframes pageIdentityIn {
@@ -649,6 +678,7 @@ body.is-sidebar-collapsed .app-sidebar-guide .page-guide-fab {
 article[class*="-card"] {
   color: var(--ink);
   background: var(--surface-elevated);
+  background-image: var(--surface-panel-fill);
   border-color: var(--border);
   border-radius: 14px;
   box-shadow: var(--shadow-soft);
@@ -657,6 +687,14 @@ article[class*="-card"] {
 }
 
 .card { padding: clamp(20px, 1.4vw, 28px); }
+/* These legacy selectors still inherited blur from styles.css. They are
+   in-flow data/reading surfaces, not floating layers; their fill is enough. */
+.structure-summary-tile,
+.btc-chart-section,
+.knowledge-toggle-button {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 @media (hover: hover) and (pointer: fine) {
   .card:hover { transform: none; border-color: var(--border); box-shadow: var(--shadow-soft); }
   :where(a.card, button.card, [data-pressable].card):hover { transform: translateY(-1px); box-shadow: var(--shadow-hover); }
@@ -923,8 +961,10 @@ body[data-page="market-events"] .events-context-actions {
 body[data-page="market-events"] .events-feed-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Market events use a feed-ingestion motion rather than a chart fade. Rows
@@ -1160,8 +1200,10 @@ body[data-page="market-events"] .events-actions-bar:empty {
 body[data-page="market-events"] .events-feed-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media (max-width: 1180px) {
@@ -1289,7 +1331,7 @@ body[data-page="monitoring-overview"] .monitoring-topbar {
 
 body[data-page="monitoring-overview"] .monitoring-topbar-grid {
   display: grid;
-  grid-template-columns: minmax(250px, 1.15fr) minmax(620px, 3fr) auto;
+  grid-template-columns: minmax(250px, 1fr) minmax(320px, 1fr);
   align-items: stretch;
   gap: 0;
   padding: 0;
@@ -1352,7 +1394,7 @@ body[data-page="monitoring-overview"] .monitoring-context-status[data-status-ton
 
 body[data-page="monitoring-overview"] .monitoring-metric-rail {
   display: grid;
-  grid-template-columns: repeat(5, minmax(104px, 1fr));
+  grid-template-columns: repeat(2, minmax(140px, 1fr));
   min-width: 0;
 }
 
@@ -1373,33 +1415,6 @@ body[data-page="monitoring-overview"] .monitoring-metric-rail .monitoring-topbar
   font-size: 22px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
-}
-
-body[data-page="monitoring-overview"] .monitoring-metric-rail .monitoring-confidence-chip {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  min-height: 24px;
-  padding: 3px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-muted);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 650;
-  line-height: 1;
-}
-
-body[data-page="monitoring-overview"] .monitoring-metric-rail .monitoring-confidence-chip[data-confidence-tone="ready"] {
-  border-color: var(--info-tint-strong);
-  background: var(--info-soft);
-  color: var(--info-strong);
-}
-
-body[data-page="monitoring-overview"] .monitoring-metric-rail .monitoring-confidence-chip[data-confidence-tone="warning"] {
-  border-color: var(--info-tint-strong);
-  background: var(--info-soft);
-  color: var(--info-strong);
 }
 
 body[data-page="monitoring-overview"] .monitoring-refresh {
@@ -1474,10 +1489,10 @@ body[data-page="monitoring-overview"] .monitoring-source-row p {
 
 @media (max-width: 1180px) {
   body[data-page="monitoring-overview"] .monitoring-topbar-grid {
-    grid-template-columns: minmax(220px, .9fr) minmax(0, 2fr) auto;
+    grid-template-columns: minmax(220px, 1fr) minmax(280px, 1fr);
   }
   body[data-page="monitoring-overview"] .monitoring-metric-rail {
-    grid-template-columns: repeat(3, minmax(100px, 1fr));
+    grid-template-columns: repeat(2, minmax(120px, 1fr));
   }
   body[data-page="monitoring-overview"] .monitoring-metric-rail .monitoring-topbar-item {
     min-height: 58px;
@@ -1500,22 +1515,102 @@ body[data-page="monitoring-overview"] .monitoring-source-row p {
     border-right: 0;
   }
 }
-body[data-page="monitoring-overview"] .monitoring-summary-surface { padding: 0; background: transparent; border: 0; box-shadow: none; }
-body[data-page="monitoring-overview"] .monitoring-snapshot-grid-full { grid-template-columns: minmax(360px, 5fr) minmax(560px, 7fr); gap: var(--space-card); align-items: stretch; }
+/* One decision group owns the surface; its two columns remain flat within it. */
+body[data-page="monitoring-overview"] .monitoring-primary {
+  display: grid;
+  gap: var(--space-section);
+  min-width: 0;
+}
+body[data-page="monitoring-overview"] .monitoring-bottom-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 12px 0 0;
+  color: var(--text-tertiary);
+  border-top: 1px solid var(--border-light);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="monitoring-overview"] .monitoring-bottom-bar[hidden] { display: none; }
+body[data-page="monitoring-overview"] .monitoring-footer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+body[data-page="monitoring-overview"] .monitoring-bottom-bar .monitoring-progress-banner {
+  width: 100%;
+}
+body[data-page="monitoring-overview"] .monitoring-summary-surface {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-elevated);
+  background-image: var(--surface-panel-fill);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-soft);
+}
+body[data-page="monitoring-overview"] .monitoring-snapshot-grid-full { grid-template-columns: minmax(360px, 5fr) minmax(560px, 7fr); gap: 0; align-items: stretch; }
 body[data-page="monitoring-overview"] #monitoring-macro-panel,
 body[data-page="monitoring-overview"] #monitoring-terminal-summary { display: flex; min-width: 0; }
+body[data-page="monitoring-overview"] #monitoring-terminal-summary { border-inline-start: 1px solid var(--border); }
+body[data-page="monitoring-overview"] .monitoring-snapshot-grid-full > .research-reference-observation {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 12px clamp(20px, 1.4vw, 28px);
+  border-block-start: 1px solid var(--border);
+}
 body[data-page="monitoring-overview"] #monitoring-macro-panel > .monitoring-panel,
 body[data-page="monitoring-overview"] #monitoring-terminal-summary > .terminal-summary-card { flex: 1 1 auto; }
 body[data-page="monitoring-overview"] .monitoring-panel,
 body[data-page="monitoring-overview"] .terminal-summary-card {
+  padding: clamp(20px, 1.4vw, 28px);
   background: transparent;
   border: 0;
   border-radius: 0;
   box-shadow: none;
 }
-body[data-page="monitoring-overview"] .monitoring-panel.macro {
-  background: transparent;
-  border-color: transparent;
+
+/* Keep partial macro evidence visible while the tracked summary job runs.
+   Only opacity and transform animate; the card's layout stays stable. */
+body[data-page="monitoring-overview"] .monitoring-summary-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-block: 28px 20px;
+}
+body[data-page="monitoring-overview"] .monitoring-summary-progress .monitoring-summary-spinner {
+  width: 24px;
+  height: 24px;
+}
+body[data-page="monitoring-overview"] .monitoring-summary-progress strong { color: var(--text); }
+body[data-page="monitoring-overview"] .monitoring-summary-progress p {
+  margin: 8px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+body[data-page="monitoring-overview"] .monitoring-summary-progress-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+body[data-page="monitoring-overview"] .monitoring-summary-progress-track > span {
+  display: block;
+  height: 100%;
+  width: 40%;
+  background: var(--accent);
+  animation: monitoringSummarySweep 2s ease-in-out infinite;
+}
+@keyframes monitoringSummarySweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(350%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-page="monitoring-overview"] .monitoring-summary-progress-track > span {
+    animation: none;
+  }
 }
 body[data-page="monitoring-overview"] .macro-score-block {
   min-height: 104px;
@@ -1639,6 +1734,9 @@ body[data-page="market-analysis"] {
   --analysis-text-muted: #5a5361;
 }
 body[data-page="market-analysis"] #page-root { display: grid; gap: var(--space-section); }
+/* Keep the overview and signal cards together without a separate page-section gap. */
+body[data-page="market-analysis"] .analysis-overview { display: grid; gap: 8px; min-width: 0; }
+body[data-page="market-analysis"] .analysis-overview > #analysis-statusbar:empty { display: none; }
 body[data-page="market-analysis"] .analysis-hero-grid { grid-template-columns: minmax(620px, 1fr) minmax(300px, 0.34fr); gap: var(--space-card); }
 body[data-page="market-analysis"] :is(.analysis-hero-grid, #analysis-signal-cards) { margin-bottom: 0; }
 body[data-page="market-analysis"] .status-mode-badge { margin-block: 0; }
@@ -1647,7 +1745,7 @@ body[data-page="market-analysis"] .realtime-card { box-shadow: none; backdrop-fi
 body[data-page="market-analysis"] .instrument-pill { min-width: 112px; border-radius: 8px; box-shadow: none; color: var(--analysis-text-body); }
 body[data-page="market-analysis"] .instrument-pill span { color: inherit; }
 body[data-page="market-analysis"] .instrument-pill.is-active { color: var(--accent-strong); background: var(--accent-soft); border-color: rgba(102,84,142,0.35); }
-body[data-page="market-analysis"] #analysis-signal-cards { grid-template-columns: repeat(20, minmax(0, 1fr)); gap: 0; overflow: hidden; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 14px; box-shadow: none; }
+body[data-page="market-analysis"] #analysis-signal-cards { grid-template-columns: repeat(20, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 0; overflow: hidden; background: var(--surface-elevated); border: 1px solid var(--border); border-radius: 14px; box-shadow: none; }
 body[data-page="market-analysis"] #analysis-signal-cards > * {
   display: grid;
   grid-template-rows: auto minmax(52px, auto) minmax(58px, auto) 20px minmax(72px, 1fr);
@@ -1772,18 +1870,99 @@ body[data-page="macro-calendar"] .macro-calendar-detail-card {
 
 body[data-page="macro-calendar"] .macro-calendar-card {
   display: grid;
+  min-width: 0;
   gap: 0;
   padding: 0;
 }
 
 body[data-page="macro-calendar"] .macro-calendar-body {
   display: grid;
+  min-width: 0;
   gap: 0;
   padding-block: 12px 20px;
 }
 
 body[data-page="macro-calendar"] .macro-calendar-body[hidden] {
   display: none !important;
+}
+
+/* Facts belong in the date cell; a dot/tooltip is not an event summary. */
+body[data-page="macro-calendar"] .calendar-month-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+body[data-page="macro-calendar"] .calendar-month-scroll > :is(.calendar-weekdays, .calendar-grid) {
+  min-width: 1120px;
+}
+body[data-page="macro-calendar"] .calendar-day {
+  min-width: 0;
+  min-height: 106px;
+  padding: 12px;
+}
+body[data-page="macro-calendar"] .calendar-event-list {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+body[data-page="macro-calendar"] .calendar-event {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border-light);
+  border-inline-start: 2px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+body[data-page="macro-calendar"] .calendar-event[data-release-state="released"] {
+  border-inline-start-color: var(--info);
+}
+body[data-page="macro-calendar"] .calendar-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="macro-calendar"] .calendar-event-title {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+body[data-page="macro-calendar"] .calendar-event-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 52px), 1fr));
+  gap: 6px;
+  margin: 0;
+}
+body[data-page="macro-calendar"] .calendar-event-values > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+body[data-page="macro-calendar"] .calendar-event-values dt {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+body[data-page="macro-calendar"] .calendar-event-values dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="macro-calendar"] .calendar-event-surprise {
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 
 /* 底栏：context bar 移至日历与明细下方 */
@@ -1926,7 +2105,8 @@ body[data-page="macro-calendar"] #macro-calendar-detail table {
 
 body[data-page="macro-calendar"] #macro-calendar-detail thead {
   position: sticky;
-  top: 16px;
+  /* A nonzero inset moves the header over the first row even at scrollTop=0. */
+  top: 0;
   z-index: 5;
   background: rgba(255, 255, 255, 0.74);
   -webkit-backdrop-filter: blur(18px) saturate(1.2);
@@ -2140,6 +2320,15 @@ body[data-page="market-events"] .supply-coverage-intro p {
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.55;
+}
+
+body[data-page="market-events"] .supply-coverage-assets {
+  display: grid;
+  min-width: 0;
+}
+
+body[data-page="market-events"] .supply-coverage-asset + .supply-coverage-asset {
+  border-top: 1px solid var(--border-light);
 }
 
 body[data-page="market-events"] .supply-coverage-asset {
@@ -2482,6 +2671,83 @@ body[data-page="ai-strategy"] .scan-cell-pending .scan-cell-btn {
   color: var(--text-secondary);
 }
 
+/* 2026-11-11（用户可用性优化 批次3）：四种语义必须四种视觉。
+ *
+ * 缺陷背景：pending（还没算）与 idle（算完了确实没机会）此前共用
+ * `direction === ""` 分支，都渲染同一个大号横杠，只有 1px 边框样式和一行
+ * 小字不同——而两者对应完全相反的用户行动（「等」vs「今天没有」）。
+ *
+ * 这里的区分是「已定论 / 未定论」：
+ *   idle    实线 + 明确结论字形「无」   = 系统算完了
+ *   pending 虚线 + 极简扫光            = 系统还在算
+ *   stale   虚线 + 无字形              = 上次结论已过期
+ * idle 必须看起来像结论，不能像缺数据。 */
+body[data-page="ai-strategy"] .scan-cell-wait .scan-cell-btn {
+  /* 2026-11-11 视觉复核：15 格全 idle 时，每格都带边框+底色会读成 15 个可点按钮，
+     整页像坏掉。已定论的无机会应退到背景层——去掉按钮感的底色，只留极弱分隔。 */
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+body[data-page="ai-strategy"] .scan-cell-wait .scan-cell-btn strong {
+  /* 「无机会」是结论而不是可执行动作，权重低于做多/做空。 */
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0.62;
+}
+
+/* 全部单元均无机会时的一句话结论（matrixConclusion 输出）。 */
+body[data-page="ai-strategy"] .scan-matrix-conclusion {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  color: var(--ink);
+  background: var(--surface-muted, rgba(15, 23, 42, 0.03));
+  border-left: 3px solid var(--border-strong, #c2c9d3);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+body[data-page="ai-strategy"] .scan-cell-stale .scan-cell-btn {
+  border: 1px dashed var(--border-light);
+  background: var(--surface-elevated);
+  color: var(--text-secondary);
+}
+
+/* pending 的扫光只表示「进行中」，不是 loading 骨架——
+   尊重减少动效偏好，静态态下仍靠虚线边框与 idle 区分。 */
+body[data-page="ai-strategy"] .scan-cell-pending .scan-cell-btn {
+  position: relative;
+  overflow: hidden;
+}
+
+body[data-page="ai-strategy"] .scan-cell-pending .scan-cell-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 38%,
+    color-mix(in srgb, var(--accent, #4c5fd5) 10%, transparent) 50%,
+    transparent 62%
+  );
+  transform: translateX(-100%);
+  animation: scan-cell-pending-sweep 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes scan-cell-pending-sweep {
+  0% { transform: translateX(-100%); }
+  55%, 100% { transform: translateX(100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-page="ai-strategy"] .scan-cell-pending .scan-cell-btn::after {
+    display: none;
+  }
+}
+
 body[data-page="ai-strategy"] .scan-cell[data-tone="bullish"] .scan-cell-btn {
   background: var(--bullish-soft);
   box-shadow: none;
@@ -2514,6 +2780,7 @@ body[data-page="ashare-etf"] :is(.etf-equity-mode, .etf-equity-from, .etf-equity
 
 body[data-page="ashare-etf"] #etf-equity-generate {
   align-self: center;
+  justify-self: start;
   margin-inline: 10px 4px;
 }
 
@@ -2733,14 +3000,8 @@ body[data-page="knowledge-base"] .knowledge-catalog-stats strong {
 
 body[data-page="knowledge-base"] .knowledge-workspace {
   display: grid;
-  /* 2026-08-18: middle column capped at min(560px, --reading-measure=800px)
-     = 560px on a 2560px viewport. With the term/guide cards inside running
-     `repeat(2, ...)` at 14px gap, each card landed at ~273px — visibly
-     cramped against the 240px left rail and 300px right rail. Loosen the
-     cap to min(720px, 1fr) so the middle column can actually grow on
-     wide viewports. The right READING GUIDE rail stays narrow (240-300px)
-     to keep the editorial-note column visually quiet. */
-  grid-template-columns: 240px minmax(720px, 1fr) minmax(240px, 300px);
+  /* The term grid uses the space released by the redundant reading rail. */
+  grid-template-columns: 240px minmax(720px, 1fr);
   justify-content: space-between;
   align-items: start;
   gap: clamp(24px, 2vw, 40px);
@@ -2854,6 +3115,10 @@ body[data-page="knowledge-base"] .knowledge-sections {
 /* Knowledge section cards use the canonical editorial surface tokens. Keeping
    raw legacy indigo RGBA values here made this one component drift from the
    final palette declared at the top of editorial.css. */
+body[data-page="knowledge-base"] :is(.knowledge-section-card, .knowledge-item-card, .knowledge-guide-card) {
+  scroll-margin-top: calc(var(--topbar-height) + var(--space-card));
+}
+
 body[data-page="knowledge-base"] .knowledge-section-card {
   margin: 0;
   padding: 0;
@@ -2968,17 +3233,26 @@ body[data-page="knowledge-base"] .knowledge-item-card:first-child {
 
 body[data-page="knowledge-base"] .knowledge-item-card .list-card-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--space-card);
 }
 
-body[data-page="knowledge-base"] .knowledge-entry-copy > strong {
+body[data-page="knowledge-base"] .knowledge-entry-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+body[data-page="knowledge-base"] .knowledge-entry-heading > strong {
   display: block;
   color: var(--ink);
   font-size: 16px;
   font-weight: 600;
   line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 body[data-page="knowledge-base"] .knowledge-card-summary {
@@ -3011,7 +3285,17 @@ body[data-page="knowledge-base"] .knowledge-meta-row .status-chip {
 
 body[data-page="knowledge-base"] .knowledge-card-actions {
   align-items: center;
-  flex-wrap: nowrap;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+body[data-page="knowledge-base"] #page-root .knowledge-card-actions :is(.knowledge-page-refs-trigger, .knowledge-toggle-button) {
+  min-height: 40px;
+}
+
+body[data-page="knowledge-base"] .knowledge-page-refs-popover {
+  left: 0;
+  right: auto;
 }
 
 body[data-page="knowledge-base"] .knowledge-page-refs-trigger {
@@ -3165,6 +3449,72 @@ body[data-page="ashare-etf"] .etf-page,
 body[data-page="gold-allocation"] .gold-workbench-grid { width: 100%; max-width: none; }
 
 /* BTC derivatives cockpit: one compact header instead of three stacked hero surfaces. */
+body[data-page="btc-derivatives"] .btc-futures-evidence {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: var(--space-card);
+  align-items: stretch;
+}
+body[data-page="btc-derivatives"] .btc-futures-visual-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+  background-image: none;
+  box-shadow: none;
+}
+body[data-page="btc-derivatives"] .btc-futures-visual-card:only-child { grid-column: 1 / -1; }
+body[data-page="btc-derivatives"] .btc-futures-visual-card header { display: grid; gap: 6px; margin-bottom: 18px; }
+body[data-page="btc-derivatives"] .btc-futures-visual-card h3 { margin: 0; font-size: 17px; }
+body[data-page="btc-derivatives"] .btc-futures-visual-card small { color: var(--text-secondary); font-size: 12px; }
+body[data-page="btc-derivatives"] .btc-futures-total { display: flex; align-items: baseline; gap: 12px; margin-bottom: 20px; }
+body[data-page="btc-derivatives"] .btc-futures-total strong { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
+body[data-page="btc-derivatives"] .btc-futures-total > span { color: var(--text-secondary); font-size: 12px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-list { display: grid; gap: 16px; flex: 1; align-content: space-between; }
+body[data-page="btc-derivatives"] .btc-futures-currency-group { display: flex; flex-direction: column; gap: 12px; flex: 1; }
+body[data-page="btc-derivatives"] .btc-futures-currency-group + .btc-futures-currency-group { margin-top: 24px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-row > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 7px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-row b { font-size: 13px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-row span { font-size: 14px; font-variant-numeric: tabular-nums; }
+body[data-page="btc-derivatives"] .btc-futures-oi-row small { margin-left: 10px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-track { height: 6px; overflow: hidden; background: var(--surface-muted); border-radius: 3px; }
+body[data-page="btc-derivatives"] .btc-futures-oi-track i { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+body[data-page="btc-derivatives"] .btc-futures-basis-plot { position: relative; min-width: 0; min-height: 240px; flex: 1; }
+body[data-page="btc-derivatives"] .btc-futures-basis-plot svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+body[data-page="btc-derivatives"] .btc-futures-basis-plot text { fill: var(--text-secondary); font: 11px sans-serif; font-variant-numeric: tabular-nums; }
+body[data-page="btc-derivatives"] .btc-futures-grid-line { stroke: var(--border-light); stroke-width: 1; }
+body[data-page="btc-derivatives"] .btc-futures-zero-line { stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 4 4; }
+body[data-page="btc-derivatives"] .btc-futures-basis-plot polyline { fill: none; stroke: currentColor; stroke-width: 2; }
+body[data-page="btc-derivatives"] .btc-futures-basis-plot circle { fill: currentColor; stroke: var(--surface-elevated); stroke-width: 1; }
+body[data-page="btc-derivatives"] .btc-futures-basis-key { display: grid; gap: 10px; margin-top: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+body[data-page="btc-derivatives"] .btc-futures-basis-key > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
+body[data-page="btc-derivatives"] .btc-futures-basis-key b { display: inline-flex; align-items: center; gap: 6px; }
+body[data-page="btc-derivatives"] .btc-futures-basis-key b::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--basis-color, var(--accent)); }
+body[data-page="btc-derivatives"] .btc-futures-basis-key strong { color: var(--ink); margin-left: 4px; }
+body[data-page="btc-derivatives"] .btc-futures-connector { color: var(--text-secondary); margin-inline: 6px; }
+body[data-page="btc-derivatives"] .btc-futures-details { margin-top: 16px; border-top: 1px solid var(--border); }
+body[data-page="btc-derivatives"] .btc-futures-details > summary { cursor: pointer; padding: 14px 0; color: var(--ink); font-size: 13px; font-weight: 600; }
+body[data-page="btc-derivatives"] .btc-futures-details > summary span { color: var(--text-secondary); font-size: 12px; margin-left: 8px; font-weight: 400; }
+body[data-page="btc-derivatives"] .btc-futures-product + .btc-futures-product { margin-top: 24px; }
+body[data-page="btc-derivatives"] .btc-futures-product > h3 { margin: 8px 0 12px; font-size: 14px; font-weight: 600; }
+body[data-page="btc-derivatives"] .btc-funding-period,
+body[data-page="btc-derivatives"] .btc-oi-window { margin-left: 6px; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+body[data-page="btc-derivatives"] .btc-futures-product td[data-field-state="stale"],
+body[data-page="btc-derivatives"] .btc-futures-availability { color: var(--text-secondary); }
+body[data-page="btc-derivatives"] .btc-futures-empty { margin: 0; padding-block: 12px; color: var(--text-secondary); font-size: 13px; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings { margin-top: 10px; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings small { display: block; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings dl { display: flex; gap: 24px; margin: 8px 0; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings dl > div { display: flex; align-items: baseline; gap: 8px; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings dt { color: var(--text-secondary); font-size: 12px; }
+body[data-page="btc-derivatives"] .btc-price-oi-readings dd { margin: 0; min-inline-size: 8ch; text-align: right; font-variant-numeric: lining-nums tabular-nums; }
+@media (max-width: 1500px) {
+  body[data-page="btc-derivatives"] .btc-futures-evidence { grid-template-columns: minmax(0, 1fr); }
+}
+
 body[data-page="btc-derivatives"] .btc-cockpit-header {
   display: grid;
   gap: 0;
@@ -3270,6 +3620,54 @@ body[data-page="btc-derivatives"] .btc-cockpit-header > .btc-chart-toolbar {
   gap: 10px;
   padding: 11px 18px 12px;
 }
+
+/* Parameters belong to the surface they change; no detached settings card. */
+body[data-page="btc-derivatives"] .btc-scope-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  min-width: 0;
+}
+body[data-page="btc-derivatives"] .btc-scope-control .dropdown {
+  min-width: 112px;
+  max-width: 200px;
+  width: auto;
+}
+body[data-page="btc-derivatives"] .btc-options-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 16px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+body[data-page="btc-derivatives"] #btc-options-status { flex-basis: 100%; }
+body[data-page="btc-derivatives"] .btc-risk-group {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+body[data-page="btc-derivatives"] .btc-risk-group-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+body[data-page="btc-derivatives"] .btc-risk-group-head h3 { margin: 0; font-size: 15px; }
+body[data-page="btc-derivatives"] .btc-risk-group .btc-chart-card {
+  box-shadow: none;
+  border-color: var(--border-light);
+}
+body[data-page="btc-derivatives"] .btc-chart-head-actions { align-items: center; }
 
 body[data-page="btc-derivatives"] .btc-cockpit-header > .btc-chart-toolbar label {
   gap: 5px;
@@ -3514,18 +3912,18 @@ body[data-page="gold-allocation"] .gold-mini-card.is-insufficient strong {
   body[data-page="gold-allocation"] .gold-workbench-grid { grid-template-columns: 1fr; }
 }
 
-/* Gold cockpit: title, today's action and reference data share one compact
-   decision surface so the evidence charts enter the viewport sooner. */
+/* Gold decision overview: use both columns instead of a full-width direction
+   row followed by a tall action card with an empty reference column. */
 body[data-page="gold-allocation"] .gold-cockpit-header {
   display: grid;
   gap: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   background: var(--surface-elevated);
   box-shadow: var(--shadow-soft);
 }
-
+body[data-page="gold-allocation"] .gold-cockpit-header :is(h2, h3, p) { margin: 0; }
 body[data-page="gold-allocation"] .gold-cockpit-header .analysis-hero-card,
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card {
   margin: 0;
@@ -3534,95 +3932,221 @@ body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card {
   background: transparent;
   box-shadow: none;
 }
-
 body[data-page="gold-allocation"] .gold-cockpit-header .analysis-hero-card {
-  padding: 16px 22px 14px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--border);
 }
-
-body[data-page="gold-allocation"] .gold-hero .card-head-inline {
-  align-items: center;
+body[data-page="gold-allocation"] .gold-hero .card-head-inline { flex-direction: row; align-items: center; gap: 16px; text-align: left; }
+body[data-page="gold-allocation"] #gold-refresh { flex-shrink: 0; white-space: nowrap; }
+body[data-page="gold-allocation"] .gold-hero .card-head-inline > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  min-width: 0;
 }
-
-body[data-page="gold-allocation"] .gold-cockpit-header .page-display-title {
-  margin: 2px 0 3px;
-  font-size: clamp(28px, 2vw, 34px);
-  line-height: 1.12;
-}
-
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-page-sub {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
+body[data-page="gold-allocation"] .gold-cockpit-header .page-display-title { font-size: 24px; line-height: 1.25; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-page-sub { font-size: 13px; line-height: 1.45; }
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-grid {
-  gap: var(--space-card);
+  grid-template-columns: minmax(0, .95fr) minmax(0, 1.05fr);
+  grid-template-areas: "direction action" "reference action";
+  grid-template-rows: min-content minmax(0, 1fr);
+  align-items: start;
+  gap: 0;
   margin-top: 0;
 }
-
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card {
-  gap: 10px;
-  padding: 13px 18px 14px;
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card { gap: 12px; padding: 14px 18px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-card {
+  grid-area: direction;
+  border-bottom: 1px solid var(--border);
 }
-
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card:first-child {
-  border-right: 1px solid var(--border);
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-spot-dca {
+  grid-area: action;
+  align-self: stretch;
+  border-left: 1px solid var(--border);
 }
-
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-contract-ref { grid-area: reference; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-layout { grid-template-columns: 1fr; gap: 10px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-verdict {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-right: 0;
+  border-right: 0;
+}
+body[data-page="gold-allocation"] .gold-direction-verdict .gold-card-title { margin-right: auto; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-card-title { font-size: 13px; line-height: 1.5; }
+body[data-page="gold-allocation"] .gold-cockpit-header h3.gold-card-title { font-size: 15px; font-weight: 650; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-chip .impact-chip {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-meta { font-size: 12px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-drivers { gap: 6px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-driver { gap: 10px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-driver-name { flex-basis: 3em; font-size: 13px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-driver-detail {
+  font-size: 13px;
+  line-height: 1.45;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card > .card-head-inline {
-  min-height: 18px;
-  padding-bottom: 6px;
+  align-items: center;
+  gap: 12px;
+  min-height: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
 }
-
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-overview {
-  grid-template-columns: minmax(175px, 0.55fr) minmax(0, 1.45fr);
+  grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr);
   gap: 14px;
 }
-
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-recommend-row {
+  flex-wrap: wrap;
+  gap: 8px;
   min-height: 66px;
   padding: 9px 12px;
+  border: 0;
 }
-
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-recommend-amount {
-  font-size: 22px;
-}
-
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-recommend-amount { font-size: 24px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-recommend-label { font-size: 12px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-weight-row { grid-template-columns: auto minmax(40px, 1fr) auto; gap: 8px; }
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-detail-grid {
+  grid-template-columns: minmax(160px, .8fr) minmax(0, 1.2fr);
   gap: 10px;
-  padding-top: 9px;
+  padding-top: 10px;
 }
-
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-gate-row { flex-direction: column; align-items: start; gap: 5px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-gate-num { display: none; }
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-formula-item,
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-gate-row,
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card {
-  padding-block: 7px;
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card { padding-block: 7px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-checklist {
+  gap: 4px;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
 }
-
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content auto;
+  gap: 10px;
+  min-height: 30px;
+}
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check-label { font-size: 13px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check-value,
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-distance { font-size: 12px; }
 body[data-page="gold-allocation"] .gold-cockpit-header .gold-price-banner {
-  padding: 8px 12px;
+  justify-content: start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
-
-body[data-page="gold-allocation"] .gold-cockpit-header .gold-price-value {
-  font-size: 22px;
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-price-value { font-size: 20px; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card :is(.eyebrow, strong) {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
-
-@media (max-width: 1500px) {
-  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-overview {
+/* Keep the reference table's separators consistent at all desktop widths. */
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card { border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-child(4n + 1) { border-left: 0; }
+body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-last-child(-n + 4) { border-bottom: 0; }
+@media (min-width: 1500px) {
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-checklist {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 20px;
+  }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-checklist > :is(.gold-card-title, .gold-dip-distance) { grid-column: 1 / -1; }
+}
+@media (max-width: 1180px) {
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-grid {
     grid-template-columns: 1fr;
+    grid-template-areas: "direction" "action" "reference";
+    grid-template-rows: auto;
   }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-overview { grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-spot-dca { border-left: 0; border-bottom: 1px solid var(--border); }
+}
+@media (max-width: 560px) {
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-overview { grid-template-columns: 1fr; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .analysis-hero-card,
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card { padding: 12px; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-direction-meta { flex-basis: 100%; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dca-detail-grid { grid-template-columns: 1fr; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check-value { grid-column: 1; grid-row: 2; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-dip-check > .impact-chip { grid-column: 2; grid-row: 1 / 3; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-child(odd) { border-left: 0; }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-child(even) { border-left: 1px solid var(--border); }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-last-child(-n + 4) { border-bottom: 1px solid var(--border); }
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-mini-card:nth-last-child(-n + 2) { border-bottom: 0; }
 }
 
-@media (max-width: 900px) {
-  body[data-page="gold-allocation"] .gold-cockpit-header .analysis-hero-card {
-    padding: 16px;
-  }
+/* Preparation is a status strip, not an empty chart-sized card. */
+body[data-page="gold-allocation"] .gold-chart-grid-empty .gold-chart-card.is-empty {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: start;
+  gap: 16px;
+  min-height: 0;
+  padding: 12px 18px;
+}
+body[data-page="gold-allocation"] .gold-chart-grid-empty .card-head-inline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: start;
+  gap: 8px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  flex-shrink: 0;
+}
+body[data-page="gold-allocation"] .gold-chart-grid-empty .card-head-inline p,
+body[data-page="gold-allocation"] .gold-chart-empty-body p { margin: 0; }
+body[data-page="gold-allocation"] .gold-chart-grid-empty .gold-chart-empty-body {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  text-align: left;
+}
 
-  body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card:first-child {
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
+body[data-page="gold-allocation"] .gold-chart-note { color: var(--text-secondary); font-size: 12px; }
+body[data-page="gold-allocation"] .gold-chart-history-note {
+  margin: 16px 0 -12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+body[data-page="gold-allocation"] .gold-series-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+@media (max-width: 560px) {
+  body[data-page="gold-allocation"] .gold-cockpit-header .gold-workbench-card > .card-head-inline { flex-direction: row; text-align: left; }
+  body[data-page="gold-allocation"] .gold-chart-grid-empty .gold-chart-card.is-empty { flex-direction: column; align-items: start; gap: 6px; padding: 12px; }
+  body[data-page="gold-allocation"] .governance-ledger--gold .governance-ledger__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page="gold-allocation"] .governance-ledger--gold .governance-ledger__item:nth-child(odd) { border-left: 0; }
+  body[data-page="gold-allocation"] .governance-ledger--gold .governance-ledger__item:nth-child(n + 3) { border-top: 1px solid var(--border); }
 }
 
 /* Structure workspace: one persistent context rail keeps instrument/timeframe
@@ -3783,9 +4307,7 @@ body[data-page="market-structure"] .structure-chart-meta {
     min-height: 34px;
     padding-block: 6px;
   }
-  /* The three-rail reference layout needs more horizontal room than the
-     application workspace has once the 216px sidebar is present. Collapse
-     the quiet reading rail before it can force document-level overflow. */
+  /* Narrow the index track as the workspace contracts. */
   body[data-page="knowledge-base"] .knowledge-workspace {
     grid-template-columns: 220px minmax(0, 1fr);
     justify-content: center;
@@ -3819,11 +4341,16 @@ body[data-page="market-structure"] .structure-chart-meta {
   .global-quality { display: none; }
   body[data-page="monitoring-overview"] .monitoring-topbar-grid { grid-template-columns: repeat(3, minmax(150px, 1fr)); }
   body[data-page="monitoring-overview"] .monitoring-snapshot-grid-full { grid-template-columns: 1fr; }
+  body[data-page="monitoring-overview"] #monitoring-terminal-summary {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
   body[data-page="monitoring-overview"] .macro-indicator-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   body[data-page="monitoring-overview"] .macro-group-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   body[data-page="market-analysis"] .analysis-hero-grid { grid-template-columns: 1fr; }
   body[data-page="market-analysis"] #analysis-signal-cards { grid-template-columns: repeat(3, 1fr); }
   body[data-page="market-analysis"] #analysis-signal-cards > * { grid-column: auto; }
+  body[data-page="market-analysis"] #analysis-signal-cards > :nth-child(n + 6) { grid-column: auto; }
   body[data-page="market-analysis"] #analysis-signal-cards > :nth-child(5n) { border-right: 1px solid var(--border); }
   body[data-page="market-analysis"] #analysis-signal-cards > :nth-child(3n) { border-right: 0; }
   body[data-page="market-analysis"] #analysis-signal-cards > :nth-last-child(-n + 4) { border-bottom: 1px solid var(--border); }
@@ -3935,8 +4462,9 @@ body[data-page="market-structure"] .structure-chart-meta {
   body[data-page="monitoring-overview"] .macro-indicator-card { min-height: 0; border: 1px solid var(--border); }
   body[data-page="market-analysis"] .instrument-switcher { display: flex; padding-bottom: 6px; overflow-x: auto; scroll-snap-type: x proximity; }
   body[data-page="market-analysis"] .instrument-pill { flex: 0 0 108px; min-width: 108px; scroll-snap-align: start; }
-  body[data-page="market-analysis"] #analysis-signal-cards { display: grid; grid-template-columns: 1fr; }
+  body[data-page="market-analysis"] #analysis-signal-cards { display: grid; grid-template-columns: 1fr; grid-auto-rows: auto; }
   body[data-page="market-analysis"] #analysis-signal-cards > * { grid-column: auto; min-height: 0; border-right: 0; border-bottom: 1px solid var(--border); }
+  body[data-page="market-analysis"] #analysis-signal-cards > :nth-child(n + 6) { grid-column: auto; }
   body[data-page="market-analysis"] #analysis-signal-cards > :last-child { border-bottom: 0; }
   body[data-page="market-analysis"] .analysis-chart-grid { grid-template-columns: 1fr; }
   body[data-page="market-analysis"] .analysis-chart-grid > article { grid-column: auto; grid-row: auto; }
@@ -3963,6 +4491,7 @@ body[data-page="market-structure"] .structure-chart-meta {
 .tooltip-bubble,
 .strategy-detail-panel {
   background: var(--glass-bg);
+  background-image: var(--glass-sheen);
   border: 1px solid var(--glass-border-outer);
   outline: 1px solid var(--glass-edge);
   outline-offset: -1px;
@@ -4019,6 +4548,7 @@ body[data-page="market-structure"] .structure-chart-meta {
   .strategy-detail-panel .strategy-detail-header,
   .strategy-detail-panel .strategy-detail-body > .card {
     background: var(--surface-elevated);
+    background-image: none;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     box-shadow: var(--shadow-card);
@@ -4029,6 +4559,11 @@ body[data-page="market-structure"] .structure-chart-meta {
   }
   .page-guide-panel .knowledge-guide-body section {
     border-top-color: var(--border-light);
+  }
+  .app-sidebar { background: var(--bg-strong); }
+  .editorial-nav a.is-active { background: var(--accent-soft); }
+  :is(.card, .auth-card, .monitoring-surface, .analysis-hero-card, .realtime-card, .hero-card, article[class*="-card"]) {
+    background-image: none;
   }
 }
 
@@ -4696,44 +5231,9 @@ body[data-page="monitoring-overview"] .monitoring-detail-panel {
   border-radius: var(--radius-card);
   background: color-mix(in srgb, var(--surface-elevated) 68%, transparent);
 }
-body[data-page="monitoring-overview"] .monitoring-summary-surface { padding: 0; overflow: hidden; }
-body[data-page="monitoring-overview"] .monitoring-snapshot-grid { gap: 0; }
-body[data-page="monitoring-overview"] .monitoring-panel + .terminal-summary-card { border-left: 1px solid var(--border); }
 body[data-page="monitoring-overview"] .macro-layer-card,
 body[data-page="monitoring-overview"] .terminal-summary-vote,
 body[data-page="monitoring-overview"] .macro-indicator-card { transition: background-color var(--motion-hover), outline-color var(--motion-hover); }
-body[data-page="monitoring-overview"] .macro-indicator-source {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-}
-body[data-page="monitoring-overview"] .macro-indicator-source-toggle {
-  justify-self: start;
-}
-body[data-page="monitoring-overview"] .macro-indicator-source-detail {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 14px;
-  padding: 10px 12px;
-  margin: 0;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--surface-muted) 70%, transparent);
-}
-body[data-page="monitoring-overview"] .macro-indicator-source-detail[hidden] { display: none; }
-body[data-page="monitoring-overview"] .macro-indicator-source-detail dt {
-  color: var(--text-tertiary);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-body[data-page="monitoring-overview"] .macro-indicator-source-detail dd {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
 body[data-page="btc-derivatives"] .btc-derivatives-page { display: grid; gap: var(--workbench-gap); }
 body[data-page="btc-derivatives"] .btc-workbench-primary { gap: var(--workbench-gap); }
 body[data-page="btc-derivatives"] .btc-maturity-ladder,
@@ -4751,6 +5251,48 @@ body[data-page="btc-derivatives"] .btc-workbench-overview {
   display: block;
 }
 body[data-page="btc-derivatives"] .btc-workbench-chart { min-width: 0; }
+/* Decision first: one compact surface above the evidence charts. */
+body[data-page="btc-derivatives"] .btc-direction-overview {
+  padding: 0;
+  overflow: hidden;
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+.btc-direction-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  padding: 20px 24px;
+}
+.btc-direction-header .eyebrow { margin: 0 0 10px; }
+.btc-direction-main { min-width: 0; }
+.btc-direction-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 20px; }
+.btc-direction-verdict h2 { margin: 0; font-size: 28px; line-height: 1.3; text-wrap: balance; }
+.btc-direction-verdict > span { color: var(--text-secondary); font-size: 14px; }
+.btc-direction-overview[data-direction="bullish"] .btc-direction-verdict h2 { color: var(--bullish); }
+.btc-direction-overview[data-direction="bearish"] .btc-direction-verdict h2 { color: var(--bearish); }
+.btc-direction-scope { margin: 8px 0 0; color: var(--text-tertiary); font-size: 12px; }
+.btc-direction-actions { display: grid; justify-items: end; gap: 8px; }
+.btc-direction-actions small { color: var(--text-tertiary); font-size: 12px; }
+.btc-direction-axes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); }
+.btc-direction-axis { min-width: 0; padding: 16px 24px; border-right: 1px solid var(--border); }
+.btc-direction-axis:last-child { border-right: 0; }
+.btc-direction-axis h3 { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.btc-direction-axis p { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.65; overflow-wrap: anywhere; }
+.btc-direction-axis[data-available="false"] p { font-weight: 400; color: var(--text-tertiary); }
+.btc-direction-notes { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 12px 24px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
+.btc-direction-notes b { margin-right: 8px; font-weight: 500; color: var(--text-primary); }
+.btc-direction-conditions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; padding: 12px 24px; border-top: 1px solid var(--border); }
+.btc-direction-conditions p { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0; font-size: 12px; line-height: 1.7; color: var(--text-secondary); }
+.btc-direction-conditions b { color: var(--text-primary); font-weight: 600; }
+@media (max-width: 1500px) {
+  .btc-direction-axes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btc-direction-axis:nth-child(2) { border-right: 0; }
+  .btc-direction-axis:nth-child(n+3) { border-top: 1px solid var(--border); }
+  .btc-direction-conditions { grid-template-columns: minmax(0, 1fr); }
+}
 body[data-page="btc-derivatives"] .btc-workbench-chart .btc-chart-section { height: 100%; }
 body[data-page="btc-derivatives"] .btc-workbench-chart .btc-dashboard-grid { height: calc(100% - 54px); }
 body[data-page="btc-derivatives"] .btc-workbench-chart .btc-chart-card { height: 100%; }
@@ -4807,3 +5349,599 @@ body.is-nav-open .shell-scrim { z-index: calc(var(--layer-dialog) - 1); }
 .workbench-inspector .workbench-inspector-pin { min-height: 40px; min-width: 48px; padding: 0 8px; background: transparent; box-shadow: none; border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-secondary); cursor: pointer; }
 .workbench-inspector .workbench-inspector-pin[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: currentColor; }
 .workbench-recovery-note { color: var(--text-secondary); font-size: 12px; padding: 8px 12px; border-left: 2px solid var(--border-strong); }
+/* Canonical research observations stay compact beside reference tools. */
+.research-reference-observation {
+  min-width: 0;
+  max-width: none;
+  margin-block: var(--space-action);
+  overflow-wrap: anywhere;
+  container: research-reference / inline-size;
+}
+.research-reference-observation summary { cursor: pointer; }
+.research-reference-observation p { margin-block: var(--space-inline); }
+.reference-reading-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  min-height: 44px;
+  padding-block: 8px;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.reference-reading-summary::-webkit-details-marker { display: none; }
+.reference-reading-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.reference-reading-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.reference-reading-identity b { color: var(--text-primary); font-weight: 600; }
+.reference-reading-identity > span { color: var(--text-tertiary); }
+.reference-reading-status { color: var(--text-secondary); font-size: 11px; }
+.reference-reading-overview { grid-column: 1; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.reference-reading-overview strong { color: var(--text-primary); font-weight: 500; }
+.reference-reading-overview > span { color: var(--text-secondary); }
+.reference-reading-chevron { grid-column: 2; grid-row: 1 / span 2; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+.reference-reading[open] .reference-reading-chevron { transform: rotate(180deg); }
+.reference-reading-body { padding: 12px 0 4px; border-top: 1px solid var(--border-light); font-size: 13px; line-height: 1.6; }
+.research-reference-observation .reference-reading-lead { margin: 0 0 16px; color: var(--text-primary); }
+.reference-reading-grid { display: grid; gap: 20px 24px; }
+.reference-reading-section { min-width: 0; }
+.reference-reading-section h4 { margin: 0 0 12px; color: var(--text-tertiary); font-size: 11px; font-weight: 600; letter-spacing: .05em; }
+.reference-reading-section h5 { margin: 14px 0 6px; color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.reference-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; gap: 12px; }
+.reference-levels dt, .reference-reading-clocks dt { color: var(--text-tertiary); font-size: 11px; }
+.reference-levels dd { margin: 4px 0 0; color: var(--text-primary); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.reference-contacts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.reference-contacts li { padding: 2px 7px; border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-secondary); font-size: 11px; }
+.reference-metrics { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.reference-metrics th, .reference-metrics td { padding: 7px 5px; text-align: right; border-bottom: 1px solid var(--border-light); }
+.reference-metrics th { font-weight: 500; }
+.reference-metrics thead th { color: var(--text-tertiary); font-size: 11px; }
+.reference-metrics th:first-child { text-align: left; padding-left: 0; }
+.reference-metrics td { color: var(--text-primary); }
+.reference-metrics td:last-child { color: var(--text-secondary); }
+.reference-reading-context { display: grid; align-content: start; gap: 16px; }
+.reference-reading-context h4 { margin-bottom: 6px; }
+.research-reference-observation .reference-reading-context p { margin: 0 0 6px; max-width: 65ch; }
+.research-reference-observation .reference-reading-caption { margin: 8px 0; color: var(--text-tertiary); font-size: 11px; }
+.reference-reading-footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border-light); }
+.reference-reading-clocks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 0 0 12px; }
+.reference-reading-clocks dd { margin: 3px 0 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.reference-reading-footer a { font-size: 12px; }
+@container research-reference (min-width: 650px) {
+  .reference-reading-summary { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .reference-reading-overview { grid-column: 2; }
+  .reference-reading-chevron { grid-column: 3; grid-row: 1; }
+  .reference-reading-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-reading-context { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-reading-clocks { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container research-reference (min-width: 1000px) {
+  .reference-reading-grid { grid-template-columns: .9fr 1fr 1.2fr; }
+  .reference-reading-context { grid-column: auto; grid-template-columns: minmax(0, 1fr); }
+}
+body[data-page="market-structure"] .structure-price-guide.is-quiet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  padding: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+body[data-page="market-structure"] .structure-price-guide.is-quiet strong { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+/* The canvas owns the outer gutter. Homepage cards retain legacy classes for
+   compatibility, but old summary-tile geometry must not govern this layout. */
+body[data-page="monitoring-overview"] #page-root .macro-home-page {
+  --macro-home-attention-ink: color-mix(in srgb, var(--warm) 80%, var(--ink));
+  display: grid;
+  gap: var(--space-section);
+  padding: 0;
+  min-width: 0;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-section {
+  padding: 24px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-soft);
+}
+.macro-home-page h2 { margin: 0; font-size: 22px; text-wrap: balance; }
+.macro-home-page h3 { margin: 0; font-size: 15px; text-wrap: balance; }
+.macro-home-page p { color: var(--text-secondary); line-height: 1.6; text-wrap: pretty; }
+.macro-home-page .macro-home-heading { display: flex; gap: 20px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.macro-home-page .macro-home-heading a { color: var(--accent); font-size: 13px; text-decoration: none; }
+.macro-home-page .macro-home-heading a:hover { text-decoration: underline; }
+.macro-home-page .macro-home-groups { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 16px; align-items: stretch; margin-top: 20px; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  align-self: stretch;
+  gap: 0;
+  padding: 20px;
+  min-width: 0;
+  min-height: 0;
+  height: 520px;
+  overflow: hidden;
+  text-align: left;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--macro-home-tint, var(--neutral-soft)) 35%, var(--surface));
+  box-shadow: none;
+  transform: none;
+}
+.macro-home-page [data-tone="bullish"] { --macro-home-tone: var(--bullish-chip-ink); --macro-home-tint: var(--bullish-soft); }
+.macro-home-page [data-tone="bearish"] { --macro-home-tone: var(--bearish-chip-ink); --macro-home-tint: var(--bearish-soft); }
+.macro-home-page [data-tone="neutral"] { --macro-home-tone: var(--neutral-chip-ink); --macro-home-tint: var(--neutral-soft); }
+.macro-home-page [data-tone="mixed"] { --macro-home-tone: var(--macro-home-attention-ink); --macro-home-tint: var(--warm-soft); }
+.macro-home-page [data-tone="unknown"] { --macro-home-tone: var(--neutral-chip-ink); --macro-home-tint: var(--neutral-soft); }
+.macro-home-page .macro-home-card > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 26px; }
+.macro-home-page .macro-home-card > header { flex-shrink: 0; }
+.macro-home-page .macro-home-card-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior-y: contain; padding-right: 6px; margin-right: -6px; }
+.macro-home-page .macro-home-card-body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+.macro-home-page dl { margin: 20px 0 0; }
+.macro-home-page .macro-home-card-body > dl { display: grid; gap: 16px; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-observation { padding: 0; border: 0; min-width: 0; }
+.macro-home-page dt { color: var(--text-secondary); font-size: 13px; line-height: 1.4; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-observation dd {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 4px;
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 550;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page dd .reading-number { min-inline-size: 0; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-observation dd .reading-unit { grid-column: auto; justify-self: end; margin: 0; color: var(--text-secondary); white-space: nowrap; }
+.macro-home-page dd small { margin-left: 0; }
+.macro-home-page small { font-size: 12px; color: var(--text-tertiary); font-weight: 400; }
+.macro-home-page .macro-home-observation > .reading-clock { display: block; font-size: 11px; line-height: 1.5; }
+.macro-home-page .macro-home-observation > small { color: var(--text-secondary); }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-observation .reading-number { color: var(--macro-reading-color, var(--ink)); }
+.macro-home-page .macro-home-observation[data-tone="bullish"] { --macro-reading-color: var(--bullish); }
+.macro-home-page .macro-home-observation[data-tone="bearish"] { --macro-reading-color: var(--bearish); }
+.macro-home-page .macro-home-observation.is-missing { --macro-reading-color: var(--text-tertiary); }
+.macro-home-page .macro-home-observation.is-missing .reading-number { font-weight: 400; }
+.macro-home-page .macro-home-observation.is-stale > .reading-clock { color: var(--macro-home-attention-ink); }
+.macro-home-page .macro-home-observation p { font-size: 13px; margin: 8px 0; }
+.macro-home-page .macro-home-card-body > details { margin-top: 8px; }
+.macro-home-page .macro-home-card-body > details > dl { display: grid; gap: 20px; margin-top: 12px; }
+.macro-home-page .macro-home-extra { margin-top: 16px; }
+.macro-home-page summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 8px 0; list-style: none; cursor: pointer; color: var(--accent); font-size: 13px; }
+.macro-home-page summary::-webkit-details-marker { display: none; }
+.macro-home-page summary::after { content: ""; width: 6px; height: 6px; margin-right: 3px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); flex-shrink: 0; }
+.macro-home-page details[open] > summary::after { transform: rotate(45deg); }
+.macro-home-page summary:hover { color: var(--accent-strong); }
+.macro-home-page summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.btc-governance-disclosure > summary { cursor: pointer; color: var(--accent); padding: 12px 0; }
+.macro-home-page .macro-home-market { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 16px; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-market > .macro-home-observation { padding: 16px; border-radius: var(--radius-card); background: var(--surface); }
+.macro-home-page .macro-home-assets { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 24px; margin-top: 24px; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: repeat(4,auto);
+  align-content: start;
+  justify-items: start;
+  padding: 24px;
+  min-width: 0;
+  color: var(--ink);
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  text-decoration: none;
+  box-shadow: none;
+  transition: background-color var(--motion-hover);
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset:hover { background: var(--surface-muted); }
+.macro-home-page .macro-home-asset header { grid-row: 1; display: flex; gap: 12px; justify-content: space-between; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset strong {
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  margin: 24px 0 0;
+  min-width: 0;
+  font-size: 28px;
+  font-weight: 550;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset > .macro-home-change {
+  grid-row: 3;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  margin: 16px 0 0;
+  padding: 4px 8px;
+  color: var(--macro-home-tone);
+  background: var(--macro-home-tint);
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.5;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset .reading-number--percent { min-inline-size: 0; }
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset > .reading-clock {
+  grid-row: 4;
+  display: block;
+  margin-top: 16px;
+  line-height: 1.6;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-page .macro-home-asset > .reading-clock:empty { display: none; }
+.macro-home-page .macro-home-assets + .macro-home-footnote { margin: 16px 0 0; }
+.macro-home-page .macro-home-footnote { color: var(--text-tertiary); font-size: 12px; }
+.strategy-scan-page .strategy-scan-grid { grid-template-columns:minmax(0,1fr); }
+.strategy-scan-page .strategy-v2-toolbar { grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+.strategy-scan-page .strategy-v2-toolbar > .strategy-v2-actions:first-child { justify-content:flex-start; align-items:center; flex-wrap:wrap; }
+.strategy-scan-page [hidden] { display:none !important; }
+.strategy-scan-page .strategy-scan-view-toggle { display:flex; gap:4px; padding:4px; border:1px solid var(--border); border-radius:8px; }
+.strategy-scan-page [data-scan-view] { padding:8px 12px; color:var(--text-secondary); background:transparent; border:1px solid transparent; box-shadow:none; }
+.strategy-scan-page [data-scan-view][aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:var(--surface-muted); }
+.btc-derivatives-page .btc-governance-disclosure { border-top:1px solid var(--border); padding-top:12px; }
+/* Page-local reading density: shared navigation and protected pages are unchanged. */
+body[data-page="btc-derivatives"] .btc-chart-section {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+body[data-page="btc-derivatives"] .btc-chart-section > .btc-dashboard-grid {
+  padding: 0;
+  border: 0;
+}
+body[data-page="btc-derivatives"] .btc-chart-section > .btc-dashboard-grid > .btc-chart-card {
+  background: var(--surface-elevated);
+  border-color: var(--border-light);
+}
+body[data-page="market-events"] .events-feed-card:has(.compact-empty),
+body[data-page="market-events"] .event-feed:has(> .compact-empty),
+body[data-page="market-events"] .event-feed > .compact-empty {
+  min-height: 0;
+  height: auto;
+}
+body[data-page="market-events"] .event-feed > .compact-empty {
+  grid-column: 1 / -1;
+  padding: 24px 16px;
+}
+body[data-page="macro-calendar"] .macro-calendar-card-head .macro-calendar-head {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 64px;
+}
+body[data-page="macro-calendar"] .macro-record-filters,
+body[data-page="ashare-etf"] .etf-view-toolbar,
+body[data-page="ashare-etf"] .etf-view-toolbar > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+body[data-page="macro-calendar"] #page-root [data-macro-records],
+body[data-page="ashare-etf"] #page-root [data-etf-view] {
+  min-height: 40px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+body[data-page="macro-calendar"] #page-root [data-macro-records][aria-pressed="true"],
+body[data-page="ashare-etf"] #page-root [data-etf-view][aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--border);
+  background: var(--surface-muted);
+}
+body[data-page="macro-calendar"] [data-macro-records] small {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="macro-calendar"] tr[hidden],
+body[data-page="macro-calendar"] tbody[hidden],
+body[data-page="ashare-etf"] #etf-quote-deck[hidden],
+body[data-page="ashare-etf"] #etf-workbench[hidden] { display: none !important; }
+body[data-page="macro-calendar"] .macro-filter-empty td {
+  padding: 24px;
+  text-align: center;
+  color: var(--text-secondary);
+}
+body[data-page="knowledge-base"] .knowledge-index-rail .knowledge-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+body[data-page="knowledge-base"] .knowledge-search-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+body[data-page="knowledge-base"] .knowledge-search-heading .knowledge-catalog-stats {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+body[data-page="knowledge-base"] .knowledge-catalog-version { color: var(--text-tertiary); }
+body[data-page="knowledge-base"] #page-root .knowledge-section-toggle {
+  --disclosure-bg: transparent;
+  --disclosure-fg: var(--text-secondary);
+  --disclosure-bg-hover: var(--surface-muted);
+  width: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 8px;
+  color: var(--text-secondary);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+body[data-page="knowledge-base"] .knowledge-section-toggle .disclosure-toggle__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+body[data-page="knowledge-base"] #page-root .knowledge-section-toggle:hover { background: var(--surface-muted); }
+body[data-page="knowledge-base"] #page-root .knowledge-section-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body[data-page="gold-allocation"] .gold-hero .card-head-inline .gold-refresh-stack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 12px;
+}
+body[data-page="gold-allocation"] .gold-refresh-stack small,
+body[data-page="ashare-etf"] .etf-quote-clock { color: var(--text-tertiary); font-size: 12px; }
+body[data-page="gold-allocation"] .gold-policy-summary { cursor: pointer; min-height: 40px; align-content: center; }
+body[data-page="gold-allocation"] .gold-policy-summary > small,
+body[data-page="gold-allocation"] .gold-policy-summary > .chip { margin-left: 12px; }
+body[data-page="gold-allocation"] .gold-policy-body { margin-top: 16px; }
+body[data-page="gold-allocation"] .gold-data-details,
+body[data-page="ashare-etf"] .etf-data-details { padding-top: 12px; border-top: 1px solid var(--border); }
+body[data-page="gold-allocation"] .gold-data-details > summary,
+body[data-page="ashare-etf"] .etf-data-details > summary { cursor: pointer; min-height: 40px; align-content: center; }
+body[data-page="ashare-etf"] .etf-view-toolbar { justify-content: space-between; }
+body[data-page="ashare-etf"] #etf-plan-summary .etf-plan-summary { width: 100%; }
+body[data-page="ashare-etf"] .etf-top-deck { grid-template-columns: minmax(0, 1fr); }
+body[data-page="ashare-etf"] .etf-equity-canvas-wrap:has(> .etf-equity-canvas-awaiting),
+body[data-page="ashare-etf"] .etf-equity-canvas-awaiting {
+  min-height: 0;
+  height: auto;
+}
+body[data-page="ashare-etf"] .etf-equity-canvas-awaiting { padding: 24px 16px; }
+@media (max-width: 1180px) {
+  body[data-page="macro-calendar"] .macro-calendar-card-head .macro-calendar-head { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width:1500px) {
+  .macro-home-page .macro-home-groups { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .macro-home-page .macro-home-market { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width:1180px) {
+  .macro-home-page { padding:20px; }
+  .macro-home-page .macro-home-groups, .macro-home-page .macro-home-assets { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:720px) {
+  .strategy-scan-page .strategy-v2-toolbar { grid-template-columns:minmax(0,1fr); }
+  .macro-home-page .macro-home-groups, .macro-home-page .macro-home-market, .macro-home-page .macro-home-assets { grid-template-columns:minmax(0,1fr); }
+}
+
+/* Quiet reading surfaces. Positive page scopes deliberately exclude the two
+   specialist pages. Transparent borders retain the existing box geometry. */
+body:is([data-page="monitoring-overview"], [data-page="research-workbench"], [data-page="ai-strategy"], [data-page="btc-derivatives"], [data-page="macro-calendar"], [data-page="market-events"], [data-page="gold-allocation"], [data-page="ashare-etf"], [data-page="knowledge-base"]) #page-root :is(.card, .monitoring-summary-surface, .research-context, .research-price-detail, .research-hypothesis, .research-evidence-section, .research-coverage, .btc-chart-card, .btc-cockpit-header, .knowledge-section-card, .etf-mini-card) {
+  border-color: transparent;
+  background-color: var(--surface-elevated);
+  background-image: none;
+}
+body[data-page="monitoring-overview"] #page-root :is(.macro-home-card, .macro-home-asset) {
+  background: var(--surface);
+  border-color: transparent;
+  box-shadow: none;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-asset:hover { background: var(--surface-muted); }
+body[data-page="monitoring-overview"] #page-root .macro-home-observation { border-bottom-color: var(--border-light); }
+body[data-page="monitoring-overview"] #page-root .macro-home-observation dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+body[data-page="monitoring-overview"] #page-root .macro-home-observation dd small { margin-left: 0; }
+
+body[data-page="research-workbench"] #page-root :is(.research-hypothesis dl, .research-evidence-section dl, .research-provenance dl) { border-color: transparent; }
+body[data-page="research-workbench"] #page-root .research-fact-row dt { background: transparent; font-weight: 500; }
+body[data-page="research-workbench"] #page-root .research-horizon { background: var(--surface); border-color: transparent; }
+body[data-page="research-workbench"] #page-root .research-coverage-row { background: var(--surface); border-color: transparent; box-shadow: none; }
+body[data-page="research-workbench"] #page-root #research-chart-readout { overflow-wrap: anywhere; }
+body[data-page="research-workbench"] #page-root .reading-readout-item { display: inline-block; }
+
+body[data-page="ai-strategy"] #page-root :is(.strategy-v2-card, .scan-ranked-card, .strategy-detail-body > .card) { border-color: transparent; box-shadow: none; }
+body[data-page="ai-strategy"] #page-root .scan-ranked-card:hover { background: var(--surface); }
+body[data-page="ai-strategy"] #page-root :is(.strategy-plan-prices, .strategy-plan-ratios, .strategy-plan-parameters) dt { font-weight: 500; }
+body[data-page="ai-strategy"] #page-root :is(.strategy-plan-prices, .strategy-plan-ratios) dd { font-variant-numeric: lining-nums tabular-nums; }
+/* The strategy drawer is portalled to body, outside #page-root. */
+body[data-page="ai-strategy"] .strategy-detail-panel .strategy-detail-body > .card {
+  border-color: transparent;
+  background: var(--surface-elevated);
+  box-shadow: none;
+}
+body[data-page="ai-strategy"] .strategy-detail-panel :is(.strategy-plan-prices, .strategy-plan-ratios, .strategy-plan-parameters) dt { font-weight: 500; }
+body[data-page="ai-strategy"] .strategy-detail-panel :is(.strategy-plan-prices dd, .strategy-plan-ratios dd, .numeric, .strategy-detail-provenance) { font-variant-numeric: lining-nums tabular-nums; letter-spacing: normal; }
+
+body[data-page="btc-derivatives"] #page-root :is(.btc-cockpit-header > .btc-decision-grid, .btc-cockpit-header > .btc-derivatives-hero, .btc-decision-card, .btc-direction-axis, .btc-direction-axes, .btc-direction-notes, .btc-direction-conditions) { border-color: var(--border-light); }
+body[data-page="btc-derivatives"] #page-root .btc-chart-card { box-shadow: none; }
+body[data-page="btc-derivatives"] #page-root .btc-chart-card:hover { border-color: transparent; }
+body[data-page="market-events"] #page-root .event-feed-item {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--border-light);
+  box-shadow: none;
+  transform: none;
+  transition-property: background-color, border-color;
+}
+body[data-page="market-events"] #page-root .event-feed-item:hover { background: var(--surface); }
+body[data-page="market-events"] #page-root :is(.events-feed-card, .supply-calendar-card) { transform: none; transition-property: background-color, border-color; }
+body[data-page="market-events"] #page-root .event-feed-item > p { -webkit-line-clamp: 4; line-clamp: 4; }
+body[data-page="market-events"] #page-root .event-feed-item.is-summary-expanded > p { -webkit-line-clamp: unset; line-clamp: unset; }
+body[data-page="market-events"] .event-summary-toggle { justify-self: start; min-width: 44px; min-height: 40px; }
+body[data-page="market-events"] .event-summary-toggle[hidden] { display: none; }
+body[data-page="knowledge-base"] #page-root .knowledge-section-card { box-shadow: none; }
+body[data-page="knowledge-base"] #page-root .knowledge-section-card:hover { border-color: transparent; box-shadow: none; }
+body[data-page="knowledge-base"] #page-root .knowledge-section-card.is-open { background: var(--surface); border-color: transparent; }
+body[data-page="gold-allocation"] #page-root :is(.gold-formula-box, .gold-mini-grid) { border-color: transparent; background: var(--surface); }
+body[data-page="gold-allocation"] #page-root :is(.gold-price-banner, .gold-recommend-row) { border-color: transparent; background: var(--surface-muted); }
+body[data-page="gold-allocation"] #page-root :is(.gold-mini-card, .gold-formula-item + .gold-formula-item) { border-color: var(--border-light); }
+body[data-page="gold-allocation"] #page-root .gold-chart-card .chart-wrap { border-color: transparent; }
+body[data-page="ashare-etf"] #page-root .etf-mini-card { box-shadow: none; }
+body[data-page="ashare-etf"] #page-root .etf-mini-card.is-featured { background: var(--surface); }
+
+/* Apply numeric features to known fields, never to prose or chart canvases.
+   Slots grow beyond the normal range; values are never clipped or rounded. */
+body:is([data-page="monitoring-overview"], [data-page="research-workbench"], [data-page="ai-strategy"], [data-page="btc-derivatives"], [data-page="macro-calendar"], [data-page="market-events"], [data-page="gold-allocation"], [data-page="ashare-etf"], [data-page="knowledge-base"]) #page-root :is(.reading-number, .reading-clock, time, .numeric, .etf-number-cell, .etf-locked-price, .etf-mini-metrics b, .etf-quote-clock, .gold-price-value, .gold-recommend-amount, .gold-formula-item b, .gold-mini-card strong, .btc-wall-cell b, .btc-futures-basis-key strong, .knowledge-section-count strong, .knowledge-catalog-stats, [data-macro-records] small) {
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: normal;
+}
+body:is([data-page="monitoring-overview"], [data-page="research-workbench"], [data-page="ashare-etf"]) #page-root .reading-number { display: inline-block; max-inline-size: 100%; overflow-wrap: anywhere; }
+body:is([data-page="monitoring-overview"], [data-page="research-workbench"], [data-page="ashare-etf"]) #page-root .reading-number--price { min-inline-size: 12ch; }
+body[data-page="monitoring-overview"] #page-root .reading-number--percent { min-inline-size: 8ch; }
+body[data-page="monitoring-overview"] #page-root .reading-unit { flex-shrink: 0; }
+body[data-page="ashare-etf"] #page-root .etf-mini-price .reading-number--price { min-inline-size: 12ch; }
+body[data-page="macro-calendar"] #page-root :is([aria-label="宏观事件明细"], .calendar-event-values dd, .calendar-event-meta, .calendar-day-number) { font-variant-numeric: lining-nums tabular-nums; }
+body[data-page="macro-calendar"] #page-root [aria-label="宏观事件明细"] :is(th, td):nth-child(n+3):nth-child(-n+6) { text-align: right; }
+body[data-page="btc-derivatives"] #page-root :is(.btc-table, .btc-direction-actions > small) { font-variant-numeric: lining-nums tabular-nums; }
+body[data-page="market-events"] #page-root :is(.event-feed-meta, .supply-calendar-date, .supply-calendar-amount) { font-variant-numeric: lining-nums tabular-nums; }
+body[data-page="gold-allocation"] #page-root .gold-price-value { min-inline-size: 12ch; }
+body[data-page="ashare-etf"] #page-root :is(.numeric, .etf-number-cell, .etf-locked-price) { text-align: right; }
+body[data-page="ashare-etf"] #page-root .etf-mini-metrics small,
+body[data-page="market-events"] #page-root .events-inline-metric dt,
+body[data-page="gold-allocation"] #page-root :is(.gold-recommend-label, .gold-mini-card .eyebrow),
+body[data-page="macro-calendar"] #page-root .calendar-event-values dt { font-weight: 500; }
+
+body[data-page="monitoring-overview"] #page-root .macro-home-asset:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ETF: three section surfaces; controls, clocks and readings stay with their
+   content. Inner groups use tone and spacing rather than decorative borders. */
+body[data-page="ashare-etf"] #page-root :is(.etf-equity-curve, .etf-market-panel, .etf-data-details) {
+  margin: 0;
+  padding: 20px;
+  min-width: 0;
+  box-shadow: none;
+}
+body[data-page="ashare-etf"] #page-root .etf-market-panel {
+  display: grid;
+  gap: 16px;
+}
+body[data-page="ashare-etf"] #page-root .etf-view-toolbar {
+  gap: 12px 20px;
+  margin: 0;
+}
+body[data-page="ashare-etf"] #page-root .etf-quote-clock { margin: 0; }
+body[data-page="ashare-etf"] #etf-overview:has(> #etf-status:empty) { display: none; }
+body[data-page="ashare-etf"] #etf-status > :first-child { margin-top: 0; }
+body[data-page="ashare-etf"] #etf-status > :last-child { margin-bottom: 0; }
+body[data-page="ashare-etf"] #page-root .etf-plan-summary {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  background: var(--surface);
+  border-radius: 10px;
+}
+body[data-page="ashare-etf"] #page-root .etf-plan-summary :is(.section-head, .etf-scope-note, .etf-summary-grid) { margin: 0; }
+body[data-page="ashare-etf"] #page-root .etf-plan-summary h2 { margin: 0; font-size: 18px; }
+body[data-page="ashare-etf"] #page-root .etf-summary-grid > span {
+  border-color: transparent;
+  background: var(--surface-elevated);
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  min-height: 0;
+  background: var(--surface);
+  border-radius: 10px;
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-card > * { min-width: 0; }
+body[data-page="ashare-etf"] #page-root .etf-mini-price { flex-wrap: wrap; }
+body[data-page="ashare-etf"] #page-root .etf-mini-price .reading-number--price {
+  min-inline-size: min(12ch, 100%);
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-card > .etf-mini-metrics { align-self: start; }
+body[data-page="ashare-etf"] #page-root .etf-mini-metrics > span {
+  border-color: transparent;
+  background: var(--surface-elevated);
+  overflow-wrap: anywhere;
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-card--cashflow {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 0.8fr) minmax(280px, 1fr);
+  grid-template-rows: auto;
+  align-items: center;
+  background: var(--surface-muted);
+}
+body[data-page="ashare-etf"] #page-root .etf-mini-card--cashflow > .etf-mini-metrics { align-self: center; }
+body[data-page="ashare-etf"] #page-root .etf-mini-card--cashflow .etf-mini-price { justify-content: flex-start; }
+body[data-page="ashare-etf"] #page-root .etf-execution-table-card { padding: 0; }
+body[data-page="ashare-etf"] #page-root .etf-execution-table-card .section-head { margin: 0 0 12px; }
+body[data-page="ashare-etf"] #page-root .etf-execution-table-card .table-wrap { margin: 0; }
+body[data-page="ashare-etf"] #page-root .etf-equity-head { margin-bottom: 16px; }
+body[data-page="ashare-etf"] #page-root .etf-equity-controls {
+  background: var(--surface);
+  border-color: transparent;
+}
+body[data-page="ashare-etf"] #page-root .etf-equity-controls > :is(.etf-equity-mode, label) { border-color: transparent; }
+body[data-page="ashare-etf"] #page-root :is(.etf-equity-stat, .etf-equity-awaiting) {
+  background: var(--surface);
+  border-color: transparent;
+}
+body[data-page="ashare-etf"] #page-root .etf-equity-canvas-wrap {
+  height: clamp(320px, 30vh, 440px);
+  background: transparent;
+  border-color: transparent;
+}
+body[data-page="ashare-etf"] #page-root .etf-data-details { padding: 12px 20px; border-color: transparent; }
+body[data-page="ashare-etf"] #page-root .etf-data-details > summary {
+  min-height: 40px;
+  font-weight: 500;
+}
+body[data-page="ashare-etf"] #etf-governance-content > .governance-ledger { margin: 12px 0 0; box-shadow: none; }
+@media (max-width: 1500px) {
+  body[data-page="ashare-etf"] #page-root .etf-mini-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  body[data-page="ashare-etf"] #page-root .etf-summary-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  body[data-page="ashare-etf"] #page-root .etf-mini-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page="ashare-etf"] #page-root .etf-mini-card--cashflow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body[data-page="ashare-etf"] #page-root .etf-mini-card--cashflow > .etf-mini-metrics { grid-column: 1 / -1; }
+}
+@media (max-width: 720px) {
+  body[data-page="ashare-etf"] #page-root .etf-mini-grid { grid-template-columns: minmax(0, 1fr); }
+  body[data-page="ashare-etf"] #page-root .etf-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

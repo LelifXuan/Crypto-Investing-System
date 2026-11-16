@@ -63,8 +63,8 @@ def test_four_freshness_surfaces_route_through_helper() -> None:
     # ① 报价/来源提示（dom.js）
     assert 'from "./freshness.js"' in DOM
     assert "freshnessLabel" in DOM
-    # ② 监控数据源卡（monitoring.js）
-    assert "FRESHNESS_STATUS_TEXT.cached" in MONITORING
+    # ② 监控源诊断已移出前台，不再渲染另一组来源新鲜度卡。
+    assert "SOURCE_STATUS_META" not in MONITORING
     # ③ 策略顶条 stale 通知（strategy/index.js）
     assert "FRESHNESS_STATUS_TEXT.expired" in STRATEGY
     # ④ 治理栏快照时间（btc / gold / ashare）
@@ -121,7 +121,7 @@ def test_apply_check_publishes_timeframe_fields_in_both_branches() -> None:
     )
     assert aligned["canonical_timeframe"] == "4h"
     assert aligned["canonical_timeframe_label"] == "4H"
-    assert "pending_strategy" not in aligned
+    assert aligned["pending_strategy"] is False
 
 
 # ---------- UI3-DEN-002 ----------
@@ -131,10 +131,12 @@ def test_btc_risk_snapshot_points_demoted_to_compact_table() -> None:
     assert "RISK_SNAPSHOT_POINT_LIMIT = 3" in BTC
     assert "renderRiskSnapshotStrip" in BTC
     assert "pointCount <= RISK_SNAPSHOT_POINT_LIMIT" in BTC
-    assert "积累历史后自动升格为时序图" in BTC
+    assert "历史样本 ${escapeHtml(String(pointCount))} 个" in BTC
     assert ".btc-risk-snapshot" in STYLES
-    # 降格视图仍保留 workbench 检查入口（与图表同源）
-    assert "datasetInspection(chartId, chart, dataset)" in BTC
+    # 表格与图表同源并保留单位；普通指标行不再触发重复详情。
+    assert "formatChartValue(value, dataset.value_format || dataset.unit" in BTC
+    assert "datasetInspection(chartId, chart, dataset)" not in BTC
+    assert "data-workbench-selectable" not in BTC
 
 
 # ---------- 知识库散文指称（随 COPY-002/JOUR-001 一并收口）----------

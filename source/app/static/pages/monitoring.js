@@ -1,24 +1,20 @@
 import { api } from "../core/api.js";
+import { mountResearchDivergence } from "../ui/researchDivergence.js";
+let researchDivergence = null;
 import {
   escapeHtml,
   formatDateOnly,
-  formatDateTime,
   formatNumber,
   setRoot,
+  revealContentOnce,
   statusBanner,
   updatePageContext,
 } from "../core/dom.js";
 import { scheduleIdlePrecompute, waitForAbortableDelay, waitForPrecomputeTask } from "../core/precompute.js";
 import { judgementMeta } from "../core/judgement.js";
 import { rangeStateLabel, rangeStateTone } from "../core/rangeState.js";
-import { FRESHNESS_STATUS_TEXT } from "../core/freshness.js";
 import { mountPageGuide } from "../ui/pageGuideFab.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
-import { renderGovernanceLedger } from "../ui/governanceLedger.js";
-import { createWorkbenchState } from "../core/workbenchState.js?v=operator-core-1";
-import { mountWorkbenchUrlState } from "../core/workbenchUrlState.js";
-import { mountInspector } from "../ui/inspector.js?v=operator-core-1";
-import { markWorkbenchRelations } from "../ui/semanticMotion.js?v=operator-core-1";
 import { animateStateChange, animateValueChange } from "../ui/semanticMotion.js?v=operator-core-1";
 
 let activeController = null;
@@ -26,38 +22,23 @@ let refreshInFlight = false;
 let pageController = null;
 const boundRefreshButtons = new WeakSet();
 let lastRenderedBundle = null;
-let workbenchState = null;
-let workbenchUrl = null;
-let inspector = null;
-let interactionController = null;
-let workbenchUnsubscribe = null;
-let previousWorkbenchValues = new Map();
-const inspectionRegistry = new Map();
+let previousMetricValues = new Map();
+const metricRegistry = new Map();
 const queuedKeys = new Set();
+const settledMonitoringTasks = new Set();
 const macroGroupCollapsed = new Map();
 let macroGroupOrder = [];
 
 const DASH = "-";
 const MONITORING_TECH_INSTRUMENT_ID = "btc-usdt-perp";
 const MONITORING_TECH_TIMEFRAME = "1d";
-const MONITORING_SNAPSHOT_STORAGE_KEY = "monitoring.dashboard.lastSnapshot.v1";
+const MONITORING_SNAPSHOT_STORAGE_KEY = "monitoring.dashboard.lastSnapshot.macro-trust-v1";
 
-function workbenchId(...parts) {
+function metricId(...parts) {
   return parts
     .filter(Boolean)
     .map((part) => normalizeKey(part).replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, "-"))
     .join(":");
-}
-
-function sourceInspectionRows(data) {
-  return getSourceStatus(data).map((source) => {
-    const state = sourceMeta(source.status).tone;
-    return {
-      name: source.label,
-      status: state === "live" ? "live" : state === "stale" ? "stale" : state === "offline" ? "degraded" : "unavailable",
-      updatedAt: source.updatedAt || null,
-    };
-  });
 }
 
 function actualMacroScore(macro) {
@@ -77,93 +58,11 @@ function monitoringMarketTone(raw) {
   return "neutral";
 }
 
-function monitoringTimestamp(data) {
-  return data?.updated_at || data?.snapshot_at || data?.data_ts || data?.source_updated_at || null;
-}
-
-function inspectionAttrs(item) {
-  if (!item?.id) return "";
-  inspectionRegistry.set(item.id, item);
-  return `data-workbench-id="${escapeHtml(item.id)}" data-workbench-selectable tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.title)} 的上下文"`;
-}
-
-function macroInspection(data, macro) {
-  const layerIds = getMacroLayers(macro).map((layer) => workbenchId("monitoring", "layer", layer.layer_key || layer.key || layer.label));
-  const score = actualMacroScore(macro);
-  const regime = actualMacroRegime(macro);
-  return {
-    id: "monitoring:macro",
-    type: "macro-state",
-    title: "宏观环境",
-    current: score === null ? null : {
-      label: "宏观总分",
-      value: formatNumber(score, 0),
-      marketTone: monitoringMarketTone(regime),
-    },
-    interpretation: regime ? `当前宏观状态为${regime}；置信度为${macroConfidence(macro)}。` : "",
-    evidence: getMacroLayers(macro).flatMap((layer) => {
-      const raw = layer.score ?? layer.contribution;
-      const value = raw === null || raw === undefined || raw === "" ? null : numeric(raw);
-      if (value === null) return [];
-      return [{
-        id: workbenchId("monitoring", "layer", layer.layer_key || layer.key || layer.label),
-        label: readableText(layer.label_cn || layer.label || LAYER_LABELS[layer.layer_key || layer.key], "宏观层"),
-        value: formatNumber(value, 0),
-        relatedIds: ["monitoring:terminal:macro"],
-      }];
-    }),
-    impacts: [{ label: "终端摘要", summary: "作为全局市场摘要的宏观输入之一。" }],
-    sources: sourceInspectionRows(data),
-    updatedAt: monitoringTimestamp(data),
-    relatedIds: ["monitoring:terminal:macro", ...layerIds],
-  };
-}
-
-function ensureMonitoringWorkbench(root) {
-  if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "monitoring-overview" });
-  inspector?.destroy();
-  inspector = mountInspector(root.querySelector("#monitoring-inspector"), {
-    state: workbenchState,
-    returnFocus: () => root.querySelector(".monitoring-refresh"),
-  });
-  if (interactionController) interactionController.abort();
-  workbenchUnsubscribe?.();
-  interactionController = new AbortController();
-  const { signal } = interactionController;
-  const selectable = (target) => target instanceof Element ? target.closest("[data-workbench-selectable]") : null;
-  root.addEventListener("pointerover", (event) => {
-    const element = selectable(event.target);
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.preview(item);
-  }, { signal });
-  root.addEventListener("pointerout", (event) => {
-    const element = selectable(event.target);
-    if (element && !element.contains(event.relatedTarget)) workbenchState.clearPreview();
-  }, { signal });
-  root.addEventListener("focusin", (event) => {
-    const element = selectable(event.target);
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.preview(item);
-  }, { signal });
-  root.addEventListener("focusout", (event) => {
-    const element = selectable(event.target);
-    if (element && !element.contains(event.relatedTarget)) workbenchState.clearPreview();
-  }, { signal });
-  const commit = (element) => {
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.select(item, { trigger: element });
-  };
-  root.addEventListener("click", (event) => commit(selectable(event.target)), { signal });
-  root.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const element = selectable(event.target);
-    if (!element) return;
-    event.preventDefault();
-    commit(element);
-  }, { signal });
-  workbenchUnsubscribe = workbenchState.subscribe((snapshot) => {
-    markWorkbenchRelations(root, snapshot);
-  });
+// Stable metric keys support value-change feedback without making read-only
+// cards selectable or coupling the dashboard to an Inspector.
+function metricAttrs(id, value, state) {
+  metricRegistry.set(id, { value, state });
+  return `data-monitoring-metric="${escapeHtml(id)}"`;
 }
 // The FOMC event-window observation remains part of macro scoring and the
 // terminal summary. It is intentionally omitted from the detailed indicator
@@ -176,6 +75,7 @@ const INVALID_TEXT_VALUES = new Set([
   "-",
   "unavailable",
   "source_error",
+  "source_unavailable",
   "pending",
   "pending_release",
   "placeholder",
@@ -191,37 +91,6 @@ const MOJIBAKE_CODES = [0xfffd, 0x934b, 0x7039, 0x93c6, 0x951f, 0x9225];
 const MOJIBAKE_PATTERN = new RegExp(
   `[${MOJIBAKE_CODES.map((code) => `\\u${code.toString(16).padStart(4, "0")}`).join("")}]`,
 );
-
-const SOURCE_LABELS = {
-  gateio: "Gate.io",
-  fred: "FRED",
-  market_events: "市场事件",
-  ashare_etf: "A股ETF",
-};
-
-const SOURCE_DEFAULT_MESSAGES = {
-  gateio: "K 线缓存及快照可用。",
-  fred: "宏观利率观测可用。",
-  market_events: "事件信息流缓存可用。",
-  ashare_etf: "A股ETF 行情快照可用。",
-};
-
-const SOURCE_STATUS_META = {
-  online: ["在线", "live"],
-  ready: ["在线", "live"],
-  fresh: ["在线", "live"],
-  // UI3-COPY-002: 缓存档措辞统一走 core/freshness.js，不再自造旧口径标签。
-  stale: [FRESHNESS_STATUS_TEXT.cached, "stale"],
-  stale_cache: [FRESHNESS_STATUS_TEXT.cached, "stale"],
-  cached: [FRESHNESS_STATUS_TEXT.cached, "stale"],
-  no_data: ["无数据", "unavailable"],
-  missing: ["后台准备中", "unavailable"],
-  not_configured: ["未配置", "unavailable"],
-  auth_missing: ["未配置", "unavailable"],
-  offline: ["离线", "offline"],
-  source_error: ["离线", "offline"],
-  unavailable: ["无数据", "unavailable"],
-};
 
 const LAYER_LABELS = {
   policy: "利率与政策",
@@ -295,26 +164,6 @@ const TECHNICAL_LABELS = {
   vwap_100: "VWAP 100",
   vwap_spread_pct: "VWAP 价差",
   vwap_slope_10: "VWAP 斜率",
-};
-
-const MISSING_REASON_LABELS = {
-  auth_missing: "API未配置",
-  not_configured: "API未配置",
-  dependency_missing: "缺依赖指标",
-  missing_dependency: "缺依赖指标",
-  no_provider: "无数据源映射",
-  unsupported: "待接入行情源",
-  source_error: "网络或接口失败",
-  rate_limited: "网络或限流失败",
-  unavailable_placeholder: "仅占位",
-  placeholder: "仅占位",
-  pending: "同步未运行或缓存未命中",
-  pending_release: "等待数据发布",
-  suspect_zero: "数据待发布（口径异常）",
-  missing: "同步未运行或缓存未命中",
-  no_data: "同步未运行或缓存未命中",
-  display_only: "展示型指标（仅展示不计分）",
-  registry_rule_missing: "评分规则未配置（仅展示）",
 };
 
 function cleanText(value, fallback = DASH) {
@@ -430,11 +279,6 @@ function macroBiasMeta(raw) {
   return unifiedSignalMeta("neutral");
 }
 
-function sourceMeta(status) {
-  const [label, tone] = SOURCE_STATUS_META[normalizeKey(status)] || ["后台准备中", "unavailable"];
-  return { label, tone };
-}
-
 function normalizeUnit(unit) {
   return String(unit || "")
     .trim()
@@ -515,7 +359,7 @@ function macroTitle(item) {
 }
 
 function macroScore(macro) {
-  return numeric(macro?.total_score) ?? numeric(macro?.score) ?? 50;
+  return numeric(macro?.total_score) ?? numeric(macro?.score);
 }
 
 function macroCompleteness(macro) {
@@ -529,19 +373,10 @@ function macroCompleteness(macro) {
   return num <= 1 ? num * 100 : num;
 }
 
-function macroConfidence(macro) {
-  const key = normalizeKey(macro?.confidence || macro?.confidence_label);
-  if (!key) return "待评估";
-  if (["high", "strong", "good", "较高"].includes(key)) return "较高";
-  if (["medium", "normal", "ok", "中等"].includes(key)) return "中等";
-  if (["low", "weak", "poor", "不足"].includes(key)) return "不足";
-  return readableText(macro?.confidence_label || macro?.confidence, "待评估");
-}
-
 function macroBiasLabel(macro) {
   return readableText(
     macro?.score_band || macro?.regime_label_cn || macro?.operation_bias || macro?.direction_label,
-    "宏观中性",
+    "宏观方向待评估",
   );
 }
 
@@ -605,7 +440,52 @@ function getTerminalSummary(data) {
   return data?.terminal_summary || data?.data?.terminal_summary || null;
 }
 
+const RETAINED_SNAPSHOT_MESSAGE = "新快照尚未就绪，显示上次数据。";
+
+function hasUsableMacro(macro) {
+  if (!macro || typeof macro !== "object" || ["unavailable", "missing", "error"].includes(macro.status) || macro.regime_key === "unavailable") return false;
+  return actualMacroScore(macro) !== null || getMacroIndicators(macro).some(validMacroIndicator);
+}
+
+function hasUsableMonitoringData(bundle) {
+  if (!bundle || typeof bundle !== "object") return false;
+  if (hasUsableMacro(getMacroPayload(bundle))) return true;
+  const observations = bundle.technical_observations || bundle.data?.technical_observations;
+  if (Array.isArray(observations) && observations.some((item) => {
+    if (["source_error", "unavailable", "missing"].includes(normalizeKey(item?.signal_state || item?.status))) return false;
+    const value = item?.value_num;
+    if (value !== null && value !== undefined && String(value).trim() !== "" && numeric(value) !== null) return true;
+    const text = normalizeKey(item?.value_text);
+    return Boolean(text && !INVALID_TEXT_VALUES.has(text));
+  })) return true;
+  if (Array.isArray(bundle.alert_events) && bundle.alert_events.some((item) => item?.alert_event_id && item?.title)) return true;
+  return Array.isArray(bundle.cross_asset) && bundle.cross_asset.some((item) =>
+    item?.instrument_id && item?.price !== null && item?.price !== undefined
+    && String(item.price).trim() !== "" && numeric(item.price) !== null);
+}
+
+function retainMonitoringBundle(bundle) {
+  if (hasUsableMonitoringData(bundle) || !hasUsableMonitoringData(lastRenderedBundle)) return bundle || {};
+  const { instrumentId, timeframe } = currentSelection();
+  if ((lastRenderedBundle.instrument_id && lastRenderedBundle.instrument_id !== instrumentId)
+      || (lastRenderedBundle.timeframe && lastRenderedBundle.timeframe !== timeframe)) return bundle || {};
+  return {
+    ...lastRenderedBundle,
+    status: "stale",
+    cache_state: "stale",
+    freshness_state: lastRenderedBundle.freshness_state === "expired" ? "expired" : "usable_stale",
+    status_message: RETAINED_SNAPSHOT_MESSAGE,
+    __retainedMonitoring: true,
+    refresh_enqueued: Boolean(bundle?.refresh_enqueued),
+    refresh_task_key: bundle?.refresh_task_key || null,
+  };
+}
+
 function mergeMacroIntoBundle(bundle, macro) {
+  if (bundle?.__retainedMonitoring) return bundle;
+  if (!hasUsableMacro(macro) && hasUsableMacro(getMacroPayload(bundle))) {
+    return { ...bundle, status: "stale", cache_state: "stale", status_message: RETAINED_SNAPSHOT_MESSAGE, __retainedMonitoring: true };
+  }
   if (macro) {
     return { ...(bundle || {}), macro_overview: macro };
   }
@@ -627,7 +507,7 @@ function readStoredMonitoringBundle(instrumentId, timeframe) {
 }
 
 function rememberMonitoringBundle(bundle, instrumentId, timeframe) {
-  if (!bundle || typeof bundle !== "object") return;
+  if (!hasUsableMonitoringData(bundle)) return;
   try {
     window.sessionStorage?.setItem(
       MONITORING_SNAPSHOT_STORAGE_KEY,
@@ -650,55 +530,8 @@ function currentSelection() {
   };
 }
 
-function getSourceStatus(data) {
-  const raw = data?.source_status || data?.data?.source_status || {};
-  const allowed = ["gateio", "fred", "market_events", "ashare_etf"];
-  return allowed.map((key) => {
-    const value = raw?.[key] || {};
-    return {
-      key,
-      label: SOURCE_LABELS[key],
-      status: value.status || value.cache_state || (value.ok ? "online" : "missing"),
-      message: readableText(value.message || value.status_message, SOURCE_DEFAULT_MESSAGES[key]),
-      updatedAt: value.updated_at || value.snapshot_at,
-    };
-  });
-}
-
-function missingReason(item) {
-  const raw =
-    item?.missing_reason ||
-    item?.reason_key ||
-    item?.status_reason ||
-    item?.score_block_reason ||
-    item?.reason ||
-    item?.status ||
-    "missing";
-  return MISSING_REASON_LABELS[normalizeKey(raw)] || readableText(raw, "暂无数据");
-}
-
-function missingTone(item) {
-  const status = normalizeKey(item?.status);
-  if (["auth_missing", "not_implemented", "disabled"].includes(status)) return "neutral";
-  if (["source_error", "parser_error", "rate_limited"].includes(status)) return "warning";
-  if (["missing", "unavailable", "stale_cache", "stale_seed"].includes(status)) return "stale";
-  return "neutral";
-}
-
 function renderShellFallback(message, pending = false) {
   const coldPlaceholder = '<div class="monitoring-cold-placeholder" aria-hidden="true"><span></span><span></span><span></span></div>';
-  const topbarPlaceholder = `
-    <article class="monitoring-topbar-item monitoring-cold-topbar-item" aria-hidden="true">
-      <span class="monitoring-context-status" data-status-tone="pending"><span class="monitoring-cold-spinner" aria-hidden="true"></span></span>
-      <small>数据源</small>
-      <strong>等待加载</strong>
-    </article>
-    <article class="monitoring-topbar-item monitoring-cold-topbar-item" aria-hidden="true">
-      <span class="monitoring-context-status" data-status-tone="pending"><span class="monitoring-cold-spinner" aria-hidden="true"></span></span>
-      <small>治理底栏</small>
-      <strong>等待加载</strong>
-    </article>
-  `;
   const macroGridPlaceholder = `
     <article class="card macro-indicator-group is-cold" aria-hidden="true">
       <div class="section-head">
@@ -728,28 +561,9 @@ function renderShellFallback(message, pending = false) {
       <div class="monitoring-cold-placeholder"><span></span><span></span></div>
     </article>
   `;
-  const governancePlaceholder = `
-    <section class="monitoring-surface monitoring-cold-governance" aria-hidden="true">
-      <div class="monitoring-cold-placeholder"><span></span><span></span></div>
-      <div class="monitoring-cold-placeholder"><span></span><span></span></div>
-    </section>
-  `;
   return `
-    <div class="workbench-page-layout monitoring-workbench-layout">
+    <div class="monitoring-workbench-layout">
       <div class="monitoring-primary">
-        <div id="monitoring-topbar">
-          <div class="monitoring-progress-banner" role="status">${statusBanner(message, pending ? "loading" : "warning")}</div>
-          <section class="monitoring-surface monitoring-topbar" aria-busy="${pending}">
-            <div class="monitoring-topbar-grid">
-              <article class="monitoring-topbar-item monitoring-topbar-context wide">
-                <span class="monitoring-context-status" data-status-tone="${pending ? "pending" : "neutral"}">${pending ? '<span class="monitoring-cold-spinner" aria-hidden="true"></span>正在读取最近快照' : '快照暂不可用'}</span>
-                <small>监控总览</small>
-                <strong>${pending ? "后台准备中" : "等待重新加载"}</strong>
-              </article>
-              ${pending ? topbarPlaceholder : ''}
-            </div>
-          </section>
-        </div>
         <section class="monitoring-surface monitoring-summary-surface">
           <div class="monitoring-snapshot-grid monitoring-snapshot-grid-full">
             <div id="monitoring-macro-panel">
@@ -757,7 +571,7 @@ function renderShellFallback(message, pending = false) {
             </div>
             <div id="monitoring-terminal-summary">
               <div class="monitoring-cold-content">
-              <p class="section-summary">${escapeHtml(message)}</p>
+              <p class="section-summary">${pending ? '<span class="monitoring-cold-spinner" aria-hidden="true"></span> ' : ''}${escapeHtml(message)}</p>
               ${pending ? '<div class="monitoring-cold-placeholder" aria-hidden="true"><span></span><span></span><span></span></div>' : ''}
               </div>
             </div>
@@ -766,11 +580,10 @@ function renderShellFallback(message, pending = false) {
         <div id="monitoring-macro-grid">
           ${pending ? macroGridPlaceholder : ''}
         </div>
-        <div id="monitoring-governance">
-          ${pending ? governancePlaceholder : ''}
-        </div>
+        <footer id="monitoring-topbar" class="monitoring-bottom-bar" aria-label="快照信息" aria-busy="${pending}">
+          ${pending ? renderBottomBar(null, { pending, message }) : `<div class="monitoring-progress-banner" role="status">${statusBanner(message, "warning")}</div>`}
+        </footer>
       </div>
-      <aside class="workbench-inspector" id="monitoring-inspector" hidden></aside>
     </div>
   `;
 }
@@ -782,9 +595,7 @@ function attachMonitoringShell(root) {
     "monitoring-macro-panel": root.querySelector("#monitoring-macro-panel"),
     "monitoring-terminal-summary": root.querySelector("#monitoring-terminal-summary"),
     "monitoring-macro-grid": root.querySelector("#monitoring-macro-grid"),
-    "monitoring-governance": root.querySelector("#monitoring-governance"),
   };
-  ensureMonitoringWorkbench(root);
 }
 
 function hasRenderedMonitoringShell() {
@@ -799,72 +610,25 @@ function showMonitoringBanner(message, tone = "warning") {
   const root = document.getElementById("page-root");
   const target = root?.querySelector("#monitoring-topbar") || root?.firstElementChild || root;
   if (!target) return;
+  target.hidden = false;
   target.querySelector?.(".monitoring-progress-banner")?.remove();
   target.insertAdjacentHTML("afterbegin", `<div class="monitoring-progress-banner">${statusBanner(message, tone)}</div>`);
 }
 
-function renderTopbar(data, macro) {
-  const indicators = getMacroIndicators(macro);
-  const visible = indicators.filter(validMacroIndicator);
-  const technical = getTechnicalItems(data);
-  // UI3-STATE-001: 数据缺失 ≠ 事实计数为零。payload 未到达时计数/分值显示 DASH，
-  // 只有对应 payload 真实渲染后才允许输出「0 项」，避免把未接入读成已完成分析。
-  const technicalCountRaw = data?.technical_indicator_count;
-  const hasTechnicalData =
-    (technicalCountRaw !== null && technicalCountRaw !== undefined && technicalCountRaw !== "")
-    || technical.length > 0;
-  const technicalCount = numeric(technicalCountRaw) ?? technical.length;
-  const hasMacroData = Boolean(macro);
-  const missing = hasMacroData ? Math.max(indicators.length - visible.length, 0) : null;
-  const macroCoverage = macroCompleteness(macro);
-  const confidence = macroConfidence(macro);
-  const confidenceTone =
-    confidence === "较高"
-      ? "ready"
-      : confidence === "中等"
-        ? "neutral"
-        : confidence === "不足"
-          ? "warning"
-          : "pending";
-  const statusMessage =
-    technicalCount > 0 && macroCoverage <= 0
-      ? "技术指标已就绪，宏观覆盖待补齐。"
-      : readableText(data?.status_message, "数据已就绪");
-  return `
-    <section class="monitoring-surface monitoring-topbar">
-      <div class="monitoring-topbar-grid">
-        <article class="monitoring-topbar-item monitoring-topbar-context wide">
-          <span class="monitoring-context-status" data-status-tone="${data?.status === "error" ? "warning" : "ready"}">
-            ${escapeHtml(statusMessage)}
-          </span>
-          <small>监控总览</small>
-          <strong>${escapeHtml(data?.status === "missing" ? "后台准备中" : "监控快照可用")}</strong>
-        </article>
-        <div class="monitoring-metric-rail" aria-label="监控摘要指标">
-          <article class="monitoring-topbar-item score" data-tier="conclusion">
-            <span>宏观总分</span>
-            <strong>${hasMacroData ? escapeHtml(formatNumber(macroScore(macro), 0)) : DASH}</strong>
-          </article>
-          <article class="monitoring-topbar-item monitoring-confidence-item" data-tier="conclusion">
-            <span>数据置信度</span>
-            <span class="monitoring-confidence-chip" data-confidence-tone="${confidenceTone}">${escapeHtml(confidence)}</span>
-          </article>
-          <article class="monitoring-topbar-item" data-tier="coverage" title="可评分宏观指标中已完成评分的占比；不足 100% 意味着部分指标缺失或过期，决策置信度会相应降低（展示型指标不计入分母）">
-            <span>宏观数据覆盖</span>
-            <strong>${hasMacroData ? `${escapeHtml(formatNumber(macroCoverage, 0))}%` : DASH}</strong>
-          </article>
-          <article class="monitoring-topbar-item" data-tier="coverage" title="${hasTechnicalData ? "本快照内可展示的技术指标数量" : "技术指标观测尚未接入，无法计数"}">
-            <span>技术指标</span>
-            <strong>${hasTechnicalData ? `${technicalCount} 项` : DASH}</strong>
-          </article>
-          <article class="monitoring-topbar-item" data-tier="coverage" title="${hasMacroData ? "宏观指标中待补齐数据的数量" : "宏观指标尚未接入，无法计数"}">
-            <span>宏观待补</span>
-            <strong>${missing === null ? DASH : `${missing} 项`}</strong>
-          </article>
-        </div>
-      </div>
-    </section>
-  `;
+function isMonitoringPreparing(data) {
+  return Boolean(data?.refresh_enqueued && data?.refresh_task_key
+    && !settledMonitoringTasks.has(data.refresh_task_key) && !getTerminalSummary(data));
+}
+
+function renderBottomBar(data, { pending = isMonitoringPreparing(data), message = "正在更新快照" } = {}) {
+  // The footer reports publication time, not the age of every market input.
+  // Keep this host's legacy ID so refresh/diff/error handling retains one mount.
+  const raw = data?.snapshot_at ?? data?.updated_at;
+  const stamp = raw ? Date.parse(raw) : NaN;
+  const iso = Number.isFinite(stamp) ? new Date(stamp).toISOString() : null;
+  const time = iso ? `<span>快照更新 <time datetime="${iso}">${iso.slice(0, 16).replace("T", " ")} UTC</time></span>` : "";
+  const status = pending ? `<span class="monitoring-footer-status" role="status">${escapeHtml(message)}</span>` : "";
+  return time + status;
 }
 
 function renderLayerChip(layer) {
@@ -881,19 +645,9 @@ function renderLayerChip(layer) {
   const coverage = total ? `评分 ${count}/${total}` : "无指标";
   const coverageTip =
     "该层 " + total + " 个指标中 " + count + " 个计入总分；其余为展示型指标，数据已获取但暂无评分阈值，仅展示不计分。";
-  const id = workbenchId("monitoring", "layer", key || label);
-  const item = {
-    id,
-    type: "macro-layer",
-    title: label,
-    current: score === null ? null : { label: "层评分", value: formatNumber(score, 0) },
-    interpretation: contribution === null ? coverage : `${coverage}，当前对宏观总分贡献 ${formatNumber(contribution, 2)}。`,
-    evidence: [{ id: `${id}:coverage`, label: "计入评分", value: total ? `${count}/${total}` : "无指标", relatedIds: ["monitoring:macro"] }],
-    impacts: [{ label: "宏观环境", summary: "该层参与宏观总分与终端摘要。" }],
-    relatedIds: ["monitoring:macro", "monitoring:terminal:macro"],
-  };
+  const id = metricId("monitoring", "layer", key || label);
   return `
-    <article class="macro-layer-card" ${inspectionAttrs(item)}>
+    <article class="macro-layer-card" ${metricAttrs(id, score)}>
       <strong>${escapeHtml(label)}</strong>
       <b>${escapeHtml(score === null ? DASH : formatNumber(score, 0))}</b>
       <small title="${escapeHtml(coverageTip)}">${contribution === null ? "" : `贡献 ${escapeHtml(formatNumber(contribution, 2))} · `}${escapeHtml(coverage)}</small>
@@ -906,18 +660,18 @@ function renderMacroPanel(data, macro) {
   const layers = getMacroLayers(macro);
   const score = actualMacroScore(macro);
   const actualRegime = actualMacroRegime(macro);
-  if (score === null && !actualRegime && !layers.length) {
+  if (macro?.status === "unavailable" || (score === null && !actualRegime && !layers.length)) {
     return `
       <article class="monitoring-panel macro is-availability-only">
         <div class="monitoring-panel-head"><div><p class="eyebrow">MACRO</p><h2>宏观环境</h2></div></div>
-        <p class="monitoring-empty-note">宏观数据正在准备；当前不生成市场方向或风险判断。</p>
+        <p class="monitoring-empty-note">宏观快照暂不可用</p>
       </article>
     `;
   }
   const bias = macroBiasLabel(macro);
   const biasChip = signalMeta(bias);
   return `
-    <article class="monitoring-panel macro" ${inspectionAttrs(macroInspection(data, macro))}>
+    <article class="monitoring-panel macro" ${metricAttrs("monitoring:macro", score, monitoringMarketTone(actualRegime))}>
       <div class="monitoring-panel-head">
         <div>
           <p class="eyebrow">MACRO</p>
@@ -961,6 +715,22 @@ function renderTechnicalCard(item) {
 function renderTerminalSummary(data) {
   const summary = getTerminalSummary(data);
   if (!summary || typeof summary !== "object") {
+    if (isMonitoringPreparing(data)) {
+      return `
+        <article class="terminal-summary-card terminal-summary-pending" aria-busy="true">
+          <div class="monitoring-panel-head">
+            <div><p class="eyebrow">TERMINAL BRIEF</p><h2>全局市场摘要</h2></div>
+            ${chip("摘要任务已排队", "chip-neutral")}
+          </div>
+          <div class="monitoring-summary-progress" role="status" aria-live="polite">
+            <span class="monitoring-summary-spinner" aria-hidden="true"></span>
+            <div><strong>正在更新市场摘要</strong>
+</div>
+          </div>
+          <div class="monitoring-summary-progress-track" role="progressbar" aria-label="摘要更新任务进行中"><span></span></div>
+        </article>
+      `;
+    }
     return `
       <article class="terminal-summary-card terminal-summary-empty">
         <div class="monitoring-panel-head">
@@ -970,7 +740,7 @@ function renderTerminalSummary(data) {
           </div>
           ${chip("等待数据", "chip-neutral")}
         </div>
-        <p>全局摘要暂不可用：关键输入不足，等待宏观、技术与结构数据刷新。</p>
+        <p>摘要暂不可用，宏观、技术与结构数据待更新。</p>
       </article>
     `;
   }
@@ -998,46 +768,34 @@ function renderTerminalSummary(data) {
     .map((key) => {
       const item = modules[key] || {};
       const meta = signalMeta(item.impact || item.state);
-      const score = numeric(item.score) !== null ? formatNumber(item.score, 0) : DASH;
-      const evidence = moduleEvidence[key];
+      const score = item.score !== null && item.score !== undefined && numeric(item.score) !== null ? formatNumber(item.score, 0) : DASH;
+      const publishedStructure = key === "structure"
+        && item.evidence?.some((entry) => entry.raw_values?.publication?.snapshot_version);
+      const evidence = publishedStructure ? item.reason : moduleEvidence[key];
       // UI3-HIER-001: 占位态（数据不足/待确认）降权，让有结论的模块格在
       // 3 秒扫视内可辨。占位判定与后端语义一致：impact=unknown 或状态文本
       // 是显式占位词，都不是分析结论。基础类名与修饰符用空格拼接，保证
       // css_audit 的 class 扫描器能识别字面量。
-      const stateText = readableText(item.state, "待确认");
+      const rawState = readableText(item.state, "待确认");
+      const stateText = ["unknown", "missing", "pending", "unavailable"].includes(String(rawState).toLowerCase())
+        ? (key === "structure" ? "结构方向待确认" : "待确认") : rawState;
       const isPlaceholder = item.impact === "unknown"
         || ["数据不足", "待确认", "状态待确认"].includes(stateText);
       const placeholderClass = isPlaceholder ? "is-placeholder" : "";
-      const id = workbenchId("monitoring", "terminal", key);
-      const relatedIds = key === "macro"
-        ? ["monitoring:macro", ...getMacroLayers(getMacroPayload(data)).map((layer) => workbenchId("monitoring", "layer", layer.layer_key || layer.key || layer.label))]
-        : [];
-      const inspection = {
-        id,
-        type: "terminal-module",
-        title: moduleLabels[key] || key,
-        current: { label: "模块评分", value: score, marketTone: key.includes("risk") ? "neutral" : undefined },
-        interpretation: readableText(item.state, "当前模块状态待确认。"),
-        evidence: evidence ? [{ id: `${id}:evidence`, label: "输入指标", value: evidence, relatedIds }] : [],
-        impacts: [{ label: "全局市场摘要", summary: "该模块参与终端摘要与置信度计算。" }],
-        sources: sourceInspectionRows(data),
-        updatedAt: monitoringTimestamp(data),
-        relatedIds,
-      };
+      const id = metricId("monitoring", "terminal", key);
       return `
-        <article class="terminal-summary-vote ${placeholderClass}" data-vote-tone="${escapeHtml(meta.className || "")}" ${inspectionAttrs(inspection)}>
+        <article class="terminal-summary-vote ${placeholderClass}" data-vote-tone="${escapeHtml(meta.className || "")}" ${metricAttrs(id, score)}>
           <div class="terminal-summary-vote-head">
             <span>${escapeHtml(moduleLabels[key] || key)}</span>
             <small class="terminal-summary-vote-score">${escapeHtml(score)}</small>
           </div>
           <strong>${escapeHtml(stateText)}</strong>
-          ${chip(impactLabel(item.impact || item.state), meta.className)}
+          ${item.impact === "unknown" ? "" : chip(impactLabel(item.impact || item.state), meta.className)}
           ${evidence ? `<small class="terminal-summary-evidence">证据：${escapeHtml(evidence)}</small>` : ""}
         </article>
       `;
     })
     .join("");
-  const confidence = numeric(summary.confidence) !== null ? formatNumber(summary.confidence, 0) : DASH;
   const regime = summary.range_state && summary.range_state !== "NONE"
     ? rangeStateLabel(summary)
     : readableText(summary.regime, "状态待确认");
@@ -1101,7 +859,6 @@ function renderTerminalSummary(data) {
         <div class="terminal-summary-badges">
           ${timeframeBadge}
           ${chip(regime, regimeMeta.className)}
-          <span class="terminal-summary-confidence" title="置信度">${escapeHtml(confidence)}</span>
         </div>
       </div>
       <p class="terminal-summary-headline">${escapeHtml(headline)}</p>
@@ -1118,27 +875,9 @@ function renderMacroIndicatorCard(item) {
   const source = readableText(item.source_provider || item.source || item.provider, "宏观");
   const time = item.observation_ts || item.updated_at || item.timestamp;
   const layer = readableText(item.layer_label || item.layer || item.category, "宏观");
-  const id = workbenchId("monitoring", "indicator", item.indicator_key || item.key || item.label);
-  const layerId = workbenchId("monitoring", "layer", item.layer_key || item.layer || item.layer_label || item.category);
-  const inspection = {
-    id,
-    type: "macro-indicator",
-    title: macroTitle(item),
-    current: { label: "当前值", value: macroDisplayValue(item) },
-    interpretation: readableText(item.comment || item.rule || item.hint || item.direction_label, `${bias.label}影响。`),
-    evidence: [{ id: `${id}:source`, label: "指标层 / 来源", value: `${layer} · ${source}`, relatedIds: [layerId] }],
-    impacts: [{ label: "宏观环境", summary: `${bias.label}；作为 ${layer} 层输入。` }],
-    sources: [{
-      name: source,
-      status: ["ok", "live", "ready"].includes(normalizeKey(item.status)) ? "live" : ["cached", "stale"].includes(normalizeKey(item.status)) ? "stale" : "degraded",
-      updatedAt: time || null,
-    }],
-    updatedAt: time || null,
-    relatedIds: [layerId, "monitoring:macro", "monitoring:terminal:macro"],
-  };
-  const sourceDetailId = `${id}-source-detail`;
+  const id = metricId("monitoring", "indicator", item.indicator_key || item.key || item.label);
   return `
-    <article class="macro-indicator-card" ${inspectionAttrs(inspection)}>
+    <article class="macro-indicator-card" ${metricAttrs(id, macroDisplayValue(item), bias.className)}>
       <div class="macro-indicator-head">
         <strong>${escapeHtml(macroTitle(item))}</strong>
         ${chip(bias.label, bias.className)}
@@ -1148,49 +887,7 @@ function renderMacroIndicatorCard(item) {
         <span>${escapeHtml(layer)} · ${escapeHtml(source)}</span>
         <time>${escapeHtml(time ? formatDateOnly(time) : DASH)}</time>
       </div>
-      <div class="macro-indicator-source">
-        ${renderDisclosureToggle({
-          controls: sourceDetailId,
-          expanded: false,
-          expandLabel: "查看来源",
-          collapseLabel: "收起来源",
-          variant: "inline",
-          className: "macro-indicator-source-toggle",
-          data: { indicatorKey: item.indicator_key || item.key || "" },
-        })}
-        <dl id="${sourceDetailId}" class="macro-indicator-source-detail" hidden>
-          <dt>来源</dt><dd>${escapeHtml(source)}</dd>
-          <dt>更新时间</dt><dd>${escapeHtml(time ? formatDateTime(time) : DASH)}</dd>
-          <dt>状态</dt><dd>${escapeHtml(item.status || DASH)}</dd>
-        </dl>
-      </div>
     </article>
-  `;
-}
-
-function renderMissingGroup([reason, items]) {
-  return `
-    <div class="macro-missing-group">
-      <strong>${escapeHtml(reason)} ${items.length} 项</strong>
-      <p>${items.map((item) => escapeHtml(macroTitle(item))).join("、")}</p>
-    </div>
-  `;
-}
-
-function renderMissingIndicators(items) {
-  if (!items.length) return "";
-  const groups = new Map();
-  for (const item of items) {
-    const reason = missingReason(item);
-    groups.set(reason, [...(groups.get(reason) || []), item]);
-  }
-  return `
-    <details class="macro-hidden-details">
-      <summary>未获取指标 ${items.length} 项</summary>
-      <div class="macro-missing-grid">
-        ${Array.from(groups.entries()).map(renderMissingGroup).join("")}
-      </div>
-    </details>
   `;
 }
 
@@ -1200,11 +897,10 @@ function isHiddenMacroDisplayItem(item) {
     .some((value) => HIDDEN_MACRO_DISPLAY_LAYERS.has(value));
 }
 
-function renderMacroIndicatorGrid(macro, data) {
+function renderMacroIndicatorGrid(macro) {
   const all = getMacroIndicators(macro);
   const displayed = all.filter((item) => !isHiddenMacroDisplayItem(item));
   const visible = displayed.filter(validMacroIndicator);
-  const hidden = displayed.filter((item) => !validMacroIndicator(item));
 
   // 按类别分组
   const groups = new Map();
@@ -1238,12 +934,6 @@ function renderMacroIndicatorGrid(macro, data) {
   // 记录当前顺序用于 diff 更新定位
   macroGroupOrder = orderedGroups.map(([label]) => label);
 
-  // 缺数据原因明细 — 收集所有非 ok/live/cached 的指标
-  const problematic = displayed.filter((item) => {
-    const status = normalizeKey(item?.status);
-    return !["ok", "live", "cached", "ready", ""].includes(status);
-  });
-
   const gridContent = orderedGroups.length
     ? orderedGroups.map(([label, items]) => {
       const isCollapsed = macroGroupCollapsed.get(label);
@@ -1272,42 +962,6 @@ function renderMacroIndicatorGrid(macro, data) {
     }).join("")
     : `<p class="monitoring-empty-note">暂无可展示宏观指标。</p>`;
 
-  // 信源状态 — 治理底栏用（governance bar）
-  const sourceRows = getSourceStatus(data);
-
-  // 缺数据原因明细
-  const missingDetail = problematic.length ? `
-    <div class="monitoring-missing-bar">
-      <div class="section-head">
-        <div>
-          <p class="eyebrow">DATA GAPS</p>
-          <h2>缺数据原因</h2>
-        </div>
-        ${renderDisclosureToggle({
-          controls: "monitoring-missing-body",
-          expanded: false,
-          expandLabel: `展开 ${problematic.length} 项`,
-          collapseLabel: `收起 ${problematic.length} 项`,
-          className: "monitoring-missing-toggle",
-          data: { missingToggle: "true" },
-        })}
-      </div>
-      <div id="monitoring-missing-body" class="monitoring-missing-body" hidden>
-        ${problematic.map((item) => {
-          const label = readableText(item.label || item.display_label || item.indicator_key || item.key, "未知指标");
-          const reason = missingReason(item);
-          const layer = readableText(item.layer_label || item.layer || item.category, "");
-          const tone = missingTone(item);
-          return `<div class="monitoring-missing-row">
-            <span class="status-chip chip-source data-source-state="${tone}">${escapeHtml(label)}</span>
-            ${layer ? `<span class="monitoring-missing-layer">${escapeHtml(layer)}</span>` : ""}
-            <span class="monitoring-missing-reason">${escapeHtml(reason)}</span>
-          </div>`;
-        }).join("")}
-      </div>
-    </div>
-  ` : "";
-
   return `
     <section class="monitoring-surface monitoring-detail-panel">
       <div class="section-heading-row">
@@ -1320,87 +974,23 @@ function renderMacroIndicatorGrid(macro, data) {
       <div class="macro-indicator-grid">
         ${gridContent}
       </div>
-      ${missingDetail}
-      ${renderMissingIndicators(hidden)}
     </section>
-  `;
-}
-
-function renderSourceRow(source) {
-  const meta = sourceMeta(source.status);
-  return `
-    <article class="monitoring-source-row">
-      <div class="monitoring-source-copy">
-        <div class="monitoring-source-heading">
-        <strong>${escapeHtml(source.label)}</strong>
-          <div class="monitoring-source-status"><span class="status-chip" data-source-state="${meta.tone}">${escapeHtml(meta.label)}</span></div>
-        </div>
-        <p>${escapeHtml(source.message)}</p>
-        ${source.updatedAt ? `<small class="monitoring-source-time"><span>更新</span><time datetime="${escapeHtml(source.updatedAt)}">${escapeHtml(formatDateTime(source.updatedAt))}</time></small>` : ""}
-      </div>
-    </article>
   `;
 }
 
 function renderDashboard(data) {
   const macro = getMacroPayload(data);
+  const footer = renderBottomBar(data);
   return `
-    ${renderTopbar(data, macro)}
     <section class="monitoring-surface monitoring-summary-surface">
       <div class="monitoring-snapshot-grid monitoring-snapshot-grid-full">
         ${renderMacroPanel(data, macro)}
         ${renderTerminalSummary(data)}
       </div>
     </section>
-    ${renderMacroIndicatorGrid(macro, data)}
-    ${renderMonitoringGovernanceBar(data)}
+    ${renderMacroIndicatorGrid(macro)}
+    <footer id="monitoring-topbar" class="monitoring-bottom-bar" aria-label="快照信息" aria-busy="${isMonitoringPreparing(data)}" ${footer ? "" : "hidden"}>${footer}</footer>
   `;
-}
-
-// 2026-08-19: 监控页底栏 — 参考 gold-allocation DATA GOVERNANCE 设计
-// 左 header + 右网格（信源状态 + 缺数据计数）
-function renderMonitoringGovernanceBar(data) {
-  const macro = getMacroPayload(data);
-  const indicators = getMacroIndicators(macro);
-  const visible = indicators.filter(validMacroIndicator);
-  const problematic = indicators.filter((item) => {
-    const status = normalizeKey(item?.status);
-    return !["ok", "live", "cached", "ready", ""].includes(status);
-  });
-  const sourceRows = getSourceStatus(data);
-  const freshSources = sourceRows.filter((s) => sourceMeta(s.status).tone !== "offline").length;
-
-  // 构建网格项：信源 + 缺数据
-  const gridItems = sourceRows.map((s) => {
-    const meta = sourceMeta(s.status);
-    const state = meta.tone === "live" ? "fresh" : meta.tone === "stale" ? "stale" : "missing";
-    const tone = meta.tone === "live" ? "info" : meta.tone === "stale" ? "warning" : "danger";
-    return {
-      label: s.label,
-      value: meta.label,
-      detail: "",
-      state,
-      tone,
-    };
-  });
-
-  // 缺数据计数作为最后一个网格项
-  if (problematic.length) {
-    gridItems.push({
-      label: "缺数据",
-      value: `${problematic.length} 项`,
-      detail: "",
-      state: "missing",
-      tone: "warning",
-    });
-  }
-
-  return renderGovernanceLedger({
-    variant: "monitoring",
-    readyCount: freshSources,
-    totalCount: sourceRows.length,
-    items: gridItems,
-  });
 }
 
 // V1.5.4 C11: diff update. On the first render, build a stable shell
@@ -1419,10 +1009,11 @@ const MONITORING_SECTION_IDS = [
 ];
 
 function applyMonitoringDiff(data, options = {}) {
+  data = retainMonitoringBundle(data);
   const root = document.getElementById("page-root");
   if (!root) {
     setRoot(renderDashboard(data));
-    return;
+    return data;
   }
   if (!hasRenderedMonitoringShell()) {
     root.innerHTML = renderShellFallback("正在读取最近快照", true);
@@ -1430,39 +1021,32 @@ function applyMonitoringDiff(data, options = {}) {
   }
   const macro = getMacroPayload(data);
   const sections = root._monitoringSections;
-  inspectionRegistry.clear();
-  sections.topbar.innerHTML = renderTopbar(data, macro);
+  metricRegistry.clear();
+  sections.topbar.innerHTML = renderBottomBar(data);
+  sections.topbar.hidden = !sections.topbar.innerHTML.trim();
+  sections.topbar.setAttribute("aria-busy", String(isMonitoringPreparing(data)));
   sections["monitoring-macro-panel"].innerHTML = renderMacroPanel(data, macro);
   sections["monitoring-terminal-summary"].innerHTML = renderTerminalSummary(data);
-  sections["monitoring-macro-grid"].innerHTML = renderMacroIndicatorGrid(macro, data);
-  sections["monitoring-governance"].innerHTML = renderMonitoringGovernanceBar(data);
-  inspectionRegistry.forEach((item, id) => {
-    const next = { value: item.current?.value, state: item.current?.marketTone };
-    const previous = previousWorkbenchValues.get(id);
-    const element = root.querySelector(`[data-workbench-id="${CSS.escape(id)}"]`);
+  sections["monitoring-macro-grid"].innerHTML = renderMacroIndicatorGrid(macro);
+  metricRegistry.forEach((next, id) => {
+    const previous = previousMetricValues.get(id);
+    const element = root.querySelector(`[data-monitoring-metric="${CSS.escape(id)}"]`);
     if (previous && element) {
       animateValueChange(element, previous.value, next.value, { signal: pageController?.signal });
       animateStateChange(element, previous.state, next.state, { signal: pageController?.signal });
     }
-    previousWorkbenchValues.set(id, next);
   });
-  const selectedId = workbenchState?.getSnapshot().selection?.id;
-  if (selectedId) {
-    const nextSelection = inspectionRegistry.get(selectedId);
-    const nextTrigger = root.querySelector(`[data-workbench-id="${CSS.escape(selectedId)}"]`);
-    if (nextSelection) workbenchState.select(nextSelection, { trigger: nextTrigger });
-    else {
-      workbenchState.clearSelection({ restoreFocus: false });
-      (root.querySelector(".monitoring-refresh") || root).focus?.({ preventScroll: true });
-    }
-  }
+  previousMetricValues = new Map(metricRegistry);
   bindMacroGroupToggles();
-  bindMonitoringMissingToggle();
   updatePageContext({});
-  workbenchUrl?.dataReady({ terminal: !data?.refresh_enqueued });
+  researchDivergence?.render();
+  revealContentOnce(root, { signal: pageController?.signal,
+    selector: "#monitoring-topbar, #monitoring-macro-panel, #monitoring-terminal-summary, #monitoring-macro-grid" });
   if (options.skeleton) {
     // noop: skeleton handled by the caller
   }
+  if (data.__retainedMonitoring) showMonitoringBanner(RETAINED_SNAPSHOT_MESSAGE, "warning");
+  return data;
 }
 
 function queueWarmup() {
@@ -1486,14 +1070,16 @@ async function applyCompletedMonitoringTask(bundle, controller, instrumentId, ti
   if (!bundle?.refresh_enqueued || !taskKey || depth > 1) return;
   try {
     await waitForPrecomputeTask(taskKey, { signal: controller.signal });
+    if (controller.signal.aborted || activeController !== controller) return;
+    settledMonitoringTasks.add(taskKey);
     await waitForAbortableDelay(250, controller.signal);
-    const refreshed = await api.getMonitoringDashboard(instrumentId, timeframe, {
+    let refreshed = await api.getMonitoringDashboard(instrumentId, timeframe, {
       force: true,
       signal: controller.signal,
       timeoutMs: 30000,
     });
     if (controller.signal.aborted || activeController !== controller) return;
-    applyMonitoringDiff(refreshed);
+    refreshed = applyMonitoringDiff(refreshed);
     lastRenderedBundle = refreshed;
     rememberMonitoringBundle(refreshed, instrumentId, timeframe);
     bindRefreshButton();
@@ -1504,8 +1090,9 @@ async function applyCompletedMonitoringTask(bundle, controller, instrumentId, ti
     if (error?.name === "AbortError") return;
     console.warn("monitoring background refresh failed", error);
     if (activeController === controller) {
+      settledMonitoringTasks.add(taskKey);
+      if (lastRenderedBundle) applyMonitoringDiff(lastRenderedBundle);
       showMonitoringBanner("后台更新未完成，已保留上一份可用快照。", "warning");
-      workbenchUrl?.dataReady();
     }
   }
 }
@@ -1518,19 +1105,32 @@ function bindRefreshButton() {
 }
 
 async function refreshMonitoring() {
-    const controller = pageController;
-    if (!controller || controller.signal.aborted) return;
+    const owner = pageController;
+    if (!owner || owner.signal.aborted) return;
     const button = document.querySelector(".monitoring-refresh");
     if (refreshInFlight) return;
+    // A late response from the previous background load must not replace the
+    // snapshot produced by this explicit refresh.
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    void researchDivergence?.update({ force: true });
     refreshInFlight = true;
     button.disabled = true;
     button.textContent = "刷新中";
     const { instrumentId, timeframe } = currentSelection();
+    let refreshFailed = false;
+    const noteRefreshFailure = (error) => {
+      if (error?.name === "AbortError") throw error;
+      console.warn("monitoring data refresh failed", error);
+      refreshFailed = true;
+      return null;
+    };
     try {
-      await api.refreshMacro({ signal: controller.signal }).catch(() => null);
-      if (controller.signal.aborted || pageController !== controller) return;
-      await api.refreshMonitoringDashboard(instrumentId, timeframe, { timeoutMs: 30000, signal: controller.signal }).catch(() => null);
-      if (controller.signal.aborted || pageController !== controller) return;
+      await api.refreshMacro({ signal: controller.signal }).catch(noteRefreshFailure);
+      if (controller.signal.aborted || pageController !== owner || activeController !== controller) return;
+      await api.refreshMonitoringDashboard(instrumentId, timeframe, { timeoutMs: 30000, signal: controller.signal }).catch(noteRefreshFailure);
+      if (controller.signal.aborted || pageController !== owner || activeController !== controller) return;
       const [bundle, macro] = await Promise.all([
         api.getMonitoringDashboard(instrumentId, timeframe, {
           force: true,
@@ -1541,14 +1141,25 @@ async function refreshMonitoring() {
           force: true,
           timeoutMs: 30000,
           signal: controller.signal,
-        }).catch(() => null),
+        }).catch(noteRefreshFailure),
       ]);
-      if (controller.signal.aborted || pageController !== controller) return;
-      applyMonitoringDiff(mergeMacroIntoBundle(bundle, macro));
+      if (controller.signal.aborted || pageController !== owner || activeController !== controller) return;
+      let enhancedBundle = mergeMacroIntoBundle(bundle, macro);
+      settledMonitoringTasks.delete(enhancedBundle.refresh_task_key);
+      enhancedBundle = applyMonitoringDiff(enhancedBundle);
+      if (refreshFailed) {
+        document.querySelector(".monitoring-surface")?.insertAdjacentHTML(
+          "afterbegin",
+          statusBanner("部分数据刷新未完成，当前显示可用快照。", "warning"),
+        );
+      }
+      lastRenderedBundle = enhancedBundle;
+      rememberMonitoringBundle(enhancedBundle, instrumentId, timeframe);
+      void applyCompletedMonitoringTask(enhancedBundle, controller, instrumentId, timeframe);
       bindRefreshButton();
       queueWarmup();
     } catch (error) {
-      if (controller.signal.aborted || pageController !== controller) return;
+      if (controller.signal.aborted || pageController !== owner || activeController !== controller) return;
       console.warn("monitoring refresh failed", error);
       const page = document.querySelector(".monitoring-surface");
       if (page) {
@@ -1558,7 +1169,7 @@ async function refreshMonitoring() {
         );
       }
     } finally {
-      if (pageController === controller) refreshInFlight = false;
+      if (pageController === owner) refreshInFlight = false;
       if (button.isConnected) {
         button.disabled = false;
         button.textContent = "刷新监控";
@@ -1569,6 +1180,7 @@ async function refreshMonitoring() {
 // 2026-08-15: helper that clears the dim class on the five stable section
 async function loadDashboard() {
   if (activeController) activeController.abort();
+  settledMonitoringTasks.clear();
   const controller = new AbortController();
   activeController = controller;
   const { instrumentId, timeframe } = currentSelection();
@@ -1594,6 +1206,7 @@ async function loadDashboard() {
   }
 
   let bundle = null;
+  void researchDivergence?.update();
   const macroPromise = api.getMacroOverview({
     signal: controller.signal,
     timeoutMs: 30000,
@@ -1613,10 +1226,11 @@ async function loadDashboard() {
       return;
     }
     console.warn("monitoring snapshot fetch failed", error);
-    workbenchUrl?.dataReady();
     // LKG = a real rendered bundle, not just a warming shell on screen.
     // Cold-start failures must not claim a previous snapshot exists.
     if (lastRenderedBundle && hasRenderedMonitoringShell()) {
+      settledMonitoringTasks.add(lastRenderedBundle.refresh_task_key);
+      applyMonitoringDiff(lastRenderedBundle);
       showMonitoringBanner("监控快照读取失败，已保留上一份可用快照。", "warning");
     } else {
       setRoot(renderShellFallback("监控快照暂不可用；可刷新或稍后自动更新。"));
@@ -1627,7 +1241,7 @@ async function loadDashboard() {
 
   try {
     if (controller.signal.aborted || activeController !== controller) return;
-    applyMonitoringDiff(bundle);
+    bundle = applyMonitoringDiff(bundle);
     lastRenderedBundle = bundle;
     rememberMonitoringBundle(bundle, instrumentId, timeframe);
     bindRefreshButton();
@@ -1636,8 +1250,8 @@ async function loadDashboard() {
     macroPromise.then((macro) => {
       if (!macro || !lastRenderedBundle || controller.signal.aborted || activeController !== controller) return;
       try {
-        const enhancedBundle = mergeMacroIntoBundle(lastRenderedBundle, macro);
-        applyMonitoringDiff(enhancedBundle);
+        let enhancedBundle = mergeMacroIntoBundle(lastRenderedBundle, macro);
+        enhancedBundle = applyMonitoringDiff(enhancedBundle);
         lastRenderedBundle = enhancedBundle;
         rememberMonitoringBundle(enhancedBundle, instrumentId, timeframe);
         bindRefreshButton();
@@ -1661,39 +1275,36 @@ async function loadDashboard() {
 }
 
 export async function renderMonitoring({ commands } = {}) {
-  if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "monitoring-overview" });
-  workbenchUrl = mountWorkbenchUrlState(workbenchState, inspectionRegistry, { fallbackId: "monitoring-refresh" });
+  // Old dashboard bookmarks must not restore a removed detail panel.
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("inspect")) {
+    url.searchParams.delete("inspect");
+    window.history.replaceState(window.history.state, "", url);
+  }
   pageController?.abort();
   pageController = new AbortController();
+  researchDivergence = mountResearchDivergence({
+    root: document.getElementById("page-root"), anchor: "#monitoring-terminal-summary", signal: pageController.signal,
+    selection: currentSelection,
+  });
   refreshInFlight = false;
   commands?.register({ id: "monitoring:refresh", label: "刷新当前监控", enabled: () => !refreshInFlight, run: refreshMonitoring });
-  commands?.register({ id: "monitoring:inspect-macro", label: "打开宏观研究对象", enabled: () => inspectionRegistry.has("monitoring:macro"), run: () => workbenchState.select(inspectionRegistry.get("monitoring:macro"), { trigger: document.querySelector('[data-workbench-id="monitoring:macro"]') }) });
-  commands?.register({ id: "monitoring:close-inspector", label: "关闭当前 Inspector", enabled: () => Boolean(workbenchState?.getSnapshot().selection), run: () => workbenchState.clearSelection() });
   const loadPromise = loadDashboard().catch((error) => {
     console.error("monitoring:load:error", error);
   });
   bindMacroGroupToggles();
-  bindMonitoringMissingToggle();
   const guideFab = mountPageGuide("monitoring-overview");
   return {
     async unmount() {
       pageController?.abort();
       pageController = null;
+      researchDivergence = null;
       guideFab.unmount();
       activeController?.abort();
       activeController = null;
-      interactionController?.abort();
-      interactionController = null;
-      workbenchUnsubscribe?.();
-      workbenchUnsubscribe = null;
-      inspector?.destroy();
-      inspector = null;
-      workbenchUrl?.destroy();
-      workbenchUrl = null;
-      workbenchState?.destroy();
-      workbenchState = null;
-      previousWorkbenchValues.clear();
-      inspectionRegistry.clear();
+      settledMonitoringTasks.clear();
+      previousMetricValues.clear();
+      metricRegistry.clear();
       void loadPromise.catch(() => null);
     },
     async pause() {},
@@ -1719,38 +1330,5 @@ function bindMacroGroupToggles() {
       body.hidden = !wasCollapsed;
       setDisclosureState(btn, wasCollapsed);
     });
-  });
-  document.querySelectorAll(".macro-indicator-source-toggle").forEach((btn) => {
-    if (btn.dataset.bound === "1") return;
-    btn.dataset.bound = "1";
-    const detailId = btn.getAttribute("aria-controls");
-    if (!detailId) return;
-    const detail = document.getElementById(detailId);
-    if (!detail) return;
-    btn.addEventListener("click", () => {
-      const expanded = btn.getAttribute("aria-expanded") === "true";
-      const next = !expanded;
-      btn.setAttribute("aria-expanded", String(next));
-      detail.hidden = !next;
-      const label = btn.querySelector("[data-disclosure-label]");
-      if (label) {
-        label.textContent = next
-          ? btn.dataset.disclosureCollapseLabel || "收起来源"
-          : btn.dataset.disclosureExpandLabel || "查看来源";
-      }
-    });
-  });
-}
-
-function bindMonitoringMissingToggle() {
-  const button = document.querySelector("[data-missing-toggle]");
-  if (!button || button.dataset.bound === "1") return;
-  button.dataset.bound = "1";
-  button.addEventListener("click", () => {
-    const body = document.getElementById("monitoring-missing-body");
-    if (!body) return;
-    const nextExpanded = button.getAttribute("aria-expanded") !== "true";
-    body.hidden = !nextExpanded;
-    setDisclosureState(button, nextExpanded);
   });
 }

@@ -2,7 +2,7 @@
 
 衍生品期货分支: price_oi_state 不可识别时必须输出 DATA_INSUFFICIENT 语义,
 禁止落入「已分析后的中性结论」（对齐期权分支既有守卫）。
-监控 topbar: payload 未到达时计数/分值显示 DASH,禁止渲染「0 项」事实计数。
+监控页: 删除顶部计数后仍不能在正文补中性分数，也不能把缺时间补成当前时间。
 """
 
 from __future__ import annotations
@@ -25,9 +25,7 @@ def _futures_block(price_oi_state: str | None) -> dict:
         max_pain_movement="data_insufficient",
         data_quality_status="stale",
     )
-    return next(
-        block for block in result["inference_blocks"] if block["id"] == "futures"
-    )
+    return next(block for block in result["inference_blocks"] if block["id"] == "futures")
 
 
 def test_derivatives_missing_data_guard() -> None:
@@ -69,25 +67,28 @@ def test_derivatives_options_branch_guard_still_intact() -> None:
         data_quality_status="stale",
         options_direction={"state": "DATA_INSUFFICIENT", "primary_reason": "样本不足"},
     )
-    options_block = next(
-        block for block in result["inference_blocks"] if block["id"] == "options"
-    )
+    options_block = next(block for block in result["inference_blocks"] if block["id"] == "options")
     assert "数据不足" in options_block["conclusion"]
     assert options_block["tone"] == "data_insufficient"
 
 
-def test_monitoring_topbar_missing_data_display() -> None:
-    """监控 topbar: payload 未到达时计数显示 DASH,不得渲染无守卫的「0 项」。"""
-    # 技术指标计数必须有 hasTechnicalData 守卫
-    assert "hasTechnicalData" in MONITORING_JS, (
-        "renderTopbar must gate the technical indicator count on payload presence"
-    )
-    assert 'hasTechnicalData ? `${technicalCount} 项` : DASH' in MONITORING_JS
-    # 宏观待补计数必须有 missing === null 守卫
-    assert "missing === null ? DASH" in MONITORING_JS
-    # 宏观总分/覆盖在 macro payload 缺失时显示 DASH,不得回落到默认 50 / 0%
-    assert "hasMacroData ? escapeHtml(formatNumber(macroScore(macro), 0)) : DASH" in MONITORING_JS
-    assert "hasMacroData ? `${escapeHtml(formatNumber(macroCoverage, 0))}%` : DASH" in MONITORING_JS
+def test_monitoring_missing_data_display_after_header_removal() -> None:
+    """No removed counter or fabricated score/time can return through the footer."""
+    assert 'class="monitoring-topbar-item' not in MONITORING_JS
+    assert "technicalCount" not in MONITORING_JS
+    # Missing macro evidence stays unavailable in its owning panel.
+    assert "const score = actualMacroScore(macro);" in MONITORING_JS
+    assert "score === null ? DASH : formatNumber(score, 0)" in MONITORING_JS
+    assert "score === null && !actualRegime && !layers.length" in MONITORING_JS
+    footer = MONITORING_JS[
+        MONITORING_JS.index("function renderBottomBar") : MONITORING_JS.index(
+            "function renderLayerChip"
+        )
+    ]
+    assert "Number.isFinite(stamp)" in footer
+    assert "Date.now" not in footer
+    assert "宏观待补" not in MONITORING_JS
+    assert "宏观数据覆盖" not in MONITORING_JS
     # 历史回归形态（无守卫直接输出计数）不得重新出现
     assert "<strong>${technicalCount} 项</strong>" not in MONITORING_JS
     assert "<strong>${missing} 项</strong>" not in MONITORING_JS

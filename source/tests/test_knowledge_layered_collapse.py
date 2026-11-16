@@ -55,12 +55,10 @@ def test_render_sections_emits_is_collapsed_class_when_section_folded() -> None:
 def test_render_sections_emits_section_toggle_button_with_data_attr() -> None:
     """The section header owns one explicit right-side toggle button."""
     assert "data: { toggleSection: section.id }" in PAGE, (
-        "section toggle must carry data-toggle-section attribute for "
-        "event-delegation"
+        "section toggle must carry data-toggle-section attribute for event-delegation"
     )
     assert "knowledge-section-toggle" in PAGE, (
-        "knowledge-section-toggle class missing — click delegation won't "
-        "find the toggle without it"
+        "knowledge-section-toggle class missing — click delegation won't find the toggle without it"
     )
     assert 'class="knowledge-section-header"' in PAGE
     assert 'class="knowledge-section-controls"' in PAGE
@@ -108,8 +106,7 @@ def test_render_guide_emits_toggle_button_with_data_attr() -> None:
     so click delegation can find them. The guide-body wrapper must also
     carry `hidden` when collapsed."""
     assert 'data-toggle-guide="${esc(item.id)}"' in PAGE, (
-        "guide toggle must carry data-toggle-guide attribute for "
-        "event-delegation"
+        "guide toggle must carry data-toggle-guide attribute for event-delegation"
     )
     assert 'id="guide-body-${esc(item.id)}" ${isOpen ? "" : "hidden"}' in PAGE, (
         "guide-body wrapper must set `hidden` when guide is collapsed"
@@ -156,9 +153,7 @@ def test_reset_state_clears_collapsed_sets_on_spa_remount() -> None:
         "resetState() must clear state.collapsedSections so the next "
         "mount defaults to fully-collapsed"
     )
-    assert "state.collapsedGuides.clear()" in PAGE, (
-        "resetState() must clear state.collapsedGuides"
-    )
+    assert "state.collapsedGuides.clear()" in PAGE, "resetState() must clear state.collapsedGuides"
 
 
 def test_focus_hash_target_expands_ancestor_section() -> None:
@@ -187,7 +182,7 @@ def test_focus_hash_target_handles_section_hash() -> None:
 
 def test_section_toggle_updates_current_card_without_full_rerender() -> None:
     """Toggling must preserve focus and respond to rapid repeated clicks."""
-    handler = PAGE[PAGE.index("const sectionButton ="):PAGE.index("// 使用指南")]
+    handler = PAGE[PAGE.index("const sectionButton =") : PAGE.index("// 使用指南")]
     assert "setSectionExpanded(sectionId, nextOpen)" in handler
     assert "updateKnowledgeContent()" not in handler
     assert "setDisclosureState(button, nextOpen)" in PAGE
@@ -273,8 +268,7 @@ def test_guide_toggle_collapses_inner_padding_when_collapsed() -> None:
     # Toggle button padding defines inner padding
     toggle_block = _css_block(STYLES, ".knowledge-guide-toggle {")
     assert "padding: 18px 24px" in toggle_block, (
-        "guide toggle button padding defines the inner padding of "
-        "the collapsed-state card"
+        "guide toggle button padding defines the inner padding of the collapsed-state card"
     )
 
 
@@ -282,16 +276,13 @@ def test_section_toggle_focus_visible_uses_accent_outline() -> None:
     """Keyboard navigation must surface a visible focus ring on both
     section and guide toggles — the user is going to tab through 20+
     sections, so the outline can't be invisible."""
-    assert (
-        ".disclosure-toggle:focus-visible"
-        in EDITORIAL
+    assert ".disclosure-toggle:focus-visible" in EDITORIAL
+    assert "outline: 2px solid var(--accent-strong)" in EDITORIAL, (
+        "section toggle focus-visible must use --accent-strong outline"
     )
-    assert (
-        'outline: 2px solid var(--accent-strong)' in EDITORIAL
-    ), "section toggle focus-visible must use --accent-strong outline"
-    assert (
-        ".knowledge-guide-toggle:focus-visible" in STYLES
-    ), "guide toggle must also define a :focus-visible state"
+    assert ".knowledge-guide-toggle:focus-visible" in STYLES, (
+        "guide toggle must also define a :focus-visible state"
+    )
 
 
 def test_chevron_icon_is_svg_with_rotation_transition() -> None:

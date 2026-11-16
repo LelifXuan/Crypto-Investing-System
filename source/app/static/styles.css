@@ -589,9 +589,33 @@ textarea {
      responsive behaviour. */
   overflow-y: auto;
   max-height: min(60vh, 960px);
+  /* 2026-11-11（用户可用性优化 批次5）：滚动条必须可见。
+   *
+   * 缺陷背景：用户使用审查发现宏观日历 21 条事件里有 8 行藏在滚动区下方，
+   * 而滚动条实测只有 2px 宽——用户以为「这个月就这些」，也不会想到去悬停
+   * 表格区滚动。内层滚动本身是对的（sticky 表头依赖它），缺的是可见性。
+   *
+   * scrollbar-gutter: stable 保证滚动条出现/消失时列宽不跳动。
+   * 令牌带 fallback：--border-strong 定义在 editorial.css:63，与本文件不同层。 */
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong, #c2c9d3) transparent;
+  scrollbar-gutter: stable;
   border-radius: 18px;
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.5);
+}
+
+.table-wrap::-webkit-scrollbar { width: 10px; height: 10px; }
+.table-wrap::-webkit-scrollbar-track { background: transparent; }
+.table-wrap::-webkit-scrollbar-thumb {
+  background: var(--border-strong, #c2c9d3);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 6px;
+}
+.table-wrap::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--border-strong, #c2c9d3) 78%, var(--ink, #1f2430));
+  background-clip: padding-box;
 }
 
 .macro-month-panel {
@@ -839,6 +863,16 @@ table thead th {
 .chart-wrap canvas {
   display: block;
   max-width: 100%;
+}
+
+.analysis-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+  pointer-events: none;
 }
 
 .event-item {
@@ -3956,10 +3990,46 @@ article.card:hover,
 
 .structure-overview-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(360px, 0.9fr);
+  grid-template-columns: minmax(0, 2.7fr) minmax(340px, 0.9fr);
   gap: 18px;
   align-items: start;
 }
+
+.structure-price-mode {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.structure-price-mode button {
+  border: 0;
+  padding: 5px 10px;
+  min-height: 32px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.structure-price-mode button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.structure-price-mode button + button { border-left: 1px solid var(--line); }
+
+.structure-systems-evidence { grid-column: 1 / -1; }
+.structure-overview-grid.is-sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+.structure-summary-card[hidden] { display: none; }
+.structure-main-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.structure-main-actions button { min-height: 40px; }
+.structure-annotation-leader { fill: none; stroke-width: 1; opacity: 0.65; }
+.structure-annotation-layer text { font-size: 12px; }
+body[data-page="macro-calendar"] .macro-workbench-layout { grid-template-columns: minmax(0, 1fr); }
+body[data-page="macro-calendar"] #macro-calendar-detail td small { display: block; margin-top: 4px; }
+body[data-page="macro-calendar"] #macro-calendar-detail td small a { color: var(--ink-soft); }
+.structure-systems-list { display: grid; gap: 12px; }
 
 .structure-toolbar-card {
   padding: 20px 24px;
@@ -6852,7 +6922,7 @@ body[data-page="monitoring-overview"] .monitoring-surface + .monitoring-surface,
 }
 .macro-empty-state .macro-empty-updated {
   font-size: 12px;
-  color: var(--text-tertiary, #746c7d);
+  color: var(--text-tertiary, #6b6374);
 }
 
 /* 2026-09-04 (ui-audit P2#6): 删除 28px 叠加 margin — 页面根容器 24px
@@ -6874,7 +6944,8 @@ body[data-page="monitoring-overview"] #monitoring-topbar + .monitoring-summary-s
   min-height: 96px;
 }
 
-.monitoring-cold-spinner {
+.monitoring-cold-spinner,
+.monitoring-summary-spinner {
   display: inline-block;
   width: 14px;
   height: 14px;
@@ -6922,7 +6993,7 @@ body[data-page="monitoring-overview"] .monitoring-cold-governance {
   height: 12px;
   border-radius: 6px;
   background: var(--accent-soft);
-  animation: skeletonShimmer 1.6s ease-in-out infinite;
+  animation: skeletonShimmer var(--dur-shimmer, 1.6s) ease-in-out infinite;
 }
 
 .monitoring-cold-placeholder span:nth-child(2) { width: 80%; }
@@ -6934,6 +7005,7 @@ body[data-page="monitoring-overview"] .monitoring-cold-governance {
 
 @media (prefers-reduced-motion: reduce) {
   .monitoring-cold-spinner,
+  .monitoring-summary-spinner,
   .monitoring-cold-placeholder span { animation: none; }
 }
 
@@ -8540,6 +8612,12 @@ body[data-page="btc-derivatives"] [data-page-link="btc-derivatives"] {
    shared shimmer skeleton language (reduced-motion handled globally). */
 .btc-warming-panel {
   display: grid;
+  /* 2026-11-11（视觉复核）：首屏等待期下方曾有 538px 死白（约占视口 37%）。
+     面板本身被父级撑到 560px，但三张骨架卡只有 106px 高、且 align-content
+     默认 start，全部堆在顶部。改为让骨架行吃掉剩余高度，卡片等高铺满——
+     等待期也应该撑起视口主区（对齐 design-guidelines §7.10 可用态构图）。 */
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-height: 100%;
   gap: 12px;
 }
 
@@ -8552,6 +8630,7 @@ body[data-page="btc-derivatives"] [data-page-link="btc-derivatives"] {
 .btc-warming-stages {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
   gap: 12px;
 }
 
@@ -11531,7 +11610,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 }
 
 .gold-recommend-label { font-size: 11px; color: var(--text-tertiary); display: block; }
-.gold-recommend-amount { font-size: 32px; font-weight: 800; color: var(--ink); }
+.gold-recommend-amount { font-size: 32px; font-weight: 800; color: var(--ink); overflow-wrap: anywhere; }
 
 .gold-policy-form-card {
   margin-top: 16px;
@@ -11575,6 +11654,21 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   font-size: 12.5px;
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+
+.gold-policy-form .gold-policy-check {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+  gap: 8px;
+}
+
+.gold-policy-form .gold-policy-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent-strong);
 }
 
 .gold-policy-form input {
@@ -11968,8 +12062,8 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
      开始,返回入口不再被遮挡(§5.2 顶栏避让)。 */
   top: var(--topbar-height, 64px);
   right: 0;
-  width: 75vw;
-  max-width: 75vw;
+  width: min(1360px, calc(100vw - 96px));
+  max-width: calc(100vw - 96px);
   height: calc(100vh - var(--topbar-height, 64px));
   box-sizing: border-box;
   /* 2026-08-20: 磨砂玻璃质感优化 — 参考 page-guide-panel 的 frosted-glass 设计。
@@ -12097,6 +12191,50 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 .strategy-timeframe-focus-metrics span { font-size: 0.78rem; color: var(--muted); }
 .strategy-timeframe-focus-metrics strong { margin-top: 5px; }
 .strategy-timeframe-focus-evidence { margin: 16px 0 0; padding-left: 20px; color: var(--muted); }
+
+/* Strategy drawer: decision, prices, then optional evidence. The fixed drawer
+   owns scrolling; disclosure expansion must not shrink its main sections. */
+.strategy-detail-body > * { flex-shrink: 0; }
+.strategy-detail-body > .card { padding: 24px; }
+.strategy-opportunity-heading { display: flex; justify-content: space-between; align-items: start; gap: 24px; }
+.strategy-opportunity-heading h2 { margin: 8px 0 0; font-size: 1.65rem; }
+.strategy-opportunity-heading .eyebrow { margin: 0; }
+.strategy-opportunity-status { padding: 6px 12px; border-radius: var(--radius-pill, 999px); background: var(--surface-muted); color: var(--muted); font-size: 0.85rem; }
+.strategy-period-opportunity[data-tone="bullish"] .strategy-opportunity-status { color: var(--bullish-chip-ink); background: var(--bullish-chip-surface); }
+.strategy-period-opportunity[data-tone="bearish"] .strategy-opportunity-status { color: var(--bearish-chip-ink); background: var(--bearish-chip-surface); }
+.strategy-detail-panel .strategy-period-gate { border: 0; padding: 0; margin: 14px 0 22px; background: transparent; }
+.strategy-period-gate p { margin: 0; color: var(--muted); }
+.strategy-plan-prices, .strategy-plan-ratios, .strategy-plan-parameters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 0; font-variant-numeric: tabular-nums; }
+.strategy-plan-prices { padding: 22px 0; border-block: 1px solid var(--border); }
+.strategy-plan-prices dt, .strategy-plan-ratios dt, .strategy-plan-parameters dt { color: var(--muted); font-size: 0.8rem; }
+.strategy-plan-prices dd, .strategy-plan-ratios dd, .strategy-plan-parameters dd { margin: 8px 0 0; }
+.strategy-plan-prices dd { font-size: 1.35rem; font-weight: 650; letter-spacing: -0.02em; }
+.strategy-plan-ratios { padding: 20px 0; }
+.strategy-plan-ratios dd { font-size: 1.05rem; font-weight: 600; }
+.strategy-plan-parameters { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 16px 0; border-top: 1px solid var(--border); }
+.strategy-detail-body .strategy-collapsible { border-top: 1px solid var(--border); margin-top: 16px; }
+.strategy-detail-body .strategy-collapsible summary { min-height: 44px; padding: 12px 0; cursor: pointer; font-size: 0.9rem; color: var(--muted); }
+.strategy-evidence-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; padding: 4px 0 16px; }
+.strategy-evidence-columns h3 { font-size: 0.9rem; margin: 8px 0; }
+.strategy-evidence-columns ul { padding-left: 18px; margin: 0; color: var(--muted); }
+.strategy-evidence-columns li, .strategy-timeframe-focus-evidence li { margin-top: 10px; line-height: 1.65; }
+.strategy-detail-body .strategy-timeframe-focus-metrics { margin-top: 16px; gap: 20px; }
+.strategy-detail-body .strategy-timeframe-focus-metrics > div { border: 0; padding: 0; }
+.strategy-detail-body .strategy-timeframe-focus-head h2 { font-size: 1.1rem; margin: 0; }
+.strategy-detail-availability { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 16px; border-left: 3px solid var(--border); background: var(--surface-muted); }
+.strategy-detail-availability p { margin: 0; color: var(--muted); }
+.strategy-detail-availability button { flex-shrink: 0; }
+.strategy-detail-provenance { display: flex; flex-wrap: wrap; gap: 8px 24px; color: var(--muted); font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 1500px) {
+  .strategy-plan-prices, .strategy-plan-ratios { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .strategy-detail-header { flex-wrap: wrap; gap: 12px; }
+  .strategy-detail-header-actions { flex-wrap: wrap; min-width: 0; flex-shrink: 1; }
+  .strategy-detail-refresh { white-space: normal; }
+}
+@media (max-width: 900px) {
+  .strategy-evidence-columns { grid-template-columns: 1fr; gap: 12px; }
+  .strategy-opportunity-heading { flex-wrap: wrap; gap: 12px; }
+}
 
 .strategy-period-gate {
   display: grid;
@@ -12963,6 +13101,44 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   grid-template-columns: 1fr;
 }
 
+/* 2026-11-11（用户可用性优化 批次2）：过期快照的图表降级。
+ *
+ * 缺陷：此前图表只按 `count > 0` 决定绘制，12 天前的快照画得和实时一样鲜艳，
+ * 而"新不新"只写在中段一行小字里（用户扫一眼标题就带走结论）。
+ *
+ * 取舍：过期数据仍绘制（需要查阅历史），但整块网格必须一眼可辨：
+ *   - 水印条占满整行，不可折叠、不受 grid 列宽影响；
+ *   - canvas 单独降饱和，不做 filter 于容器（会创建层叠上下文影响 tooltip）；
+ *   - 不遮罩（遮罩会挡住查阅）。
+ * 只对 stale / unverified 生效，ready 状态零视觉变化。 */
+.gold-chart-grid[data-availability="stale"],
+.gold-chart-grid[data-availability="unverified"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* The first row contains the status banner, not a chart-sized card. */
+  grid-template-rows: auto;
+}
+
+.gold-chart-stale-banner {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 9px 14px;
+  /* 复用既有 warning 令牌（editorial.css:47-48）；两者都带 fallback，
+     因为本规则在 styles.css、令牌定义在 editorial.css，级联顺序可能变化。 */
+  color: var(--warning, #9b6a25);
+  background: var(--warning-soft, rgba(155, 106, 37, 0.12));
+  border: 1px solid color-mix(in srgb, var(--warning, #9b6a25) 28%, transparent);
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.gold-chart-grid[data-availability="stale"] .gold-chart-card canvas,
+.gold-chart-grid[data-availability="unverified"] .gold-chart-card canvas {
+  filter: saturate(0.5);
+  opacity: 0.88;
+}
+
 .gold-chart-grid-empty .gold-chart-card.is-empty {
   min-height: 180px;
   display: flex;
@@ -13057,6 +13233,14 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
   line-height: 1.6;
 }
 .gold-no-policy-hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+/* 2026-11-16：日线预览价建议的执行前提醒（renderRecommendRow previewNote）。
+   与 gold-dip-distance 同族的小字提示；金额上方承接口径说明，不引入告警色。 */
+.gold-recommend-note {
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 0.84rem;
@@ -13498,11 +13682,14 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 .etf-equity-stats {
   display: grid;
   gap: 10px;
-  /* 2026-08-07: five columns — 策略市值 / 策略累计投入 / 现金流ETF 市值 /
-   * 一次性投入 市值 / 策略 vs 一次性 — all on one row at desktop width.
-   * Narrows down to 3 / 2 / 1 columns via the responsive overrides below. */
+  /* Holdings keeps the existing grid; the strategy adds a sixth drawdown card.
+   * Both layouts collapse to 3, 2 and then 1 columns at smaller widths. */
   grid-template-columns: repeat(5, minmax(0, 1fr));
   margin-bottom: 12px;
+}
+
+.etf-equity-stats.is-simulation {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
 .etf-equity-stat {
@@ -13602,7 +13789,7 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
     flex-direction: column;
   }
 
-  .etf-equity-stats {
+  .etf-equity-stats, .etf-equity-stats.is-simulation {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
@@ -13610,13 +13797,13 @@ body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {
 @media (max-width: 900px) {
   /* 5 columns get crowded below 980px — collapse to 2-up so each card
    * keeps readable typography. (1180–980 stays at 3-up.) */
-  .etf-equity-stats {
+  .etf-equity-stats, .etf-equity-stats.is-simulation {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 720px) {
-  .etf-equity-stats {
+  .etf-equity-stats, .etf-equity-stats.is-simulation {
     grid-template-columns: 1fr;
   }
 

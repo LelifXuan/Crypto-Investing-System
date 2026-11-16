@@ -31,6 +31,7 @@ STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 # UI3-STATE-003: strategy ranked 空态结构化
 # ---------------------------------------------------------------------------
 
+
 def test_state003_ranked_empty_panel_is_structured() -> None:
     """ranked 空态必须包含标题 + 运行状态 + 下一步动作三段语义内容。"""
     assert "rankedEmptyState" in RENDER_RANKED, (
@@ -40,9 +41,9 @@ def test_state003_ranked_empty_panel_is_structured() -> None:
     assert 'class="scan-ranked-empty"' in RENDER_RANKED
     assert "scan-ranked-empty-title" in RENDER_RANKED
     # 诚实语义: 无机会 ≠ 页面故障 —— 空态必须解释门禁与下一步
-    assert "当前没有通过完整交易门禁的机会" in RENDER_RANKED
-    assert "扫描服务已发布当前快照" in RENDER_RANKED
-    assert "查看该周期的方向评分与未通过门槛" in RENDER_RANKED
+    assert "暂无符合条件的机会" in RENDER_RANKED
+    assert "statusParts.join" in RENDER_RANKED
+    assert "点击矩阵查看各周期依据" in RENDER_RANKED
     # 禁止伪造机会/假数据: 空态渲染路径不得包含任何 rank 卡片 HTML
     empty_body = RENDER_RANKED.split("function rankedEmptyState")[1].split("\n}")[0]
     assert "scan-ranked-card" not in empty_body
@@ -55,7 +56,9 @@ def test_state003_cell_summary_helper_exists_and_is_wired() -> None:
     assert "cache_state" in RENDER_MATRIX
     assert "qualification_reasons" in RENDER_MATRIX
     # index.js 必须把汇总传给 renderScanRanked
-    assert "summarizeMatrixCells(visibleMatrix)" in STRATEGY_INDEX
+    assert "summaryMatrix = appState.instruments.flatMap" in STRATEGY_INDEX
+    assert '|| { cache_state: "missing" }' in STRATEGY_INDEX
+    assert "summarizeMatrixCells(summaryMatrix)" in STRATEGY_INDEX
     assert "cellSummary" in STRATEGY_INDEX
 
 
@@ -71,6 +74,7 @@ def test_state003_empty_panel_css_defined() -> None:
 # UI3-COPY-001: 策略等待态进度语义
 # ---------------------------------------------------------------------------
 
+
 def test_copy001_scan_status_line_renders_real_facts() -> None:
     """矩阵上方必须有持续可见的扫描状态行，且只陈述真实事实。"""
     assert "function scanStatusLine" in STRATEGY_INDEX
@@ -78,8 +82,8 @@ def test_copy001_scan_status_line_renders_real_facts() -> None:
     assert "快照生成于" in STRATEGY_INDEX
     assert "个单元数据准备中" in STRATEGY_INDEX
     assert "个单元快照更新中" in STRATEGY_INDEX
-    assert "后台更新完成后自动替换" in STRATEGY_INDEX
-    assert "后台按节奏自动更新" in STRATEGY_INDEX
+    assert "job.phase.slice(9).toUpperCase()" in STRATEGY_INDEX
+    assert '[...parts, tail].filter(Boolean).join(" · ")' in STRATEGY_INDEX
     # 状态行必须真正上屏（renderScanResults 内拼接在矩阵之前）
     assert "scanStatusLine(data, cellSummary) + staleNotice" in STRATEGY_INDEX
 
@@ -99,7 +103,7 @@ def test_copy001_no_fake_progress() -> None:
 
 def test_copy001_warming_copy_states_bounded_wait() -> None:
     """warming 态文案必须说明系统在做什么且等待有界。"""
-    assert "正在准备数据：等待后台发布扫描快照，完成后自动更新。" in STRATEGY_INDEX
+    assert "正在扫描机会…" in STRATEGY_INDEX
 
 
 def test_copy001_status_line_css_defined() -> None:
@@ -110,15 +114,21 @@ def test_copy001_status_line_css_defined() -> None:
 # UI3-HIER-001: 监控摘要层级（结论升权 / 占位降权）
 # ---------------------------------------------------------------------------
 
-def test_hier001_topbar_kpi_tiers() -> None:
-    """topbar KPI 必须区分结论档与覆盖度档。"""
-    assert MONITORING.count('data-tier="conclusion"') == 2, (
-        "宏观总分与数据置信度必须标记为 conclusion 档"
+
+def test_hier001_summary_precedes_snapshot_footer() -> None:
+    """结论留在正文；快照信息置底，不恢复已删除的重复 KPI 卡。"""
+    dashboard = MONITORING.split("function renderDashboard(data)", 1)[1].split(
+        "const MONITORING_SECTION_IDS", 1
+    )[0]
+    assert dashboard.index("renderMacroPanel(data, macro)") < dashboard.index(
+        "renderTerminalSummary(data)"
     )
-    assert MONITORING.count('data-tier="coverage"') == 3, (
-        "覆盖度/技术指标/宏观待补必须标记为 coverage 档"
+    assert dashboard.index("renderMacroIndicatorGrid(macro)") < dashboard.index(
+        '<footer id="monitoring-topbar"'
     )
-    assert '.monitoring-topbar-item[data-tier="coverage"] strong' in STYLES
+    assert 'class="monitoring-topbar-item' not in MONITORING
+    assert 'data-tier="coverage"' not in MONITORING
+    assert "数据置信度" not in MONITORING
 
 
 def test_hier001_placeholder_votes_demoted() -> None:
@@ -135,6 +145,7 @@ def test_hier001_placeholder_votes_demoted() -> None:
 # UI3-DEN-001: 监控折叠组紧凑化
 # ---------------------------------------------------------------------------
 
+
 def test_den001_collapsed_groups_are_compact_bars() -> None:
     """收起态宏观组必须是单行紧凑条：隐藏 eyebrow + 计数 chip + 紧凑 padding。"""
     assert "macro-group-count" in MONITORING, (
@@ -148,6 +159,7 @@ def test_den001_collapsed_groups_are_compact_bars() -> None:
 # ---------------------------------------------------------------------------
 # UI3-SEM-001: 分析页 hero 量纲区分
 # ---------------------------------------------------------------------------
+
 
 def test_sem001_magnitude_formatter_shared() -> None:
     """dom.js 必须提供亿/万量级格式化（OBV 类原始量专用）。"""
@@ -163,9 +175,9 @@ def test_sem001_all_signal_cards_carry_unit_tags() -> None:
     # 价格/分数/原始量三类量纲必须可区分
     assert "价格 · USDT" in ANALYSIS
     assert "0–100 水平分" in ANALYSIS
-    assert "累计量能" in ANALYSIS
+    assert "累计收盘方向量" in ANALYSIS
     # OBV 不再输出 14 位原始整数
-    assert 'formatMagnitude(analysis.obvValues.at(-1))' in ANALYSIS
+    assert "formatMagnitude(analysis.obvValues.at(-1))" in ANALYSIS
     # 渲染模板必须包含 unit 槽位
     assert 'class="signal-unit"' in ANALYSIS
     assert '[".signal-unit", item.unit || ""]' in ANALYSIS
@@ -178,6 +190,7 @@ def test_sem001_unit_tag_css_defined() -> None:
 # ---------------------------------------------------------------------------
 # UI3-PERF-001: 衍生品 warming 状态语义
 # ---------------------------------------------------------------------------
+
 
 def test_perf001_warming_shell_with_stage_semantics() -> None:
     """冷缓存 warming 必须渲染阶段面板而非仅 hero 卡。"""
@@ -193,9 +206,7 @@ def test_perf001_warming_shell_with_stage_semantics() -> None:
     # 两条 warming 路径都必须走 warming 壳
     assert BTC_DERIVATIVES.count("setRoot(renderWarmingShell(") >= 2
     hero_only_shell = 'renderHero({ banner: statusBanner("正在读取衍生品快照", "loading") })'
-    assert hero_only_shell not in BTC_DERIVATIVES, (
-        "hero-only warming shell must not come back"
-    )
+    assert hero_only_shell not in BTC_DERIVATIVES, "hero-only warming shell must not come back"
 
 
 def test_perf001_warming_shell_css_defined() -> None:

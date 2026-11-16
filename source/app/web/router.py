@@ -26,6 +26,7 @@ _asset_version_cache = AssetVersionCache()
 
 
 PAGE_TITLES = {
+    "research-workbench": "市场研究",
     "macro-calendar": "宏观日历",
     "market-events": "市场事件",
     "monitoring-overview": "监控总览",
@@ -34,7 +35,7 @@ PAGE_TITLES = {
     "knowledge-base": "知识百科",
     "ashare-etf": "A股ETF",
     "btc-derivatives": "BTC 衍生品市场",
-    "ai-strategy": "AI策略",
+    "ai-strategy": "机会扫描",
 }
 
 
@@ -70,6 +71,11 @@ def render_page(request: Request, title: str, page_id: str):
 @web_router.get("/macro-calendar-page")
 async def macro_calendar_page(request: Request):
     return render_page(request, PAGE_TITLES["macro-calendar"], "macro-calendar")
+
+
+@web_router.get("/research-page")
+async def research_page(request: Request):
+    return render_page(request, PAGE_TITLES["research-workbench"], "research-workbench")
 
 
 @web_router.get("/market-events-page")

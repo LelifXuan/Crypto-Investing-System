@@ -10,7 +10,9 @@ def test_unchanged_values_do_not_animate_and_abort_cleans_up() -> None:
     assert "normalized(previous) === normalized(next)" in MOTION
     assert 'signal?.addEventListener("abort"' in MOTION
     assert "window.clearTimeout(timer)" in MOTION
-    assert "previousWorkbenchValues" in BTC
+    # BTC no longer owns selectable inspector values or their animation state.
+    assert "previousWorkbenchValues" not in BTC
+    assert "interactionController?.abort()" in BTC
 
 
 def test_reduced_motion_keeps_stable_final_state() -> None:

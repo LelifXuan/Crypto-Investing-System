@@ -15,22 +15,31 @@ def test_shared_button_typography_has_one_action_scale() -> None:
     assert "min-height: 38px;" in EDITORIAL
 
 
-def test_top_level_refresh_actions_use_the_compact_primary_variant() -> None:
-    expected = {
-        "analysis.js": "analysis-refresh\" class=\"primary-button compact",
-        "btc_derivatives.js": "class=\"primary-button compact\" id=\"btc-refresh",
-        "structure.js": "structure-refresh\" class=\"primary-button compact",
-        "market_events.js": "events-refresh\" class=\"primary-button compact",
-        "macro_calendar.js": "macro-sync-button\" class=\"primary-button compact",
-        "gold_v5.js": "class=\"primary-button compact\" id=\"gold-refresh",
-        "ashare_etf.js": "class=\"primary-button compact\" id=\"etf-refresh-button",
+def test_reading_pages_have_no_manual_maintenance_actions() -> None:
+    pages = ROOT / "app/static/pages"
+    controls = {
+        "analysis.js": "analysis-refresh",
+        "btc_derivatives.js": "btc-refresh",
+        "structure.js": "structure-refresh",
+        "market_events.js": "events-refresh",
+        "macro_calendar.js": "macro-sync-button",
+        "gold_v5.js": "gold-refresh",
+        "ashare_etf.js": "etf-refresh-button",
+        "monitoringHome.js": "monitoring-refresh",
+        "strategy/index.js": "strategy-scan-refresh",
     }
-    for filename, marker in expected.items():
-        source = (ROOT / "app" / "static" / "pages" / filename).read_text(encoding="utf-8")
-        assert marker in source
-
-    strategy = (ROOT / "app" / "static" / "pages" / "strategy" / "index.js").read_text(encoding="utf-8")
-    assert 'class="primary-button compact" id="strategy-scan-refresh"' in strategy
+    for filename, control in controls.items():
+        source = (pages / filename).read_text(encoding="utf-8")
+        assert f'id="{control}"' not in source
+    research = (pages / "research/view.js").read_text(encoding="utf-8")
+    assert 'data-research-action="refresh"' not in research
+    detail = (pages / "strategy/renderDetailPanel.js").read_text(encoding="utf-8")
+    for control in (
+        "strategy-detail-rebuild",
+        "strategy-evidence-refresh",
+        "strategy-generate-detail",
+    ):
+        assert f'id="{control}"' not in detail
 
 
 def test_page_guide_has_fixed_header_and_outside_dismissal() -> None:

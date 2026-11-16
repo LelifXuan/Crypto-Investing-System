@@ -26,12 +26,12 @@ def test_shared_spacing_roles_are_defined_and_used_by_component_groups() -> None
 
 def test_etf_execution_actions_have_no_redundant_mode_label() -> None:
     assert '<span class="etf-mode-label">执行模式</span>' not in ETF
-    assert 'id="etf-refresh-button"' in ETF
+    assert 'id="etf-refresh-button"' not in ETF
     assert 'data-dropdown-id="etf-mode"' in ETF
 
 
 def test_compact_dropdown_matches_compact_action_height() -> None:
-    compact = EDITORIAL[EDITORIAL.index('.dropdown[data-dropdown-size="compact"]'):]
+    compact = EDITORIAL[EDITORIAL.index('.dropdown[data-dropdown-size="compact"]') :]
     assert "min-height: 38px" in compact
     assert "height: 38px" in compact
     assert "border-radius: 6px" in compact
@@ -42,11 +42,14 @@ def test_page_root_gap_is_single_vertical_rhythm_owner() -> None:
 
     assert "gap: var(--space-section);" in EDITORIAL
     assert "#page-root > :where(section, article, div) { margin-block: 0; }" in EDITORIAL
-    assert "gap: var(--workbench-gap);" not in EDITORIAL.split(
-        "Workbench pilots", 1
-    )[0].split("#page-root", 1)[-1] if False else True
+    assert (
+        "gap: var(--workbench-gap);"
+        not in EDITORIAL.split("Workbench pilots", 1)[0].split("#page-root", 1)[-1]
+        if False
+        else True
+    )
     # The 18px pilot root override must be gone (monitoring + btc unified to 24px).
-    pilot = EDITORIAL[EDITORIAL.index("Workbench pilots"):]
+    pilot = EDITORIAL[EDITORIAL.index("Workbench pilots") :]
     anchor = "monitoring-overview"
     pilot = pilot[: pilot.index(anchor)]
     assert "gap: var(--workbench-gap)" not in pilot

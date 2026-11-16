@@ -21,7 +21,7 @@ def _extract_function_body(source: str, fn_name: str) -> str:
     if not match:
         return ""
     start = match.start()
-    rest = source[start + 1:]
+    rest = source[start + 1 :]
     next_fn = re.search(r"^(?:export\s+)?function\s+\w+\b", rest, re.MULTILINE)
     end = start + 1 + (next_fn.start() if next_fn else len(rest))
     return source[start:end]
@@ -120,9 +120,9 @@ def test_structure_page_does_not_render_internal_detail_cards() -> None:
 
 def test_knowledge_catalog_does_not_generate_template_body_text() -> None:
     # 词条正文在 knowledgeExtended.js 懒加载块；负向断言同样覆盖两个文件。
-    source = (ROOT / "app/static/core/knowledge.js").read_text(
-        encoding="utf-8"
-    ) + (ROOT / "app/static/core/knowledgeExtended.js").read_text(encoding="utf-8")
+    source = (ROOT / "app/static/core/knowledge.js").read_text(encoding="utf-8") + (
+        ROOT / "app/static/core/knowledgeExtended.js"
+    ).read_text(encoding="utf-8")
     assert "常见误区是孤立使用" not in source
     assert "非公式性规则：结合系统上下文" not in source
     assert "readablePages" not in source
@@ -179,15 +179,15 @@ def test_price_chart_uses_distinct_ema_colors_and_vwap_line_hierarchy() -> None:
     # Each line must resolve through getSeriesColor, not a hex literal.
     assert 'lineDataset("EMA30", analysis.ema30, getSeriesColor("EMA30")' in source
     assert 'lineDataset("EMA60", analysis.ema60, getSeriesColor("EMA60")' in source
-    assert 'lineDataset("EMA120", analysis.ema120, getSeriesColor("EMA120")' in source
+    assert 'lineDataset("EMA90", analysis.ema90, getSeriesColor("EMA90")' in source
     assert 'lineDataset("VWAP50", analysis.vwapValues.vwap50, getSeriesColor("VWAP50")' in source
     assert 'lineDataset("VWAP100", analysis.vwapValues.vwap100, getSeriesColor("VWAP100")' in source
     # Border hierarchy (active vs stable anchor) is preserved as metadata.
-    assert "borderWidth: 1.6" in source   # EMA30 bright + thin
-    assert "borderWidth: 2.0" in source   # EMA60 mid
-    assert "borderWidth: 2.6" in source   # EMA120 deep + thick
-    assert "borderDash: [2, 4]" in source    # VWAP50 short-period dotted
-    assert "borderDash: [10, 5]" in source   # VWAP100 long-period dashed
+    assert "borderWidth: 1.6" in source  # EMA30 bright + thin
+    assert "borderWidth: 2.0" in source  # EMA60 mid
+    assert "borderWidth: 2.6" in source  # EMA90 long + thick
+    assert "borderDash: [2, 4]" in source  # VWAP50 short-period dotted
+    assert "borderDash: [10, 5]" in source  # VWAP100 long-period dashed
 
 
 def test_monitoring_translates_legacy_technical_state_tags() -> None:
@@ -218,7 +218,10 @@ def test_ashare_etf_page_is_compact_execution_workbench() -> None:
     # 2026-08-13: the standalone `etf-execution-bar` was folded into the
     # `持仓与执行` card (etf-execution-table-card) by the compact redesign.
     assert "etf-execution-table-card" in source
-    assert "etf-plan-inline" in source
+    # The reviewed card layout renders one plan summary inside the execution
+    # card; the obsolete inline bar is no longer part of the reading surface.
+    assert 'id="etf-plan-summary"' in source
+    assert 'class="etf-plan-summary"' in source
     assert "etf-quote-deck" in source
     assert "etf-top-deck" in source
     assert "etf-mini-card" in source
@@ -234,7 +237,7 @@ def test_ashare_etf_page_is_compact_execution_workbench() -> None:
     assert "priceSourceLabel" in source
     assert "captureFocusedField" in source
     assert "restoreFocusedField" in source
-    assert "targetWeight" in source
+    assert "row?.target_weight" in source
     # Equity-curve module locks (added 2026-08-04, simulation 2026-08-04):
     assert "getEtfEquityCurve" in source
     assert "getEtfSimulation" in source
@@ -243,7 +246,8 @@ def test_ashare_etf_page_is_compact_execution_workbench() -> None:
     assert "etf-equity-canvas" in source
     assert "etf-equity-from-month" in source
     assert "etf-equity-from-date" in source
-    assert "组合权益曲线" in source
+    assert "HALO & 现金流 ETF" in source
+    assert "自选起始日 → 至今的权益轨迹" in source
     assert "策略模拟" in source
     assert "持仓回放" in source
     # Rebalance trade-selection UI (added 2026-08-04, sells-first ordering):
@@ -288,7 +292,7 @@ def test_ashare_etf_page_is_compact_execution_workbench() -> None:
     # only enforced when the dual axis is present.
     yield_render = _function_body_no_comments(source, "_renderEquityChart")
     assert yield_render, "_renderEquityChart not found in ashare_etf.js"
-    assert "axisProfile: \"price\"" not in yield_render, (
+    assert 'axisProfile: "price"' not in yield_render, (
         "ashare_etf yield view must use axes: path, not axisProfile=price"
     )
     # Present-value view (2026-08-07) uses a single ``y`` yuan axis;
@@ -298,18 +302,17 @@ def test_ashare_etf_page_is_compact_execution_workbench() -> None:
     # optional.
     assert "axes:" in yield_render
     assert "y: {" in yield_render
-    assert "value_format: \"integer\"" in yield_render, (
-        "ashare_etf yield view must declare value_format for stable "
-        "rendering of yuan labels"
+    assert 'value_format: "integer"' in yield_render, (
+        "ashare_etf yield view must declare value_format for stable rendering of yuan labels"
     )
     if "y1: {" in yield_render:
         # Dual-axis (legacy yield view): both axes must declare their
         # own value_format so chart.js can format them independently.
-        assert "value_format: \"percent\"" in yield_render, (
+        assert 'value_format: "percent"' in yield_render, (
             "ashare_etf dual-axis yield view left axis must declare "
-            "value_format=\"percent\" for percent-axis labels"
+            'value_format="percent" for percent-axis labels'
         )
-    assert "data-field=\"currentPrice\"" not in source
+    assert 'data-field="currentPrice"' not in source
     assert "行情读取中" not in source
     assert "手动输入现价" not in source
     assert "${escapeHtml(item.symbol)} · ${escapeHtml(item.bucket)}" not in source
@@ -330,7 +333,7 @@ def test_ashare_etf_combined_table_uses_requested_execution_column_order() -> No
         "              <th>指令份额</th>\n"
         "              <th>预计金额</th>\n"
         "              <th>当前权重</th>\n"
-        "              <th>目标权重</th>\n"
+        "              <th>HALO目标权重</th>\n"
         "              <th>执行后偏离</th>"
     )
     assert expected in source
@@ -344,17 +347,39 @@ def test_ashare_etf_page_has_clean_user_visible_chinese() -> None:
 
 
 def test_monitoring_macro_suspect_zero_is_hidden_from_grid() -> None:
-    """Layer 3 defense: a macro card with status='suspect_zero' must be
-    filtered out of the visible grid by ``validMacroIndicator`` and
-    shown via the missing list instead. The status is also added to
-    ``INVALID_TEXT_VALUES`` so ``macroDisplayValue`` falls back to DASH
-    rather than rendering a literal 0%."""
+    """Keep invalid observations out without resurrecting a diagnostic list."""
     source = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8")
     assert "suspect_zero" in source
     # the constant INVALID_TEXT_VALUES set must contain suspect_zero
     assert '"suspect_zero"' in source or "'suspect_zero'" in source
-    # the status label map must explain the reason to the user
-    assert "数据待发布（口径异常）" in source or "数据待发布" in source
+    constants = re.search(r"const INVALID_TEXT_VALUES = new Set\([\s\S]*?\);", source)
+    assert constants
+    functions = "\n".join(
+        _extract_function_body(source, name)
+        for name in ("numeric", "normalizeKey", "validMacroIndicator")
+    )
+    script = (
+        constants.group()
+        + "\n"
+        + functions
+        + """
+console.log(JSON.stringify([
+  validMacroIndicator({status:'suspect_zero',value_num:0}),
+  validMacroIndicator({status:'ok',value_num:0}),
+  validMacroIndicator({status:'missing',value_num:null}),
+  validMacroIndicator({status:'ok',value_num:null,value_text:'pending_release'})
+]));
+"""
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert json.loads(result.stdout) == [False, True, False, False]
+    assert "data-missing-toggle" not in source
 
 
 def test_monitoring_macro_handles_null_value_num() -> None:
@@ -373,7 +398,7 @@ def test_monitoring_macro_handles_null_value_num() -> None:
     # is present (not the original buggy "numeric(item?.value_num)" alone).
     func_start = source.find("function macroDisplayValue(")
     assert func_start != -1, "macroDisplayValue function not found"
-    func_body = source[func_start:func_start + 1500]
+    func_body = source[func_start : func_start + 1500]
     # The function must guard against null/undefined/empty before
     # calling numeric(). Accept either the negated form or the
     # tri-state check — both are correct, what matters is the guard.
@@ -390,7 +415,7 @@ def test_monitoring_macro_handles_null_value_num() -> None:
 
     func_start = source.find("function validMacroIndicator(")
     assert func_start != -1, "validMacroIndicator function not found"
-    func_body = source[func_start:func_start + 1500]
+    func_body = source[func_start : func_start + 1500]
     has_null_guard = (
         "rawValue === null" in func_body
         or "rawValue !== null" in func_body
@@ -452,7 +477,10 @@ const module_path = '{ROOT.as_posix()}/app/static/pages/monitoring.js';
 """
     result = subprocess.run(
         ["node", "--input-type=module", "-e", script],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     payload = json.loads(result.stdout)
     assert payload["case_a_dash"] == "-", f"got {payload['case_a_dash']!r}"
@@ -484,14 +512,14 @@ def test_gold_contract_ref_mini_cards_use_kind_hints_for_precision() -> None:
         assert ratio_label in source, f"{ratio_label} not present in gold_v5.js"
         idx = source.find(f'miniCard("{ratio_label}"')
         assert idx >= 0, f'miniCard("{ratio_label}", ...) call not found'
-        assert '"ratio"' in source[idx: idx + 200], (
-            f"miniCard for {ratio_label} must declare kind=\"ratio\" so "
+        assert '"ratio"' in source[idx : idx + 200], (
+            f'miniCard for {ratio_label} must declare kind="ratio" so '
             "the formatter applies percent-with-sign formatting"
         )
     # Price metrics must declare kind="price" too.
     for price_label in ("MA50", "MA200 / SMA200"):
         idx = source.find(f'miniCard("{price_label}"')
         assert idx >= 0, f'miniCard("{price_label}", ...) call not found'
-        assert '"price"' in source[idx: idx + 200], (
-            f"miniCard for {price_label} must declare kind=\"price\""
+        assert '"price"' in source[idx : idx + 200], (
+            f'miniCard for {price_label} must declare kind="price"'
         )

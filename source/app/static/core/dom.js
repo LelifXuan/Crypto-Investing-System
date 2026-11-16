@@ -85,6 +85,7 @@ function clearRevealState(container) {
   const previous = revealStates.get(container);
   if (!previous) return;
   window.clearTimeout(previous.timerId);
+  previous.signal?.removeEventListener("abort", previous.abort);
   container.classList.remove("is-stagger-revealing");
   previous.items.forEach((item) => {
     item.removeAttribute("data-stagger-item");
@@ -100,10 +101,11 @@ function clearRevealState(container) {
  */
 export function revealStagger(
   container,
-  { selector = ":scope > *", stepMs = 28, maxPhases = 6, durationMs = 180 } = {},
+  { selector = ":scope > *", stepMs = 28, maxPhases = 6, durationMs = 180, signal } = {},
 ) {
   if (!(container instanceof Element)) return;
   clearRevealState(container);
+  if (!container.isConnected || signal?.aborted) return;
   const items = [...container.querySelectorAll(selector)].filter((item) => item instanceof HTMLElement);
   if (!items.length) return;
 
@@ -122,7 +124,29 @@ export function revealStagger(
     () => clearRevealState(container),
     durationMs + lastPhase * stepMs + 80,
   );
-  revealStates.set(container, { items, timerId });
+  const abort = () => clearRevealState(container);
+  revealStates.set(container, { items, timerId, signal, abort });
+  signal?.addEventListener("abort", abort, { once: true });
+}
+
+const revealedContent = new WeakSet();
+
+/** First real publication per mounted region, never every poll or quote tick.
+ * An active route entrance already provides the arrival cue; do not stack it.
+ * Call only after valid content replaces a placeholder, not for a task receipt.
+ */
+export function revealContentOnce(container, options = {}) {
+  if (!(container instanceof Element) || !container.isConnected || options.signal?.aborted
+    || revealedContent.has(container) || !container.querySelector(options.selector || ":scope > *")) return;
+  revealedContent.add(container);
+  if (!container.closest(".page-transition")) revealStagger(container, options);
+}
+
+export function clearPageReveals(root) {
+  if (!root) return;
+  revealedContent.delete(root);
+  clearRevealState(root);
+  root.querySelectorAll(".is-stagger-revealing").forEach(clearRevealState);
 }
 
 export function setRoot(content, options = {}) {
@@ -146,6 +170,9 @@ export function setRoot(content, options = {}) {
     root.classList.add("page-transition");
   }
   root.innerHTML = content;
+  // The shell has mounted even when its renderer is still awaiting data. The
+  // router can enter now; it must not wait for a slow endpoint to animate it.
+  root.dispatchEvent?.(new Event("page:mounted"));
   return root;
 }
 

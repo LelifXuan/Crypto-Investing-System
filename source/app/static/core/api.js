@@ -1,6 +1,8 @@
 const API_PREFIX = "/api/v1";
 const cacheStore = new Map();
 const inflightStore = new Map();
+const requestVersions = new Map();
+let requestRevision = 0;
 
 const DEFAULT_GET_TIMEOUT_MS = 12000;
 const DEFAULT_POST_TIMEOUT_MS = 20000;
@@ -108,6 +110,8 @@ export async function requestJson(
   if (!force && !signal && inflightStore.has(cacheKey)) {
     return inflightStore.get(cacheKey);
   }
+  const revision = ++requestRevision;
+  requestVersions.set(cacheKey, revision);
   const request = (async () => {
     let attempt = 0;
     const maxAttempts = shouldRetry(method, retry) ? Number(retry) + 1 : 1;
@@ -126,7 +130,10 @@ export async function requestJson(
           throw new Error(text || `${response.status}`);
         }
         const data = await response.json();
-        if (ttl > 0) {
+        if (composed.signal.aborted) throw composed.signal.reason;
+        // Invalidated or superseded requests may finish for their original
+        // caller, but must never republish stale data into the shared cache.
+        if (ttl > 0 && requestVersions.get(cacheKey) === revision) {
           cacheStore.set(cacheKey, { value: data, expiresAt: Date.now() + ttl * 1000 });
         }
         return data;
@@ -141,7 +148,10 @@ export async function requestJson(
       attempt += 1;
     }
     throw new Error("request_failed");
-  })().finally(() => inflightStore.delete(cacheKey));
+  })().finally(() => {
+    if (inflightStore.get(cacheKey) === tracked) inflightStore.delete(cacheKey);
+    if (ttl <= 0 && requestVersions.get(cacheKey) === revision) requestVersions.delete(cacheKey);
+  });
   const tracked = request.then(
     (value) => {
       if (!isHealthRequest(url)) {
@@ -165,9 +175,11 @@ export async function requestJson(
 }
 
 export function invalidateCache(prefix = "") {
-  [...cacheStore.keys()].forEach((key) => {
+  [...new Set([...cacheStore.keys(), ...requestVersions.keys()])].forEach((key) => {
     if (!prefix || key.includes(prefix)) {
       cacheStore.delete(key);
+      requestVersions.set(key, ++requestRevision);
+      inflightStore.delete(key);
     }
   });
 }
@@ -515,12 +527,14 @@ export const api = {
   syncMarketEvents(options = {}) {
     return requestJson("/market-events/sync", { method: "POST", signal: options.signal });
   },
-  getMarketEventTranslationStatus() {
-    return requestJson("/market-events/translations/status", { ttl: 3, force: true });
+  getMarketEventTranslationStatus(options = {}) {
+    return requestJson("/market-events/translations/status", { ttl: 3, force: true, signal: options.signal });
   },
   refreshMarketEventTranslations(options = {}) {
     return requestJson("/market-events/translations/refresh", {
       method: "POST",
+      signal: options.signal,
+      timeoutMs: options.timeoutMs ?? 35000,
       params: {
         limit: options.limit ?? 50,
         max_batches: options.maxBatches ?? 5,
