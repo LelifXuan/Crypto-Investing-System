@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi.encoders import jsonable_encoder
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.timeframes import (
     bucket_limit,
@@ -15,6 +16,7 @@ from app.core.timeframes import (
     normalize_timeframe_for_provider,
     normalize_timeframe_for_ui,
 )
+from app.db.models.market import MarketCandle
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import CandleRead
 from app.services.cache_registry import (
@@ -57,12 +59,28 @@ class MarketDataBundleService:
         allow_stale: bool = True,
         refresh: bool = False,
         price_kind: str = "last",
+        bypass_cache: bool = False,
+        persist_cache: bool = True,
+        prepared_candles: tuple[MarketCandle, ...] | None = None,
     ) -> dict:
         normalized_instrument = normalize_instrument_id(instrument_id)
         provider_timeframe = normalize_timeframe_for_provider(timeframe)
         cache_timeframe = normalize_timeframe_for_cache(timeframe)
         ui_timeframe = normalize_timeframe_for_ui(timeframe)
         limit_bucket = bucket_limit(limit)
+        if prepared_candles is not None and (
+            refresh
+            or price_kind != "last"
+            or not prepared_candles
+            or not prepared_candles[0].source
+            or any(
+                row.instrument_id != normalized_instrument
+                or row.timeframe != provider_timeframe
+                or row.source != prepared_candles[0].source
+                for row in prepared_candles
+            )
+        ):
+            raise ValueError("prepared_market_candles_scope_mismatch")
         cache_key = market_bundle_cache_key(
             normalized_instrument,
             cache_timeframe,
@@ -72,7 +90,10 @@ class MarketDataBundleService:
         cached = await self.repository.get_computed_dataset_cache(cache_key)
         cached_status = dataset_cache_status(cached)
         if (
-            cached is not None
+            not refresh
+            and prepared_candles is None
+            and not bypass_cache
+            and cached is not None
             and cached.payload_json
             and (cached_status == "fresh" or (allow_stale and cached_status == "stale"))
         ):
@@ -82,33 +103,102 @@ class MarketDataBundleService:
             payload["requested_limit"] = limit
             return payload
 
-        if refresh:
-            candles = await self.market_service.sync_candles_from_provider(
-                instrument_id=normalized_instrument,
-                timeframe=provider_timeframe,
-                limit=limit_bucket,
-                price_kind=price_kind,
-                persist=True,
-            )
-        else:
-            candles = await self.repository.list_candles(
-                instrument_id=normalized_instrument,
-                timeframe=cache_timeframe,
-                limit=limit_bucket,
-            )
-            if len(candles) < min(limit, limit_bucket):
+        provider_failed = False
+        if refresh or prepared_candles is not None:
+            if prepared_candles is not None:
+                candles = list(prepared_candles)
+            else:
                 try:
-                    live_candles = await self.market_service.sync_candles_from_provider(
+                    candles = await self.market_service.sync_candles_from_provider(
                         instrument_id=normalized_instrument,
                         timeframe=provider_timeframe,
                         limit=limit_bucket,
                         price_kind=price_kind,
                         persist=True,
                     )
-                    if len(live_candles) > len(candles):
-                        candles = live_candles
+                except SQLAlchemyError:
+                    raise
                 except Exception:
-                    logger.warning("provider fallback failed", exc_info=True)
+                    logger.warning(
+                        "market_bundle_refresh_failed instrument=%s timeframe=%s",
+                        normalized_instrument,
+                        cache_timeframe,
+                        exc_info=True,
+                    )
+                    candles = []
+                    provider_failed = True
+            if candles and len(candles) < limit_bucket:
+                # The caller has stored the fetched facts. Re-read their
+                # full local window rather than shrinking an existing history
+                # to a provider's short/incremental response.
+                live_ts = candles[-1].ts_open
+                live_ts = live_ts.astimezone(UTC) if live_ts.tzinfo else live_ts.replace(tzinfo=UTC)
+                if prepared_candles is not None:
+                    # Do not combine feeds or look beyond the fetched window:
+                    # both would manufacture a different market history.
+                    stored = await self.repository.list_candles_filtered(
+                        instrument_id=normalized_instrument,
+                        timeframe=cache_timeframe,
+                        limit=limit_bucket,
+                        to_ts=live_ts,
+                        source=prepared_candles[0].source,
+                    )
+                else:
+                    stored = await self.repository.list_candles(
+                        instrument_id=normalized_instrument,
+                        timeframe=cache_timeframe,
+                        limit=limit_bucket,
+                    )
+                stored_ts = stored[-1].ts_open if stored else None
+                stored_ts = (
+                    (
+                        stored_ts.astimezone(UTC)
+                        if stored_ts.tzinfo
+                        else stored_ts.replace(tzinfo=UTC)
+                    )
+                    if stored_ts
+                    else None
+                )
+                if len(stored) > len(candles) and stored_ts >= live_ts:
+                    candles = stored
+            if not candles:
+                if not provider_failed:
+                    logger.warning(
+                        "market_bundle_refresh_empty instrument=%s timeframe=%s",
+                        normalized_instrument,
+                        cache_timeframe,
+                    )
+                provider_failed = True
+                if (
+                    cached is not None
+                    and cached.payload_json
+                    and cached.payload_json.get("candles")
+                ):
+                    # Never replace a usable last-known-good with empty data.
+                    payload = dict(cached.payload_json)
+                    payload["candles"] = payload["candles"][-limit:]
+                    payload["requested_limit"] = limit
+                    payload["cache_state"] = "stale"
+                    payload["refresh_error"] = "provider_refresh_unavailable"
+                    payload["warnings"] = [
+                        *payload.get("warnings", []),
+                        "行情更新未完成，保留上次价格记录。",
+                    ]
+                    return payload
+                candles = await self.repository.list_candles(
+                    instrument_id=normalized_instrument,
+                    timeframe=cache_timeframe,
+                    limit=limit_bucket,
+                )
+        else:
+            candles = await self.repository.list_candles(
+                instrument_id=normalized_instrument,
+                timeframe=cache_timeframe,
+                limit=limit_bucket,
+            )
+            # A partial local window remains partial. Acquisition belongs to
+            # an explicit refresh, never a hidden provider call during a read
+            # or a producer's sync_inputs=False calculation/replay.
 
         # PERF-P0b: K 线载荷组装是纯 CPU 重活，必须让出事件循环（to_thread）。
         payload = await asyncio.to_thread(
@@ -121,6 +211,10 @@ class MarketDataBundleService:
             limit_bucket,
             candles,
         )
+        if provider_failed:
+            payload["cache_state"] = "stale" if candles else "missing"
+            payload["refresh_error"] = "provider_refresh_unavailable"
+            payload["warnings"].append("行情更新未完成；仅保留可用的本地价格记录。")
         source_hash = self._fingerprint(
             normalized_instrument,
             cache_timeframe,
@@ -128,27 +222,28 @@ class MarketDataBundleService:
             payload["source_max_ts"],
             len(candles),
         )
-        await self.repository.upsert_computed_dataset_cache(
-            cache_key=cache_key,
-            dataset_type="market_bundle",
-            instrument_id=normalized_instrument,
-            timeframe=cache_timeframe,
-            source_data_ts=payload["source_max_ts"],
-            source_hash=source_hash,
-            payload_json=jsonable_encoder(payload),
-            cache_state="fresh" if candles else "missing",
-            source_version=CACHE_SOURCE_VERSION,
-            calculated_at=datetime.now(timezone.utc),
-            expires_at=expires_at_for_dataset("market_bundle", timeframe=cache_timeframe),
-            meta_json={
-                "requested_limit": limit,
-                "limit_bucket": limit_bucket,
-                "price_kind": price_kind,
-                "input_fingerprint": source_hash,
-                "params_version": "market_bundle:v1",
-                "algo_version": "market_bundle:v1",
-            },
-        )
+        if persist_cache:
+            await self.repository.upsert_computed_dataset_cache(
+                cache_key=cache_key,
+                dataset_type="market_bundle",
+                instrument_id=normalized_instrument,
+                timeframe=cache_timeframe,
+                source_data_ts=payload["source_max_ts"],
+                source_hash=source_hash,
+                payload_json=jsonable_encoder(payload),
+                cache_state=payload["cache_state"],
+                source_version=CACHE_SOURCE_VERSION,
+                calculated_at=datetime.now(timezone.utc),
+                expires_at=expires_at_for_dataset("market_bundle", timeframe=cache_timeframe),
+                meta_json={
+                    "requested_limit": limit,
+                    "limit_bucket": limit_bucket,
+                    "price_kind": price_kind,
+                    "input_fingerprint": source_hash,
+                    "params_version": "market_bundle:v1",
+                    "algo_version": "market_bundle:v1",
+                },
+            )
         return payload
 
     def _build_payload(

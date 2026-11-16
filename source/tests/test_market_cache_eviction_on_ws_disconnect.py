@@ -92,6 +92,5 @@ def test_generic_exception_branch_does_not_evict_cache() -> None:
         end_idx = min(pos for pos in end_markers if pos > 0)
         arm = block[generic_idx:end_idx]
         assert "_evict_market_cache_on_disconnect(" not in arm, (
-            "generic Exception branch must not call cache eviction; "
-            f"arm slice: {arm!r}"
+            f"generic Exception branch must not call cache eviction; arm slice: {arm!r}"
         )

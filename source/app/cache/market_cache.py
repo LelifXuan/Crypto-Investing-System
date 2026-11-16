@@ -48,12 +48,31 @@ class MarketCache:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._marks: dict[str, dict] = {}
+        self._mark_versions: dict[str, int] = {}
+        self._mark_epoch = 0
         self._book_tickers: dict[str, dict] = {}
         self._candles: dict[tuple[str, str, str], dict] = {}
 
     async def set_mark(self, instrument_id: str, payload: Mapping) -> None:
         async with self._lock:
             self._marks[instrument_id] = dict(payload)
+            self._mark_versions[instrument_id] = self._mark_versions.get(instrument_id, 0) + 1
+
+    async def mark_version(self, instrument_id: str) -> tuple[int, int]:
+        """Identify the exact cache state before an unlocked provider fetch."""
+        async with self._lock:
+            return self._mark_epoch, self._mark_versions.get(instrument_id, 0)
+
+    async def set_mark_if_version(
+        self, instrument_id: str, payload: Mapping, version: tuple[int, int]
+    ) -> bool:
+        """Publish only if neither a stream update nor an eviction raced the fetch."""
+        async with self._lock:
+            if version != (self._mark_epoch, self._mark_versions.get(instrument_id, 0)):
+                return False
+            self._marks[instrument_id] = dict(payload)
+            self._mark_versions[instrument_id] = self._mark_versions.get(instrument_id, 0) + 1
+            return True
 
     async def get_mark(self, instrument_id: str) -> dict | None:
         async with self._lock:
@@ -63,6 +82,7 @@ class MarketCache:
     async def clear_mark(self, instrument_id: str) -> None:
         async with self._lock:
             self._marks.pop(instrument_id, None)
+            self._mark_versions[instrument_id] = self._mark_versions.get(instrument_id, 0) + 1
 
     async def clear_marks(self, instrument_ids: Iterable[str]) -> None:
         # Bulk eviction for a stream of instruments (e.g. a single spot/futures
@@ -75,6 +95,7 @@ class MarketCache:
         async with self._lock:
             for instrument_id in ids:
                 self._marks.pop(instrument_id, None)
+                self._mark_versions[instrument_id] = self._mark_versions.get(instrument_id, 0) + 1
 
     async def set_book_ticker(self, instrument_id: str, payload: Mapping) -> None:
         async with self._lock:
@@ -115,6 +136,8 @@ class MarketCache:
     async def clear(self) -> None:
         async with self._lock:
             self._marks.clear()
+            self._mark_epoch += 1
+            self._mark_versions.clear()
             self._book_tickers.clear()
             self._candles.clear()
 

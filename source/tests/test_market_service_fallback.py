@@ -211,9 +211,7 @@ async def test_get_best_mark_merges_fresh_cache_with_older_db_row(monkeypatch) -
     await market_cache.clear()
     instrument_id = "eth-usdt-perp"
     cache_ts = datetime.now(timezone.utc) - timedelta(seconds=30)
-    await market_cache.set_mark(
-        instrument_id, _price_payload(instrument_id, "3200.5", cache_ts)
-    )
+    await market_cache.set_mark(instrument_id, _price_payload(instrument_id, "3200.5", cache_ts))
 
     db_mark = MarkPrice(
         mark_id=2,
@@ -245,9 +243,7 @@ async def test_get_best_mark_still_returns_db_when_cache_is_older_than_db(
     await market_cache.clear()
     instrument_id = "eth-usdt-perp"
     cache_ts = datetime.now(timezone.utc) - timedelta(minutes=2)
-    await market_cache.set_mark(
-        instrument_id, _price_payload(instrument_id, "3200.5", cache_ts)
-    )
+    await market_cache.set_mark(instrument_id, _price_payload(instrument_id, "3200.5", cache_ts))
 
     db_mark = MarkPrice(
         mark_id=3,
@@ -278,9 +274,7 @@ async def test_get_best_mark_returns_none_with_aged_cache_and_no_db(
     stale_ts = datetime.now(timezone.utc) - timedelta(
         seconds=LIVE_MARK_FALLBACK_MAX_AGE_SECONDS + 120
     )
-    await market_cache.set_mark(
-        instrument_id, _price_payload(instrument_id, "99.9", stale_ts)
-    )
+    await market_cache.set_mark(instrument_id, _price_payload(instrument_id, "99.9", stale_ts))
 
     service = MarketService(DummyRepo(latest=None))
 

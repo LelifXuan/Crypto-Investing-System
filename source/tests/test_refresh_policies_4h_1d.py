@@ -13,6 +13,7 @@ These tests verify:
 - seed_defaults() expands instrument scope to all enabled
   instruments (not just btc-usdt-perp).
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -72,9 +73,7 @@ def test_yaml_does_not_introduce_1w_30d_technical_entries(policies_yaml):
         for p in technical
         if p.get("timeframe") in {"1w", "30d"}
     ]
-    assert not bad, (
-        f"unexpected 1w/30d technical entries: {bad}"
-    )
+    assert not bad, f"unexpected 1w/30d technical entries: {bad}"
 
 
 def test_yaml_cadence_matches_timeframe(policies_yaml):
@@ -98,14 +97,10 @@ def test_yaml_preserves_existing_1m_5m_1h_coverage(policies_yaml):
     """The 4h/1d additions must NOT replace any existing 1m/5m/1h
     entries."""
     technical = policies_yaml["refresh_policies"]["technical"]
-    short_term = {
-        p["indicator_key"] for p in technical if p.get("timeframe") in {"1m", "5m", "1h"}
-    }
+    short_term = {p["indicator_key"] for p in technical if p.get("timeframe") in {"1m", "5m", "1h"}}
     # Verify all 10 candle indicators still have at least one short-term entry
     missing_short = set(CANDLE_INDICATOR_KEYS) - short_term
-    assert not missing_short, (
-        f"missing short-term entries for: {missing_short}"
-    )
+    assert not missing_short, f"missing short-term entries for: {missing_short}"
 
 
 def test_yaml_per_indicator_has_at_least_3_timeframes(policies_yaml):
@@ -113,9 +108,7 @@ def test_yaml_per_indicator_has_at_least_3_timeframes(policies_yaml):
     at least 3 timeframes (existing 1m/5m/1h + new 4h/1d = 5).
     """
     technical = policies_yaml["refresh_policies"]["technical"]
-    candle_only = [
-        p for p in technical if p.get("indicator_key") in CANDLE_INDICATOR_KEYS
-    ]
+    candle_only = [p for p in technical if p.get("indicator_key") in CANDLE_INDICATOR_KEYS]
     by_indicator = {}
     for p in candle_only:
         by_indicator.setdefault(p["indicator_key"], set()).add(p.get("timeframe"))

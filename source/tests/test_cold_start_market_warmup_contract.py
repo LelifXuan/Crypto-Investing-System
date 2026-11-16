@@ -13,7 +13,8 @@ def test_background_writers_use_full_transaction_writer_gate() -> None:
     root = Path(__file__).parents[1] / "app"
     files = (
         root / "workers" / "indicator_monitor.py",
-        root / "workers" / "market_events_feed.py",
+        # Feed fetching delegates persistence to the service's per-source gate.
+        root / "services" / "market_events_feed.py",
         root / "workers" / "market_event_translation.py",
         root / "workers" / "precompute_worker.py",
         root / "events" / "bus.py",
@@ -27,21 +28,23 @@ def test_background_writers_use_full_transaction_writer_gate() -> None:
             projection = text.split("async def _refresh_scan_cache", 1)[1].split(
                 "async def _enqueue_periodic_refresh", 1
             )[0]
-            assert text.count("db_manager.session()") == 1
+            assert projection.count("db_manager.session()") == 1
             assert projection.index("db_manager.session()") < projection.index(
                 "db_manager.writer_session()"
             )
-            assert "await repository.upsert_page_snapshot_cache(" in projection.split(
-                "db_manager.writer_session()", 1
-            )[1]
-        else:
-            assert "db_manager.session()" not in text, path
+            assert (
+                "await repository.upsert_page_snapshot_cache("
+                in projection.split("db_manager.writer_session()", 1)[1]
+            )
+        # Pure reads and network work may use read sessions. Their placement
+        # outside writer gates is covered by test_translation_efficiency;
+        # banning read sessions would undo the 2026-10-11 lock starvation fix.
 
 
 def test_alert_cooldown_normalizes_sqlite_naive_timestamp() -> None:
-    text = (
-        Path(__file__).parents[1] / "app" / "services" / "indicator_monitoring.py"
-    ).read_text(encoding="utf-8")
+    text = (Path(__file__).parents[1] / "app" / "services" / "indicator_monitoring.py").read_text(
+        encoding="utf-8"
+    )
     assert "recent.triggered_at.replace(tzinfo=UTC)" in text
 
 

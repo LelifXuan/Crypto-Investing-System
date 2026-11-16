@@ -92,18 +92,15 @@ class _Repo:
 
 def _monitoring_key() -> str:
     from app.services.cache_registry import monitoring_dashboard_cache_key
+
     return monitoring_dashboard_cache_key("btc-usdt-perp", "1d")
 
 
 def test_get_bundle_with_empty_stale_cache_and_allow_refresh_enqueues_refresh() -> None:
-    repo = _Repo(
-        initial={_monitoring_key(): _stale_cache()}
-    )
+    repo = _Repo(initial={_monitoring_key(): _stale_cache()})
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
 
-    result = asyncio.run(
-        service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True)
-    )
+    result = asyncio.run(service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True))
 
     assert not repo.writes
     assert result.cache_state == "missing"
@@ -212,14 +209,10 @@ def test_get_bundle_with_fresh_cache_skips_refresh() -> None:
         "structure": {},
         "terminal_summary": None,
     }
-    repo = _Repo(
-        initial={_monitoring_key(): _fresh_cache(payload, cache_state="fresh")}
-    )
+    repo = _Repo(initial={_monitoring_key(): _fresh_cache(payload, cache_state="fresh")})
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
 
-    result = asyncio.run(
-        service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True)
-    )
+    result = asyncio.run(service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True))
 
     # Fresh cache with real data → no refresh writes.
     assert not repo.writes
@@ -228,14 +221,10 @@ def test_get_bundle_with_fresh_cache_skips_refresh() -> None:
 
 
 def test_get_bundle_with_stale_cache_and_no_allow_refresh_returns_stale() -> None:
-    repo = _Repo(
-        initial={_monitoring_key(): _stale_cache()}
-    )
+    repo = _Repo(initial={_monitoring_key(): _stale_cache()})
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
 
-    result = asyncio.run(
-        service.get_bundle("btc-usdt-perp", "1d", allow_refresh=False)
-    )
+    result = asyncio.run(service.get_bundle("btc-usdt-perp", "1d", allow_refresh=False))
 
     # No refresh writes.
     assert not repo.writes
@@ -289,9 +278,7 @@ def test_get_bundle_does_not_call_refresh_on_empty_stale_read() -> None:
     """The cold GET path must stay non-blocking even when refresh_bundle
     would fail or take a long time.
     """
-    repo = _Repo(
-        initial={_monitoring_key(): _stale_cache()}
-    )
+    repo = _Repo(initial={_monitoring_key(): _stale_cache()})
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
 
     async def boom(*_args, **_kwargs):
@@ -299,9 +286,7 @@ def test_get_bundle_does_not_call_refresh_on_empty_stale_read() -> None:
 
     service.refresh_bundle = boom  # type: ignore[method-assign]
 
-    result = asyncio.run(
-        service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True)
-    )
+    result = asyncio.run(service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True))
 
     assert result.cache_state == "missing"
     assert result.refresh_enqueued is True
@@ -315,9 +300,7 @@ def test_get_bundle_enqueues_refresh_when_cache_missing() -> None:
     repo = _Repo(initial={})  # no cache at all
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
 
-    result = asyncio.run(
-        service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True)
-    )
+    result = asyncio.run(service.get_bundle("btc-usdt-perp", "1d", allow_refresh=True))
 
     assert not repo.writes
     assert result.cache_state == "missing"

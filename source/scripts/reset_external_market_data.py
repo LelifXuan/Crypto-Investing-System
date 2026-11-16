@@ -111,18 +111,14 @@ def reset_external_data(
         connection.execute("PRAGMA busy_timeout=60000")
         existing = {
             row[0]
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         connection.execute("BEGIN IMMEDIATE")
         try:
             for table in REPRODUCIBLE_TABLES:
                 if table not in existing:
                     continue
-                before = connection.execute(
-                    f'SELECT COUNT(*) FROM "{table}"'
-                ).fetchone()[0]
+                before = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
                 connection.execute(f'DELETE FROM "{table}"')
                 deleted_rows[table] = int(before)
             connection.commit()

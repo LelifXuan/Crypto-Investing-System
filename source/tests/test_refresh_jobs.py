@@ -95,3 +95,47 @@ async def test_refresh_job_terminal_state_survives_service_restart(
     assert completed.status == "success"
     assert restored.status == "success"
     assert restored.result_cache_key == "btc:dashboard"
+
+
+@pytest.mark.asyncio
+async def test_progress_is_monotone_persistent_and_terminal_snapshot_is_available(tmp_path):
+    service = RefreshJobService(state_path=tmp_path / "jobs.sqlite3")
+    blocker = asyncio.Event()
+
+    async def operation():
+        await blocker.wait()
+        return {"cache_key": "research:btc", "snapshot_id": "research-price:known"}
+
+    receipt = service.enqueue(scope="research_price", dedupe_key="btc:4h", operation=operation)
+    await asyncio.sleep(0)
+    service.report(receipt.job_id, phase="retrieving_history", progress=30)
+    service.report(receipt.job_id, phase="calculating", progress=20)
+    state = service.status(receipt.job_id)
+    assert state.progress == 30 and state.phase == "calculating"
+    with pytest.raises(ValueError):
+        service.report(receipt.job_id, phase="bad", progress=101)
+    blocker.set()
+    completed = await service.wait(receipt.job_id, timeout_seconds=1)
+    assert completed.progress == 100 and completed.phase == "completed"
+    restored = RefreshJobService(state_path=tmp_path / "jobs.sqlite3").status(receipt.job_id)
+    assert restored.result_snapshot_id == "research-price:known"
+    service.report(receipt.job_id, phase="stale_callback", progress=50)
+    assert service.status(receipt.job_id) == completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [False, True])
+async def test_shutdown_releases_queued_and_running_dedupe_keys(started):
+    service = RefreshJobService()
+    blocker = asyncio.Event()
+
+    async def operation():
+        await blocker.wait()
+
+    receipt = service.enqueue(scope="research", dedupe_key="btc", operation=operation)
+    if started:
+        await asyncio.sleep(0)
+    await service.shutdown()
+    assert service.status(receipt.job_id).status == "failed"
+    assert service.status(receipt.job_id).error_code == "refresh_cancelled"
+    assert not service._tasks and not service._dedupe

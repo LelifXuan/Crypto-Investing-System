@@ -9,6 +9,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.core.macro_provenance import (
+    LEGACY_EVENT_KEYS,
+    safe_event_values,
+    verified_field,
+    verified_schedule,
+)
 from app.db.models.instrument import Instrument
 from app.db.models.market import (
     ComputedDatasetCache,
@@ -46,6 +52,33 @@ UTC = timezone.utc
 class MarketRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+
+    @staticmethod
+    def _observation_recency_order():
+        """Native observation time first; latest recorded revision wins ties."""
+        return (
+            desc(IndicatorObservation.observation_ts),
+            desc(IndicatorObservation.inserted_at),
+            desc(IndicatorObservation.observation_id),
+        )
+
+    @staticmethod
+    def _observation_provenance_filter():
+        """Fence the legacy calendar-derived stubs before latest-row ranking.
+
+        Raw observations remain available in the database for explicit audit.
+        Filtering before ROW_NUMBER allows an older genuine LKG to survive.
+        """
+        row = IndicatorObservation
+        provenance = row.value_json["provenance"]
+        return or_(
+            row.category != "macro",
+            row.source_ref.is_(None),
+            row.source_ref.not_in(sorted(LEGACY_EVENT_KEYS | {"fomc_calendar"})),
+            provenance["actual"]["verified"].as_boolean().is_(True),
+            provenance["schedule_verified"].as_boolean().is_(True),
+            row.value_json["status"].as_string() == "source_unavailable",
+        )
 
     @staticmethod
     def _market_event_link(event: MarketEvent) -> str:
@@ -226,13 +259,20 @@ class MarketRepository:
     ) -> list[MarketCandle]:
         if not keys:
             return []
-        existing_stmt = select(MarketCandle).where(
-            tuple_(
-                MarketCandle.instrument_id,
-                MarketCandle.timeframe,
-                MarketCandle.ts_open,
-                MarketCandle.source,
-            ).in_(keys)
+        existing_stmt = (
+            select(MarketCandle)
+            .where(
+                tuple_(
+                    MarketCandle.instrument_id,
+                    MarketCandle.timeframe,
+                    MarketCandle.ts_open,
+                    MarketCandle.source,
+                ).in_(keys)
+            )
+            # SQLite's bulk upsert does not synchronize objects already in
+            # the session identity map. Refresh them before a caller builds
+            # a published dataset from the returned rows.
+            .execution_options(populate_existing=True)
         )
         existing_result = await self.session.execute(existing_stmt)
         candles = list(existing_result.scalars().all())
@@ -265,10 +305,14 @@ class MarketRepository:
             return {}
         ts = MarketCandle.ts_open
         inst = MarketCandle.instrument_id
-        rn = func.row_number().over(
-            partition_by=inst,
-            order_by=desc(ts),
-        ).label("rn")
+        rn = (
+            func.row_number()
+            .over(
+                partition_by=inst,
+                order_by=desc(ts),
+            )
+            .label("rn")
+        )
         stmt = select(MarketCandle, rn).where(
             MarketCandle.instrument_id.in_(instrument_ids),
             MarketCandle.timeframe == timeframe,
@@ -292,6 +336,7 @@ class MarketRepository:
         from_ts: datetime | None = None,
         to_ts: datetime | None = None,
         ascending: bool = False,
+        source: str | None = None,
     ) -> list[MarketCandle]:
         stmt = select(MarketCandle).where(
             MarketCandle.instrument_id == instrument_id,
@@ -301,6 +346,8 @@ class MarketRepository:
             stmt = stmt.where(MarketCandle.ts_open >= from_ts)
         if to_ts is not None:
             stmt = stmt.where(MarketCandle.ts_open <= to_ts)
+        if source is not None:
+            stmt = stmt.where(MarketCandle.source == source)
         order_by = asc(MarketCandle.ts_open) if ascending else desc(MarketCandle.ts_open)
         stmt = stmt.order_by(order_by).limit(limit)
         result = await self.session.execute(stmt)
@@ -386,6 +433,9 @@ class MarketRepository:
             .where(
                 PageSnapshotCache.expires_at.is_not(None),
                 PageSnapshotCache.expires_at < now,
+                # A bounded canonical head keeps LKG and incremental provenance.
+                # Expiry changes availability, not its retention policy.
+                PageSnapshotCache.page_type != "research_price",
             )
             .order_by(PageSnapshotCache.expires_at.asc())
             .limit(limit)
@@ -595,6 +645,17 @@ class MarketRepository:
         existing = await self.session.get(MarketEvent, event.event_id)
         if existing is not None and existing.is_frozen:
             return existing
+        if existing is not None:
+            from app.services.translation.payload import merge_translation_payload
+
+            event.payload_json = merge_translation_payload(
+                existing.payload_json,
+                event.payload_json,
+                old_title=existing.title,
+                old_summary=existing.summary,
+                title=event.title,
+                summary=event.summary,
+            )
         dialect_name = self.session.get_bind().dialect.name
         if dialect_name in {"sqlite", "postgresql"}:
             row = {
@@ -626,7 +687,7 @@ class MarketRepository:
             )
             await self.session.execute(upsert_stmt)
             await self.session.flush()
-            return await self.session.get(MarketEvent, event.event_id)
+            return await self.session.get(MarketEvent, event.event_id, populate_existing=True)
         if existing is not None:
             existing.category = event.category
             existing.title = event.title
@@ -809,9 +870,7 @@ class MarketRepository:
             func.count(MarketEventTranslationMap.id),
         ).group_by(MarketEventTranslationMap.status)
         if target_language is not None:
-            stmt = stmt.where(
-                MarketEventTranslationMap.target_language == target_language
-            )
+            stmt = stmt.where(MarketEventTranslationMap.target_language == target_language)
         if provider is not None:
             stmt = stmt.where(MarketEventTranslationMap.provider == provider)
         result = await self.session.execute(stmt)
@@ -883,6 +942,19 @@ class MarketRepository:
     async def list_recent_market_events(self, limit: int = 100) -> list[MarketEvent]:
         result = await self.session.execute(
             select(MarketEvent).order_by(desc(MarketEvent.ts_event)).limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_translation_candidates(
+        self, limit: int = 100, *, before: tuple[datetime, str] | None = None
+    ) -> list[MarketEvent]:
+        # Stable keyset pagination lets the background worker reach older
+        # unfinished events even when the newest page is completely translated.
+        stmt = select(MarketEvent)
+        if before is not None:
+            stmt = stmt.where(tuple_(MarketEvent.ts_event, MarketEvent.event_id) < before)
+        result = await self.session.execute(
+            stmt.order_by(desc(MarketEvent.ts_event), desc(MarketEvent.event_id)).limit(limit)
         )
         return list(result.scalars().all())
 
@@ -1049,6 +1121,19 @@ class MarketRepository:
             self.session.add(observation)
             await self.session.flush()
             return observation
+        contract = (existing.value_json or {}).get("observation_contract")
+        if contract in {"dmi-immutable-v1", "bbands-immutable-v1", "rsi-immutable-v1"}:
+            if (
+                existing.value_num != observation.value_num
+                or existing.value_json != observation.value_json
+            ):
+                name = {
+                    "dmi-immutable-v1": "dmi",
+                    "bbands-immutable-v1": "bbands",
+                    "rsi-immutable-v1": "rsi",
+                }[contract]
+                raise ValueError(f"immutable_{name}_observation_conflict")
+            return existing
         existing.value_num = observation.value_num
         existing.value_text = observation.value_text
         existing.value_json = observation.value_json
@@ -1068,6 +1153,55 @@ class MarketRepository:
         existing.effective_end_ts = observation.effective_end_ts
         await self.session.flush()
         return existing
+
+    async def append_cpi_observation(
+        self, observation: IndicatorObservation
+    ) -> IndicatorObservation:
+        """Append a content-addressed CPI input revision; never mutate a prior fact.
+
+        The policy's existing writer transaction covers this read, flush and
+        eventual commit/rollback. Identical inputs retain their first recording.
+        """
+        if (observation.value_json or {}).get("observation_contract") != "macro-cpi-yearly-v1":
+            raise ValueError("cpi_observation_contract_required")
+        existing = await self.session.scalar(
+            select(IndicatorObservation).where(
+                IndicatorObservation.dedupe_key == observation.dedupe_key
+            )
+        )
+        if existing is not None:
+            if (
+                existing.value_num != observation.value_num
+                or existing.value_json != observation.value_json
+            ):
+                raise ValueError("immutable_cpi_observation_conflict")
+            return existing
+        self.session.add(observation)
+        await self.session.flush()
+        return observation
+
+    async def append_market_quote(self, observation: IndicatorObservation) -> IndicatorObservation:
+        """Content-addressed reference quote; its source facts are immutable."""
+        if (observation.value_json or {}).get("observation_contract") != "macro-market-quote-v1":
+            raise ValueError("market_quote_contract_required")
+        existing = await self.session.scalar(
+            select(IndicatorObservation).where(
+                IndicatorObservation.dedupe_key == observation.dedupe_key
+            )
+        )
+        if existing is not None:
+            if (
+                existing.value_num != observation.value_num
+                or existing.value_json != observation.value_json
+                or existing.observation_ts
+                != observation.observation_ts.replace(tzinfo=existing.observation_ts.tzinfo)
+                or existing.source_ref != observation.source_ref
+            ):
+                raise ValueError("immutable_market_quote_conflict")
+            return existing
+        self.session.add(observation)
+        await self.session.flush()
+        return observation
 
     async def list_indicator_observations(
         self,
@@ -1095,7 +1229,8 @@ class MarketRepository:
             stmt = stmt.where(IndicatorObservation.observation_ts >= start_ts)
         if end_ts:
             stmt = stmt.where(IndicatorObservation.observation_ts <= end_ts)
-        stmt = stmt.order_by(desc(IndicatorObservation.observation_ts)).limit(limit)
+        stmt = stmt.where(self._observation_provenance_filter())
+        stmt = stmt.order_by(*self._observation_recency_order()).limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
@@ -1119,12 +1254,15 @@ class MarketRepository:
         """
         from sqlalchemy import func
 
-        ts = IndicatorObservation.observation_ts
         key = IndicatorObservation.indicator_key
-        rn_col = func.row_number().over(
-            partition_by=key,
-            order_by=desc(ts),
-        ).label("rn")
+        rn_col = (
+            func.row_number()
+            .over(
+                partition_by=key,
+                order_by=self._observation_recency_order(),
+            )
+            .label("rn")
+        )
         stmt = select(IndicatorObservation, rn_col)
         if category:
             stmt = stmt.where(IndicatorObservation.category == category)
@@ -1132,7 +1270,8 @@ class MarketRepository:
             stmt = stmt.where(IndicatorObservation.timeframe == timeframe)
         if instrument_id:
             stmt = stmt.where(IndicatorObservation.instrument_id == instrument_id)
-        stmt = stmt.order_by(key, desc(ts))
+        stmt = stmt.where(self._observation_provenance_filter())
+        stmt = stmt.order_by(key, *self._observation_recency_order())
         sub = stmt.subquery()
         observation_alias = aliased(IndicatorObservation, sub)
         outer = select(observation_alias).where(sub.c.rn <= limit_per_key)
@@ -1155,7 +1294,8 @@ class MarketRepository:
             stmt = stmt.where(IndicatorObservation.asset_code == asset_code)
         if timeframe is not None:
             stmt = stmt.where(IndicatorObservation.timeframe == timeframe)
-        stmt = stmt.order_by(desc(IndicatorObservation.observation_ts)).limit(1)
+        stmt = stmt.where(self._observation_provenance_filter())
+        stmt = stmt.order_by(*self._observation_recency_order()).limit(1)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
@@ -1282,6 +1422,39 @@ class MarketRepository:
             self.session.add(event)
             await self.session.flush()
             return event
+        existing_payload = dict(existing.payload_json or {})
+        incoming_payload = dict(event.payload_json or {})
+        if verified_schedule(incoming_payload):
+            merged_provenance = {
+                **(existing_payload.get("provenance") or {}),
+                **(incoming_payload.get("provenance") or {}),
+            }
+            quarantined = {}
+            for field, attribute in (
+                ("actual", "actual_value_num"),
+                ("consensus", "consensus_value_num"),
+                ("previous", "previous_value_num"),
+            ):
+                old_value = getattr(existing, attribute)
+                if verified_field(existing_payload, field):
+                    if not verified_field(incoming_payload, field):
+                        setattr(event, attribute, old_value)
+                elif old_value is not None:
+                    quarantined[attribute] = str(old_value)
+            incoming_payload = {**existing_payload, **incoming_payload}
+            incoming_payload["provenance"] = merged_provenance
+            if quarantined:
+                incoming_payload.setdefault(
+                    "legacy_quarantine",
+                    {
+                        "reason": "unverified_calendar_values",
+                        "original_values": quarantined,
+                        "original_source_ref": existing.source_ref,
+                    },
+                )
+            event.payload_json = incoming_payload
+            for name, value in safe_event_values(event).items():
+                setattr(event, name, value)
         existing.title = event.title
         existing.country_code = event.country_code
         existing.actual_value_num = event.actual_value_num
@@ -1295,30 +1468,65 @@ class MarketRepository:
         await self.session.flush()
         return existing
 
+    @staticmethod
+    def _macro_event_projection(event: MacroEventCalendar) -> MacroEventCalendar:
+        # Return a transient projection: sanitizing a GET never dirties the
+        # attached ORM record or overwrites evidence needed for audit.
+        names = (
+            "event_id",
+            "provider_key",
+            "event_key",
+            "country_code",
+            "title",
+            "scheduled_at",
+            "importance",
+            "source_ref",
+            "payload_json",
+        )
+        values = {name: getattr(event, name) for name in names}
+        return MacroEventCalendar(**values, **safe_event_values(event))
+
     async def list_macro_events(
         self,
         event_key: str | None = None,
         status: str | None = None,
         limit: int = 100,
+        *,
+        include_unverified: bool = False,
     ) -> list[MacroEventCalendar]:
         stmt = select(MacroEventCalendar)
         if event_key:
             stmt = stmt.where(MacroEventCalendar.event_key == event_key)
-        if status:
-            stmt = stmt.where(MacroEventCalendar.status == status)
-        stmt = stmt.order_by(desc(MacroEventCalendar.scheduled_at)).limit(limit)
+        if not include_unverified:
+            stmt = stmt.where(
+                MacroEventCalendar.payload_json["provenance"]["schedule_verified"]
+                .as_boolean()
+                .is_(True)
+            )
+        stmt = stmt.order_by(desc(MacroEventCalendar.scheduled_at))
         result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        events = []
+        for row in result.scalars():
+            if include_unverified:
+                projected = row
+            elif verified_schedule(row.payload_json):
+                projected = self._macro_event_projection(row)
+            else:
+                continue
+            if status and projected.status != status:
+                continue
+            events.append(projected)
+            if len(events) >= limit:
+                break
+        return events
 
     async def latest_macro_event(
         self, event_key: str, released_only: bool = False
     ) -> MacroEventCalendar | None:
-        stmt = select(MacroEventCalendar).where(MacroEventCalendar.event_key == event_key)
-        if released_only:
-            stmt = stmt.where(MacroEventCalendar.status == "released")
-        stmt = stmt.order_by(desc(MacroEventCalendar.scheduled_at)).limit(1)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        events = await self.list_macro_events(
+            event_key, status="released" if released_only else None, limit=1
+        )
+        return events[0] if events else None
 
     async def upsert_macro_source_health(self, health: MacroSourceHealth) -> MacroSourceHealth:
         result = await self.session.execute(
@@ -1443,15 +1651,68 @@ class MarketRepository:
         await self.session.flush()
         return outcome
 
+    async def existing_strategy_decision_outcome_ids(
+        self, decision_ids: list[str], *, outcome_version: str | None = None
+    ) -> set[str]:
+        """Check all requested identities without a result limit or oversized SQL IN list."""
+        found: set[str] = set()
+        for offset in range(0, len(decision_ids), 500):
+            batch = decision_ids[offset : offset + 500]
+            result = await self.session.execute(
+                select(
+                    StrategyDecisionOutcome.decision_id, StrategyDecisionOutcome.attribution_json
+                ).where(StrategyDecisionOutcome.decision_id.in_(batch))
+            )
+            for decision_id, attribution in result:
+                if outcome_version is None or (
+                    isinstance(attribution, dict)
+                    and attribution.get("outcome_version") == outcome_version
+                ):
+                    found.add(decision_id)
+        return found
+
     async def list_strategy_decision_outcomes(
         self,
         *,
         decision_ids: list[str] | None = None,
+        outcome_version: str | None = None,
         limit: int = 200,
     ) -> list[StrategyDecisionOutcome]:
+        if decision_ids is not None and outcome_version is not None:
+            # Old versions must not crowd out current outcomes. Count first so
+            # even duplicates beyond a result limit cannot look unambiguous.
+            outcomes: list[StrategyDecisionOutcome] = []
+            version = StrategyDecisionOutcome.attribution_json["outcome_version"].as_string()
+            for offset in range(0, len(decision_ids), 500):
+                batch = decision_ids[offset : offset + 500]
+                counts = await self.session.execute(
+                    select(
+                        StrategyDecisionOutcome.decision_id,
+                        func.count(StrategyDecisionOutcome.id),
+                    )
+                    .where(
+                        StrategyDecisionOutcome.decision_id.in_(batch), version == outcome_version
+                    )
+                    .group_by(StrategyDecisionOutcome.decision_id)
+                )
+                unique_ids = [decision_id for decision_id, count in counts if count == 1]
+                if unique_ids:
+                    rows = await self.session.execute(
+                        select(StrategyDecisionOutcome).where(
+                            StrategyDecisionOutcome.decision_id.in_(unique_ids),
+                            version == outcome_version,
+                        )
+                    )
+                    outcomes.extend(rows.scalars().all())
+            return outcomes[:limit]
         stmt = select(StrategyDecisionOutcome)
         if decision_ids:
             stmt = stmt.where(StrategyDecisionOutcome.decision_id.in_(decision_ids))
+        if outcome_version is not None:
+            stmt = stmt.where(
+                StrategyDecisionOutcome.attribution_json["outcome_version"].as_string()
+                == outcome_version
+            )
         stmt = stmt.order_by(desc(StrategyDecisionOutcome.created_at)).limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
@@ -1571,19 +1832,68 @@ class MarketRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def list_supply_calendar_nodes(self, limit: int = 100) -> list[SupplyEventCalendarNode]:
+    async def list_supply_calendar_nodes(
+        self,
+        limit: int = 100,
+        *,
+        include_unverified: bool = False,
+        as_of: datetime | None = None,
+    ) -> list[SupplyEventCalendarNode]:
         """Upcoming supply-event nodes ordered by event time (ascending).
 
         Read-only for the calendar view; the table is populated by the
         supply-event pipeline.
         """
-        stmt = (
-            select(SupplyEventCalendarNode)
-            .order_by(SupplyEventCalendarNode.event_at.asc())
-            .limit(limit)
+        from app.core.supply_provenance import verified_supply_schedule
+
+        if not 1 <= limit <= 500:
+            raise ValueError("supply calendar limit outside 1..500")
+        stmt = select(SupplyEventCalendarNode).order_by(
+            SupplyEventCalendarNode.event_at.asc(), SupplyEventCalendarNode.node_id
         )
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        if as_of is not None:
+            if as_of.tzinfo is None:
+                raise ValueError("supply calendar cutoff must be timezone-aware")
+            as_of = as_of.astimezone(timezone.utc)
+            day_start = as_of.replace(hour=0, minute=0, second=0, microsecond=0)
+            # Date-only events remain eligible for their whole UTC day.
+            stmt = stmt.where(SupplyEventCalendarNode.event_at >= day_start)
+        if include_unverified and as_of is None:
+            return list((await self.session.execute(stmt.limit(limit))).scalars().all())
+        if not include_unverified:
+            stmt = stmt.where(
+                SupplyEventCalendarNode.payload_json["provenance"]["schedule_verified"]
+                .as_boolean()
+                .is_(True),
+                ~SupplyEventCalendarNode.node_id.like("node:hype-whitepaper-%"),
+            )
+        items = []
+        offset = 0
+        while len(items) < limit:
+            batch = list(
+                (await self.session.execute(stmt.offset(offset).limit(100))).scalars().all()
+            )
+            for node in batch:
+                if not include_unverified and not verified_supply_schedule(node):
+                    continue
+                if as_of is not None:
+                    event_at = node.event_at
+                    event_at = (
+                        event_at.replace(tzinfo=timezone.utc)
+                        if event_at.tzinfo is None
+                        else event_at.astimezone(timezone.utc)
+                    )
+                    precision = (node.payload_json or {}).get("event_time_precision")
+                    if precision == "day":
+                        if event_at.date() < as_of.date():
+                            continue
+                    elif event_at < as_of:
+                        continue
+                items.append(node)
+            if len(batch) < 100:
+                break
+            offset += 100
+        return items[:limit]
 
     async def upsert_supply_calendar_node(
         self, node: SupplyEventCalendarNode
@@ -1643,10 +1953,7 @@ class MarketRepository:
     # 2026-08-11: 冻结/解冻市场事件（防止管道覆盖手动修正）
     async def freeze_market_event(self, event_id: str) -> bool:
         """冻结事件：is_frozen=True，管道抓取不会覆盖。返回是否成功。"""
-        stmt = (
-            select(MarketEvent)
-            .where(MarketEvent.event_id == event_id)
-        )
+        stmt = select(MarketEvent).where(MarketEvent.event_id == event_id)
         result = await self.session.execute(stmt)
         event = result.scalar_one_or_none()
         if event is None:
@@ -1657,10 +1964,7 @@ class MarketRepository:
 
     async def unfreeze_market_event(self, event_id: str) -> bool:
         """解冻事件：is_frozen=False，恢复管道正常更新。返回是否成功。"""
-        stmt = (
-            select(MarketEvent)
-            .where(MarketEvent.event_id == event_id)
-        )
+        stmt = select(MarketEvent).where(MarketEvent.event_id == event_id)
         result = await self.session.execute(stmt)
         event = result.scalar_one_or_none()
         if event is None:

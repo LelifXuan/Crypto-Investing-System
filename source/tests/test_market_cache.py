@@ -105,9 +105,7 @@ def test_is_mark_fresh_within_budget_returns_true() -> None:
 
 def test_is_mark_fresh_just_outside_budget_returns_false() -> None:
     now = datetime(2026, 9, 22, 12, 0, 0, tzinfo=UTC)
-    payload = {
-        "ts_event": (now - timedelta(seconds=LIVE_MARK_MAX_AGE_SECONDS + 1)).isoformat()
-    }
+    payload = {"ts_event": (now - timedelta(seconds=LIVE_MARK_MAX_AGE_SECONDS + 1)).isoformat()}
     assert is_mark_fresh(payload, now=now) is False
 
 
@@ -115,13 +113,21 @@ async def test_clear_marks_evicts_only_listed_ids() -> None:
     await market_cache.clear()
     await market_cache.set_mark(
         "btc-usdt-perp",
-        {"instrument_id": "btc-usdt-perp", "mark_price": "1", "source": "x",
-         "ts_event": "2026-09-22T00:00:00+00:00"},
+        {
+            "instrument_id": "btc-usdt-perp",
+            "mark_price": "1",
+            "source": "x",
+            "ts_event": "2026-09-22T00:00:00+00:00",
+        },
     )
     await market_cache.set_mark(
         "eth-usdt-perp",
-        {"instrument_id": "eth-usdt-perp", "mark_price": "2", "source": "x",
-         "ts_event": "2026-09-22T00:00:00+00:00"},
+        {
+            "instrument_id": "eth-usdt-perp",
+            "mark_price": "2",
+            "source": "x",
+            "ts_event": "2026-09-22T00:00:00+00:00",
+        },
     )
     await market_cache.clear_marks(["btc-usdt-perp", "missing-instrument"])
     assert await market_cache.get_mark("btc-usdt-perp") is None
@@ -133,8 +139,12 @@ async def test_clear_marks_with_empty_iterable_is_a_noop() -> None:
     await market_cache.clear()
     await market_cache.set_mark(
         "btc-usdt-perp",
-        {"instrument_id": "btc-usdt-perp", "mark_price": "1", "source": "x",
-         "ts_event": "2026-09-22T00:00:00+00:00"},
+        {
+            "instrument_id": "btc-usdt-perp",
+            "mark_price": "1",
+            "source": "x",
+            "ts_event": "2026-09-22T00:00:00+00:00",
+        },
     )
     await market_cache.clear_marks([])
     assert await market_cache.get_mark("btc-usdt-perp") is not None

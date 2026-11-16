@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -193,6 +193,7 @@ class SupplyEventCalendarItem(BaseModel):
     asset: str
     node_type: str
     event_at: datetime
+    event_time_precision: Literal["timestamp", "day"] = "timestamp"
     snapshot_id: str | None = None
     allocation: str | None = None
     unlock_quantity: Decimal | None = None
@@ -339,14 +340,21 @@ class MacroEventCalendarRead(ORMModel):
     country_code: str
     title: str
     scheduled_at: datetime
-    actual_value_num: Decimal | None = None
-    consensus_value_num: Decimal | None = None
+    actual_value_num: Decimal | None = Field(
+        default=None, description="Verified release observation; unavailable values remain null."
+    )
+    consensus_value_num: Decimal | None = Field(
+        default=None,
+        description="Independently sourced pre-release expectation; never zero-filled.",
+    )
     previous_value_num: Decimal | None = None
     surprise_num: Decimal | None = None
     importance: str
-    status: str
+    status: str = Field(description="scheduled, awaiting_release, or released after verification")
     source_ref: str | None = None
-    payload_json: dict
+    payload_json: dict = Field(
+        description="Schedule/field provenance, availability timestamps and time precision."
+    )
 
 
 class MonitoringSyncResponse(BaseModel):
@@ -384,10 +392,11 @@ class DivergenceSignalRead(BaseModel):
 class DivergenceOverallRead(BaseModel):
     tone: str
     title: str
-    score: float
-    confidence: float
+    score: float | None = Field(description="Null when divergence cannot be evaluated.")
+    confidence: float | None = Field(description="Null when divergence cannot be evaluated.")
     leaders: list[str] = Field(default_factory=list)
     message: str
+    availability_reason: str | None = None
     trend_context: str | None = None
     instrument_id: str | None = None
     timeframe: str | None = None
@@ -492,15 +501,17 @@ class ChipStructureRead(BaseModel):
 
 
 class TechnicalRiskDivergenceRead(BaseModel):
-    status: str = "none"
+    status: str = Field(
+        default="unavailable", description="Unavailable is not a neutral observation."
+    )
     evidence_level: str = "technical_proxy"
-    direction: str = "neutral"
-    score: float = 0.0
-    confidence: float = 0.0
+    direction: str | None = None
+    score: float | None = None
+    confidence: float | None = None
     leaders: list[str] = Field(default_factory=list)
     strategy_effect: str = "none"
     recommended_action: str = "observe"
-    summary: str = "未发现有效背离风险。"
+    summary: str = "背离数据不足，暂无法评估背离风险。"
     confirmation: str | None = None
     invalidation: str | None = None
     risk_reasons: list[str] = Field(default_factory=list)
@@ -585,7 +596,7 @@ class MacroOverviewEventRead(BaseModel):
 class MacroOverviewLayerRead(BaseModel):
     layer_key: str
     label_cn: str
-    score: int
+    score: int | None
     bias: str
     summary: str
     effective_count: int = 0
@@ -599,15 +610,39 @@ class MacroOverviewLayerRead(BaseModel):
     contribution: float = 0
 
 
+class MacroMarketObservationRead(BaseModel):
+    indicator_key: Literal["dxy", "gold"]
+    value_num: Decimal | None = None
+    unit: str = ""
+    source_provider: str | None = None
+    source_ref: str | None = None
+    source_product: str | None = None
+    observation_ts: datetime | None = None
+    time_basis: str = "报价时间"
+    status: Literal["ok", "stale", "missing"] = "missing"
+    # These independent readings must never inherit a cached directional vote.
+    is_scored: bool = False
+
+
 class MacroOverviewResponse(BaseModel):
+    # Independently published quotes do not change the cached macro judgement.
+    market_observations: list[MacroMarketObservationRead] = Field(default_factory=list)
+    snapshot_at: datetime | None = None
+    freshness_state: str = "unknown"
+    refresh_task_key: str | None = None
+    status: Literal["ready", "unavailable"] = Field(
+        default="ready", description="unavailable when no effective scoring evidence exists"
+    )
     regime_key: str
     regime_label_cn: str
     regime_summary: str
-    policy_score: int
-    inflation_score: int
-    growth_score: int
-    liquidity_score: int
-    total_score: int = 0
+    policy_score: int | None
+    inflation_score: int | None
+    growth_score: int | None
+    liquidity_score: int | None
+    total_score: int | None = Field(
+        default=None, description="Null when no scoring evidence exists; absence is not neutral 50"
+    )
     score_scale: str = "0 ~ 100"
     score_band: str = "宏观中性"
     score_explanation: str = ""
@@ -647,11 +682,36 @@ class AnalysisBundleRead(BundleMetaRead):
     instrument_id: str
     timeframe: str
     view_window: str
+    data_origin: Literal["snapshot", "stored_candles", "missing"] = Field(
+        default="snapshot",
+        description=(
+            "Display evidence: snapshot, stored_candles or missing. "
+            "Stored candles are a read-only fallback, not a published decision."
+        ),
+    )
+    decision_state: Literal["ready", "pending"] = Field(
+        default="ready",
+        description=(
+            "ready for a published analysis snapshot; pending while "
+            "evidence is displayed independently of judgement."
+        ),
+    )
     candles: list[CandleRead] = Field(default_factory=list)
     mark: MarkPriceRead | None = None
     contract_snapshot: dict = Field(default_factory=dict)
     core_indicator_series: dict = Field(default_factory=dict)
     secondary_indicator_series: dict = Field(default_factory=dict)
+    indicator_formula_version: str | None = None
+    candle_contract_version: str | None = None
+    publication_id: str | None = None
+    last_closed_at: datetime | None = None
+    source_latest_close_at: datetime | None = None
+    input_metadata: dict = Field(default_factory=dict)
+    source_input_status: str | None = None
+    compatibility_context: dict = Field(
+        default_factory=dict,
+        description="Independent retained context; not closed indicator-window evidence.",
+    )
     final_decision: dict = Field(default_factory=dict)
     mode: str | None = None
     asset_class: str | None = None
@@ -660,6 +720,11 @@ class AnalysisBundleRead(BundleMetaRead):
     range_score: float = 0.0
     range_basis: list[str] = Field(default_factory=list)
     range_conflicts: list[str] = Field(default_factory=list)
+
+
+class AnalysisInputUnavailableRead(ORMModel):
+    code: str
+    message: str
 
 
 class AlertsBundleRead(BundleMetaRead):
@@ -714,7 +779,12 @@ class PrecomputeStatusRead(BaseModel):
 
 class PrecomputeTaskRead(BaseModel):
     task_key: str
-    status: str
+    status: str = Field(
+        description=(
+            "queued, running, completed, error, or missing. Completed means the task "
+            "returned; consumers must re-read and verify the published snapshot."
+        )
+    )
     lane: str | None = None
     priority_level: str | None = None
     score: int | None = None

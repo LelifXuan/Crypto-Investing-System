@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.services.closed_candles import candle_close_at
 from app.services.data_freshness import TIMEFRAME_SECONDS, normalize_timeframe, parse_ts
 
 
@@ -20,10 +21,12 @@ def select_reference_price(
     timeframe: str,
     *,
     now: datetime | None = None,
+    closed_candles: bool = False,
 ) -> dict[str, str | None]:
     """Take the latest usable observation, preserving its original timestamp.
 
-    Candle timestamps refer to the opening of the current bar. Allow one full
+    Legacy candle timestamps refer to the opening of the current bar. Explicit
+    closed inputs use the actual UTC/calendar close, rejecting forming bars. Allow one full
     bar plus a short grace period, while a mark may be no older than ten minutes.
     This prevents an old quote from winning merely because it is non-null.
     """
@@ -57,9 +60,16 @@ def select_reference_price(
     )
     if candles:
         candle = candles[-1]
+        observed = candle.get("ts_open")
+        if closed_candles:
+            opened = parse_ts(observed)
+            observed = candle_close_at(opened, timeframe) if opened is not None else None
+            # Closure must be actual, never the two-minute mark-price grace.
+            if observed is None or observed > current:
+                observed = None
         add(
             candle.get("close"),
-            candle.get("ts_open"),
+            observed,
             str(candle.get("source") or "candle"),
             timedelta(seconds=duration + max(600, duration // 10)),
         )

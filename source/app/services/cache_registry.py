@@ -12,7 +12,9 @@ from app.core.timeframes import (
 from app.db.models.market import ComputedDatasetCache, PageSnapshotCache
 
 UTC = timezone.utc
-CACHE_SOURCE_VERSION = "v3"
+# v4 fences pre-upgrade analysis/strategy snapshots that can contain values
+# derived from the old unverified macro calendar. Historical rows are retained.
+CACHE_SOURCE_VERSION = "v4"
 KNOWLEDGE_CATALOG_VERSION = "v4"
 
 STRATEGY_TTL_SECONDS = {
@@ -304,9 +306,9 @@ def knowledge_catalog_cache_key(version: str = KNOWLEDGE_CATALOG_VERSION) -> str
 
 
 def strategy_scan_cache_key(
-    source_version: str = f"{CACHE_SOURCE_VERSION}-opportunity-v3",
+    source_version: str = f"{CACHE_SOURCE_VERSION}-opportunity-v4",
 ) -> str:
-    return f"strategy_scan:v{source_version}"
+    return f"strategy_scan:{source_version}"
 
 
 def strategy_ttl_seconds_for_timeframe(timeframe: str) -> int:

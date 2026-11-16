@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,8 +10,10 @@ from typing import Any
 import httpx
 
 from app.core.config import settings
+from app.services.network.http_client_factory import get_proxy_state
 
 UTC = timezone.utc
+logger = logging.getLogger(__name__)
 
 
 def _decimal(value: Any, default: str = "0") -> Decimal:
@@ -78,6 +82,7 @@ class GateIOPublicClient:
         self.base_url = (base_url or settings.gateio_base_url).rstrip("/")
         self.timeout_seconds = timeout_seconds or settings.gateio_timeout_seconds
         self._client: httpx.AsyncClient | None = None
+        self._proxy_clients: dict[str, httpx.AsyncClient] = {}
 
     async def __aenter__(self) -> GateIOPublicClient:
         await self._ensure_client()
@@ -87,9 +92,12 @@ class GateIOPublicClient:
         await self.aclose()
 
     async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        clients = ([self._client] if self._client is not None else []) + list(
+            self._proxy_clients.values()
+        )
+        self._client = None
+        self._proxy_clients.clear()
+        await asyncio.gather(*(client.aclose() for client in clients))
 
     async def get_server_time(self) -> dict[str, Any]:
         return await self._get("/spot/time")
@@ -227,7 +235,29 @@ class GateIOPublicClient:
 
     async def _get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         client = await self._ensure_client()
-        response = await client.get(f"{self.base_url}{path}", params=params)
+        try:
+            response = await client.get(f"{self.base_url}{path}", params=params)
+        except httpx.TransportError as direct_error:
+            # The configured Gate policy is direct-first. Only a transport
+            # failure can fall back to the detected proxy; HTTP responses
+            # (including errors) must retain their actual source semantics.
+            try:
+                state = await asyncio.to_thread(get_proxy_state)
+                proxy = state.selected_proxy if state.proxy_detected else None
+                proxy_client = await self._ensure_proxy_client(proxy) if proxy else None
+            except (OSError, ValueError, ImportError) as proxy_setup_error:
+                logger.warning("gateio_proxy_setup_failed: %s", type(proxy_setup_error).__name__)
+                raise direct_error from proxy_setup_error
+            if proxy_client is None:
+                raise
+            logger.warning(
+                "gateio_direct_transport_failed: %s; trying proxy", type(direct_error).__name__
+            )
+            try:
+                response = await proxy_client.get(f"{self.base_url}{path}", params=params)
+            except httpx.TransportError as proxy_error:
+                logger.warning("gateio_proxy_transport_failed: %s", type(proxy_error).__name__)
+                raise proxy_error from direct_error
         response.raise_for_status()
         return response.json()
 
@@ -347,8 +377,21 @@ class GateIOPublicClient:
             self._client = httpx.AsyncClient(
                 timeout=self.timeout_seconds,
                 follow_redirects=True,
+                trust_env=False,
             )
         return self._client
+
+    async def _ensure_proxy_client(self, proxy: str) -> httpx.AsyncClient:
+        client = self._proxy_clients.get(proxy)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                timeout=self.timeout_seconds,
+                follow_redirects=True,
+                trust_env=False,
+                proxy=proxy,
+            )
+            self._proxy_clients[proxy] = client
+        return client
 
     @staticmethod
     def _compact_params(**kwargs: Any) -> dict[str, Any]:

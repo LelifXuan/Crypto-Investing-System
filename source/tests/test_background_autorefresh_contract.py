@@ -24,6 +24,8 @@ def test_shared_precompute_polling_is_abortable() -> None:
 
 def test_public_precompute_priorities_remain_in_range() -> None:
     source = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8")
-    warmup = source[source.index("function queueWarmup"):source.index("function bindRefreshButton")]
+    warmup = source[
+        source.index("function queueWarmup") : source.index("function bindRefreshButton")
+    ]
     assert "priority: 5" in warmup
     assert "priority: 20" not in warmup

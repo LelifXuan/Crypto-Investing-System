@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import sqlite3
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,8 @@ class RefreshJobService:
         return sqlite3.connect(self._state_path)
 
     def _initialize_state(self) -> None:
-        with self._connect() as connection:
+        # sqlite3's transaction context commits/rolls back but does not close.
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS refresh_jobs (
@@ -45,13 +47,13 @@ class RefreshJobService:
                 )
                 """
             )
-            rows = connection.execute(
-                "SELECT dedupe_key, payload FROM refresh_jobs"
-            ).fetchall()
+            rows = connection.execute("SELECT dedupe_key, payload FROM refresh_jobs").fetchall()
         for dedupe_key, payload in rows:
             receipt = RefreshReceipt.model_validate_json(payload)
             if receipt.status in {"queued", "running"}:
                 receipt.status = "failed"
+                receipt.phase = "interrupted"
+                receipt.error_code = "application_restarted"
                 receipt.error = "应用重启，刷新任务已中断"
                 receipt.completed_at = _now()
                 self._persist(receipt, dedupe_key)
@@ -61,7 +63,7 @@ class RefreshJobService:
         if self._state_path is None:
             return
         payload = receipt.model_dump_json()
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 INSERT INTO refresh_jobs (job_id, dedupe_key, payload, updated_at)
@@ -102,7 +104,49 @@ class RefreshJobService:
             self._run(job_id, dedupe_key, operation),
             name=f"refresh:{scope}:{job_id[:8]}",
         )
+        self._tasks[job_id].add_done_callback(lambda task: self._finished(job_id, dedupe_key, task))
         return receipt.model_copy(deep=True)
+
+    def _finished(self, job_id: str, dedupe_key: str, task: asyncio.Task) -> None:
+        # Cancellation can occur before _run gets its first instruction, so a
+        # finally inside the coroutine alone cannot release that queued job.
+        receipt = self._jobs[job_id]
+        if task.cancelled() and receipt.status in {"queued", "running"}:
+            receipt.status = "failed"
+            receipt.phase = "cancelled"
+            receipt.error_code = "refresh_cancelled"
+            receipt.error = "刷新任务已取消"
+            receipt.completed_at = _now()
+            self._persist(receipt, dedupe_key)
+        if self._dedupe.get(dedupe_key) == job_id:
+            self._dedupe.pop(dedupe_key, None)
+        self._tasks.pop(job_id, None)
+
+    async def shutdown(self) -> None:
+        """Finish cancellation before the application closes database sessions."""
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def report(self, job_id: str, *, phase: str, progress: int) -> None:
+        """Persist bounded, monotone progress from the current job operation."""
+        if isinstance(progress, bool) or not isinstance(progress, int) or not 0 <= progress <= 100:
+            raise ValueError("refresh_progress_outside_0_100")
+        if (
+            not phase
+            or len(phase) > 80
+            or not phase.isascii()
+            or not phase.replace("_", "").isalnum()
+        ):
+            raise ValueError("invalid_refresh_phase")
+        receipt = self._jobs.get(job_id)
+        if receipt is None or receipt.status not in {"queued", "running"}:
+            return
+        receipt.phase = phase
+        receipt.progress = max(receipt.progress, progress)
+        dedupe_key = next((key for key, value in self._dedupe.items() if value == job_id), job_id)
+        self._persist(receipt, dedupe_key)
 
     async def _run(
         self,
@@ -113,6 +157,7 @@ class RefreshJobService:
         async with self._lock:
             receipt = self._jobs[job_id]
             receipt.status = "running"
+            receipt.phase = "starting"
             receipt.started_at = _now()
             self._persist(receipt, dedupe_key)
         try:
@@ -123,13 +168,30 @@ class RefreshJobService:
             async with self._lock:
                 receipt = self._jobs[job_id]
                 receipt.status = "success"
+                receipt.phase = "completed"
+                receipt.progress = 100
                 receipt.result_cache_key = cache_key
+                receipt.result_snapshot_id = (
+                    result.get("snapshot_id") if isinstance(result, dict) else None
+                )
                 receipt.completed_at = _now()
                 self._persist(receipt, dedupe_key)
+        except asyncio.CancelledError:
+            async with self._lock:
+                receipt = self._jobs[job_id]
+                receipt.status = "failed"
+                receipt.phase = "cancelled"
+                receipt.error_code = "refresh_cancelled"
+                receipt.error = "刷新任务已取消"
+                receipt.completed_at = _now()
+                self._persist(receipt, dedupe_key)
+            raise
         except Exception as exc:
             async with self._lock:
                 receipt = self._jobs[job_id]
                 receipt.status = "failed"
+                receipt.phase = "failed"
+                receipt.error_code = "refresh_failed"
                 receipt.error = str(exc)
                 receipt.completed_at = _now()
                 self._persist(receipt, dedupe_key)
@@ -137,6 +199,7 @@ class RefreshJobService:
             async with self._lock:
                 if self._dedupe.get(dedupe_key) == job_id:
                     self._dedupe.pop(dedupe_key, None)
+                self._tasks.pop(job_id, None)
 
     def status(self, job_id: str) -> RefreshReceipt:
         receipt = self._jobs.get(job_id)
@@ -159,6 +222,4 @@ class RefreshJobService:
         return self.status(job_id)
 
 
-refresh_job_service = RefreshJobService(
-    state_path=app_paths.data_dir / "refresh_jobs.sqlite3"
-)
+refresh_job_service = RefreshJobService(state_path=app_paths.data_dir / "refresh_jobs.sqlite3")
