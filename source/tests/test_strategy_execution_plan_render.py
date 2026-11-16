@@ -91,10 +91,38 @@ def _full_model() -> dict:
                 "max_allowed": 3,
                 "binding_constraint": "risk_budget",
                 "levels": [
-                    {"leverage": 1, "stop_margin_impact_pct": 3.03, "one_atr_margin_impact_pct": None, "liquidation_buffer_pct": 96.97, "allowed": True, "block_reason": ""},
-                    {"leverage": 2, "stop_margin_impact_pct": 6.06, "one_atr_margin_impact_pct": None, "liquidation_buffer_pct": 46.97, "allowed": True, "block_reason": ""},
-                    {"leverage": 3, "stop_margin_impact_pct": 9.09, "one_atr_margin_impact_pct": None, "liquidation_buffer_pct": 30.3, "allowed": True, "block_reason": ""},
-                    {"leverage": 5, "stop_margin_impact_pct": 15.15, "one_atr_margin_impact_pct": None, "liquidation_buffer_pct": 16.97, "allowed": False, "block_reason": "止损冲击 15.15% 超出单笔风险预算 15.00%"},
+                    {
+                        "leverage": 1,
+                        "stop_margin_impact_pct": 3.03,
+                        "one_atr_margin_impact_pct": None,
+                        "liquidation_buffer_pct": 96.97,
+                        "allowed": True,
+                        "block_reason": "",
+                    },
+                    {
+                        "leverage": 2,
+                        "stop_margin_impact_pct": 6.06,
+                        "one_atr_margin_impact_pct": None,
+                        "liquidation_buffer_pct": 46.97,
+                        "allowed": True,
+                        "block_reason": "",
+                    },
+                    {
+                        "leverage": 3,
+                        "stop_margin_impact_pct": 9.09,
+                        "one_atr_margin_impact_pct": None,
+                        "liquidation_buffer_pct": 30.3,
+                        "allowed": True,
+                        "block_reason": "",
+                    },
+                    {
+                        "leverage": 5,
+                        "stop_margin_impact_pct": 15.15,
+                        "one_atr_margin_impact_pct": None,
+                        "liquidation_buffer_pct": 16.97,
+                        "allowed": False,
+                        "block_reason": "止损冲击 15.15% 超出单笔风险预算 15.00%",
+                    },
                 ],
             },
         },
@@ -192,12 +220,11 @@ def test_render_execution_plan_primary_renders_as_card_not_table_row() -> None:
     out = _run_renderer(_full_model())
     html = out["html"]
     assert 'class="strategy-primary-plan-card"' in html, (
-        "primary plan must render as a dedicated card, not as a row in the "
-        "legacy 11-column table"
+        "primary plan must render as a dedicated card, not as a row in the legacy 11-column table"
     )
     # The primary card must include the 6 detail labels.
     card_start = html.index('<div class="strategy-primary-plan-card">')
-    card_block = html[card_start: html.index("</dl>", card_start) + len("</dl>")]
+    card_block = html[card_start : html.index("</dl>", card_start) + len("</dl>")]
     for label in (
         "执行价 / 限价区间",
         "止损",
@@ -225,13 +252,14 @@ def test_render_execution_plan_secondary_table_is_collapsed_and_keeps_eleven_col
     assert "其他计划" in html, "secondary plans block must keep the 折叠 summary"
     # Inside the secondary table the legacy 11 columns remain (per-plan
     # distinct labels).
-    assert '<th>计划</th>' in html, (
+    assert "<th>计划</th>" in html, (
         "secondary table must keep the legacy 计划 column for per-plan rows"
     )
-    assert '<th>订单类型</th>' in html
-    assert '<th>交易级别</th>' in html
-    assert '<th>方向</th>' in html
-    assert '<th>杠杆</th>' in html
+    assert "<th>订单类型</th>" in html
+    assert "<th>交易级别</th>" in html
+    assert "<th>方向</th>" in html
+    assert "<th>杠杆</th>" in html
+
 
 def test_render_execution_plan_shows_per_leverage_sizing_table() -> None:
     out = _run_renderer(_full_model())
