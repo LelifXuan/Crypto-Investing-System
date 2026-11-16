@@ -95,6 +95,12 @@
 
 ## 六、验证工作流（强制）
 
+**2026-10-25执行口径：按改动风险验收，不按会话全量验收。** 完整分级以
+`docs/engineering-guidelines.md`「本地与CI门禁」为准。文案/局部UI默认静态检查、相关pytest
+及必要的目标页面检查；单页修复不自动升级为全站。共享基础设施、数据库与核心推理/财务
+改动，以及合并/发布和跨模块整体验收才触发完整门禁。下文历史命令不能被解释为每次编辑
+或每个会话必须跑全量；已有基线与增量结果必须如实区分，禁止少测却声称全量通过。
+
 每次修复完成后，必须执行以下验证步骤，**绝对禁止未经验证即汇报完成**：
 
 ### 验证流程
@@ -109,7 +115,7 @@
    - 测试 direct + proxy 两种路径
 
 3. **运行相关测试**
-   - `python -m pytest tests/` 运行对应模块测试
+   - `python -m pytest -q tests/<受影响模块>`；满足全量触发条件时才使用 `tests/`
    - 确认全部通过，不忽略任何失败
 
 4. **日志验证（涉及后台 worker / 数据抓取时必须）**
@@ -142,7 +148,7 @@
 
 1. `node --check <每个改动的 JS 文件>`
 2. `python -c "import py_compile; py_compile.compile('<file>', doraise=True)"`
-3. `python -m pytest tests/ -q`（或相关测试模块）
+3. `python -m pytest -q tests/<相关测试模块>`（按工程规范分级，非默认全量）
 4. **架构/工作流/推理改动**:额外跑 `python tests/verify_pages.py --pages <受影响>`
 5. **全部通过后再汇报**，不得跳过验证步骤
 
@@ -229,8 +235,8 @@ with sync_playwright() as p:
 | **推理模块** | `terminal_summary_engine`、`monitoring_dashboard`、`strategy_signal`、`alerts_bundle`、知识百科 catalog | ✓ | **✓ (必)** + 实地数据流过 |
 | **跨页 fetch / 多 endpoint 并行** | `pages/strategy` 用 `Promise.allSettled` 拉 `/strategy/unified` + `/monitoring/dashboard` + `/btc-derivatives/dashboard` + `/monitoring/macro-overview` | ✓ | **✓ (必)** + 4/4 失败兜底 + 数据源状态小卡渲染 |
 
-**作用域(scope)选择规则** —— 不跑全 9 页,只跑真正会受影响的:
-- 改了 `main.js` / `core/*.js` / `templates/page.html` → 跑全 9 页(共享依赖)
+**作用域(scope)选择规则** —— 只跑真正会受影响的；pytest范围按工程规范的风险表选择：
+- 改了 `main.js` / `core/*.js` / `templates/page.html` 的共享行为 → 跑全站(共享依赖)
 - 改了某一个 `pages/<name>.js` → 只跑 `--pages <name>` + 它跳过去的目的地
 - 改了 `terminal_summary_engine` / 推理 service → 跑 monitoring + alerts + strategy(消费方)
 - 小文本 / CSS → 不需要跑
@@ -252,35 +258,38 @@ with sync_playwright() as p:
 | 墙位迁移图与期限矩阵割裂 | 标准到期日期限矩阵（6 行）与关键行权价迁移图（180D 历史折线）割裂在不同视图,用户无法对照 | 图表只展示历史线,标准到期日的 PUT WALL / MAX PAIN / CALL WALL 没在图上呈现 | 新增 `expiryAnchors` Chart.js 插件,`buildMaturityExpiryAnchors()` 从 maturity_ladder 派生垂直虚线 + 3 个圆点;`key_levels_history` `span: 6 → 12` 独占整行 |
 | 期限矩阵 wall cell 视觉权重平等 | `$60,000` 与 `未形成有效墙` 两类信息块占据一样字号 / 颜色,用户扫不到主结论 | 容器只有 `is-effective` / `is-insufficient` class,没有 CSS 区分 | 新增 `.btc-wall-cell` 基础 + `.is-effective`（16px / ink / 青绿 border-top） / `.is-insufficient`（13px / muted / dashed border / opacity 0.86）两个变体;`<b>` 字号差 ≥ 2px,静态守卫 |
 | 现价表单 HTML5 校验误报 | 系统自动导入的 `65226.17` 触发"请输入有效值。两个最接近的有效值分别为 65226 和 65227"原生警告 | `<input type="number">` 默认 `step=1`,但 spot_price 是浮点,浏览器把任何小数都视为"非整数步" | 在 spot_price 输入加 `step="any"`;`tests/test_btc_hedge_form_input_step.py` 静态守卫 |
-| **架构重组后 6 页报错未发现** | 用户报告 market-events、ashare-etf 等页面报错,但之前声称"全部正常" | **1)** 只用 curl 检查 HTTP 200,未用 Playwright 渲染; **2)** 用户报告 A 页只修 A 页,不检查 B/C/D 页; **3)** 修复后不跑全量 verify_pages | **绝对禁止 curl-only 验证。架构/路由改动后必须 `verify_pages.py` 全量(冷启动+SPA)。修复任何一页后必须重跑全量。** |
+| **架构重组后 6 页报错未发现** | 用户报告 market-events、ashare-etf 等页面报错,但之前声称"全部正常" | 共享架构变化只检查HTTP状态，遗漏消费者与实际渲染 | **禁止curl-only验证。共享架构/路由变化跑全站冷启动+SPA；局部修复验证受影响页面与目的地，不泛化为任何页面修改均全量。** |
 | 全站原生 `<select>` 视觉割裂 | 浏览器 Chrome 下拉出现 90 年代白底蓝条选中态,与"冷白半透明 + 青绿"系统语言不一致 | `<select>` 弹层由浏览器渲染,CSS 无法控制;过去只关心控件本身,忽略弹层 | 全站统一使用 `app/static/ui/dropdown.js` 的 `mountDropdown` 组件;`tests/test_no_native_select_remaining.py` 静态守卫禁止任何 `<select` 字面量回归;Playwright 烟雾测试确认弹层渲染 |
 
 ### 六.4 修复后验证规则（强制）
 
-**修复一个页面的 bug 后,必须重跑全量 `verify_pages.py`,不是只跑那一页。** 原因:SPA 路由、共享依赖 (`main.js`/`core/*.js`)、静态资源路径的改动会影响所有页面。
+**验证范围由改动依赖决定。** 单页bug、卡片删除、显示名称与局部样式不自动触发全站回归；
+共享SPA路由、模块加载、入口模板与静态资源路径变化会影响全站，必须扩大验证。
 
 ```
-# ❌ 错误:只验证刚修的那一页
-python tests/verify_pages.py --pages ashare-etf --skip-spa
+# 局部页面变化：覆盖该页冷启动及SPA，必要时加入跳转目的地
+python tests/verify_pages.py --pages ashare-etf
 
-# ✅ 正确:全量验证
+# 共享页面基础设施变化：全站验证
 python tests/verify_pages.py
 ```
 
-**任何涉及以下改动的任务,完成后必须全量 verify_pages:**
+**以下共享行为改动必须全站verify_pages（纯文案/注释不因文件路径自动升级）：**
 - `main.js` / `core/*.js` / `templates/page.html`
 - `app/api/router.py` (路由注册)
 - `app/core/paths.py` (静态资源路径)
 - 文件重命名/目录结构调整
 - 删除任何 `pages/*.js` 或 `endpoints/*.py`
 
-**如果 verify_pages 有任何 FAIL,任务未完成。** 不允许以"可能是缓存"为理由跳过。
+**选定作用域的相关门禁有FAIL时不得宣称该范围完成。** 无关既有失败单独留证，不阻塞其他
+独立优化；不能以“可能是缓存”跳过真实回归，合并/发布仍需完整门禁通过。
 
 ### 六.5 压力测试门禁(2026-08-11 新增)
 
 **普通 verify_pages 无法发现卡顿问题** — 每次加载后等 3-5 秒,完全没模拟真实用户的快速操作。
 
-以下页面必须做压力测试(改了对应代码时):
+以下页面涉及请求并发、快速交互或渲染性能变化时必须做对应页压力测试；仅文案、显示名称
+或静态样式调整不因位于这些页面而自动触发压力测试：
 
 | 页面 | 操作 | 已知问题 |
 |------|------|----------|
@@ -360,7 +369,7 @@ pre-commit install
 | 形态/技术指标/AI 策略页改动 → stress_test PASS | CI browser-gates | **必** |
 | pre-commit 已 `install`（本地） | 开发者首次 clone 后必做 | **必** |
 
-**缺任一项不予合并**——与 §六.4 全量 verify_pages 规则同级。
+**缺任一项不予合并**。这是合并门禁，不是每个会话或局部编辑的默认本地验证范围。
 
 #### 4. AI agent 协作约束
 
@@ -372,12 +381,13 @@ pre-commit install
   0 错后才允许报告"完成"。
 - 涉及 `main.js` / `core/*.js` / `templates/page.html` / `app/api/router.py` /
   `app/core/paths.py` / 任何 `pages/*.js` / `endpoints/*.py` 删除或重命名的改动，
-  agent 必须**额外**跑 `python tests/verify_pages.py` 全量并报告结果。
+  发生共享行为或依赖变化时，agent 必须**额外**跑全站 `verify_pages.py` 并报告结果；
+  纯文字/注释调整及单页局部行为按工程规范选择相关范围。
 - agent 不允许执行 `git commit --no-verify` 或删除 pre-commit hook 绕过门禁。
 
 #### 5. 与现有规则的关系
 
-本节与 §六.1（实例检查门禁）、§六.4（修复后全量验证）、§十一.7（改动范围 ruff 0）同级。
+本节与 §六.1（实例检查门禁）、§六.4（按影响范围验证）、§十一.7（改动范围 ruff 0）同级。
 **任何变更 AGENTS.md §六 / §十一的尝试，必须在 PR 描述里写明理由并请求 review**。
 
 ### 错误处理原则
@@ -450,7 +460,7 @@ pre-commit install
 ## 十一、本轮复盘新增门禁
 
 1. 运行依赖浏览器的 pytest 前，先确认 `127.0.0.1:8002` 后端已启动；否则连接拒绝不是功能回归，但整轮测试仍会失败。
-2. 架构或工作流修改后，最终一次全量 pytest 与最终一次 `verify_pages.py` 都必须基于同一版代码；中途修复后要重跑受影响门禁。
+2. 本次要求的门禁对应被测代码版本；整体验收时全量pytest与浏览器验证须覆盖当前应用代码。局部修正只重跑受影响门禁并记录基线/增量；共享依赖变化使旧基线失效时才补跑全量，不把旧结果冒称新版本全量。
 3. warming shell 应立即渲染为稳定页面结构，不要复用会被实例检查判定为“仍在 loading”的通用 loading class。
 4. 页面截图不能只看首屏 shell。新增卡片或跨页数据时，必须等待 API settle 后检查目标 selector，并保存能看到目标区域的截图。**必须 `fullPage: true` 截取整个页面**，特别是图表 canvas、策略面板、底部数据区域。有抽拉/折叠/抽屉的页面（如 AI 策略的 `page-guide-fab`），截图前必须展开。
 5. 最新日志门禁只检查本轮新进程生成的日志；旧验证日志应归档，不得把历史锁错误误判为当前结果，也不得通过删除日志掩盖新错误。

@@ -1,0 +1,322 @@
+{
+  "date": "2026-10-14",
+  "scope": "11 个页面的数据缓存、展示开关、原文更新、失效竞态与刷新失败降级；源代码审查加针对性浏览器与全站门禁；追加翻译吞吐、积压扫描和历史词典降级检查",
+  "baseline": {
+    "database_access": "本地运行库只读查询；验证使用精简快照库和独立空库",
+    "market_events": 822,
+    "payload_translated": 532,
+    "payload_pending": 290,
+    "translation_text_cache": 0,
+    "market_event_translation_map": 0,
+    "translation_cache": 0,
+    "interpretation": "并非完全没有持久化译文：532 条译文在事件 payload 中。文本缓存表未接入，前端关闭翻译后替换列表，以及同步覆盖 payload，导致缓存不能稳定复用。",
+    "events": 822,
+    "legacy_glossary_events": 12,
+    "legacy_glossary_fields": 12
+  },
+  "findings": [
+    {
+      "id": "C01",
+      "issue": "关闭翻译后的原文响应替换译文列表；再次开启主动请求重新翻译",
+      "fix": "开关只重绘本地列表；按事件 ID 和原文内容保留译文；缺失译文才读取并跟踪后台任务",
+      "files": [
+        "source/app/static/pages/market_events.js"
+      ],
+      "tests": [
+        "test_events_translation_cache_browser.py"
+      ]
+    },
+    {
+      "id": "C02",
+      "issue": "已有 TranslationTextCache 和映射表未被 worker 使用；相同文本跨事件、跨 worker 重复调用服务",
+      "fix": "按 provider、源语言、目标语言、标准化原文哈希读写持久化片段缓存；批内共享同一片段任务；网络请求位于 writer lock 外",
+      "files": [
+        "source/app/workers/market_event_translation.py",
+        "source/app/services/translation/service.py",
+        "source/app/services/translation/cache.py"
+      ],
+      "tests": [
+        "test_translation_cache_lifecycle.py",
+        "test_translation_efficiency.py"
+      ]
+    },
+    {
+      "id": "C03",
+      "issue": "RSS 同步把未变原文的已完成翻译覆盖成 pending；翻译期间原文更新也可能被旧请求覆盖",
+      "fix": "仓储合并保留同一原文的完整译文；原文改变则失效；worker 发布前复核当前原文",
+      "files": [
+        "source/app/repositories/market_repository.py",
+        "source/app/services/market_events_feed.py",
+        "source/app/services/translation/payload.py",
+        "source/app/workers/market_event_translation.py"
+      ],
+      "tests": [
+        "test_translation_cache_lifecycle.py"
+      ]
+    },
+    {
+      "id": "C04",
+      "issue": "翻译服务错误被部分词汇替换掩盖，并错误标记为成功；全局队列未清空时已完成译文也不展示",
+      "fix": "明确记录 error 和重试时间；不把原文缓存成成功译文；逐条读取可见结果；完成、错误或离页后停止轮询；识别与旧词典算法完全一致的半译文，重新入队；只读视图标记 pending，不篡改存储原文或把旧错误译文当作完整缓存",
+      "files": [
+        "source/app/services/translation/service.py",
+        "source/app/static/pages/market_events.js",
+        "source/app/services/translation/normalizer.py",
+        "source/app/services/translation/payload.py",
+        "source/app/services/translation/cache.py",
+        "source/app/api/v1/endpoints/market_events.py"
+      ],
+      "tests": [
+        "test_translation_cache_lifecycle.py",
+        "test_events_translation_cache_browser.py"
+      ]
+    },
+    {
+      "id": "C05",
+      "issue": "共享前端缓存失效后，旧请求仍可回填；旧请求清理会移除新请求的去重记录",
+      "fix": "以请求版本阻止失效和被替代的响应发布缓存；仅清理自身任务",
+      "files": [
+        "source/app/static/core/api.js"
+      ],
+      "tests": [
+        "test_shared_cache_lifecycle.py"
+      ]
+    },
+    {
+      "id": "C06",
+      "issue": "SharedQueryCache 一个等待方取消会取消共享计算；失效、clear 或 set 之后旧计算仍可能写回",
+      "fix": "shield 共享生产任务；发布 token 校验；仅清理自身任务；独立返回副本",
+      "files": [
+        "source/app/cache/shared_query_cache.py"
+      ],
+      "tests": [
+        "test_shared_cache_lifecycle.py"
+      ]
+    },
+    {
+      "id": "C07",
+      "issue": "指标序列缓存仅包含末根 K 线时间，不区分窗口和同时间行情修订；内存结果可被调用者修改",
+      "fix": "把窗口完整时间、high、low、close、volume 哈希纳入持久化键；内存键隔离数据库；返回深拷贝并限制内存条数",
+      "files": [
+        "source/app/services/computed_dataset_cache.py"
+      ],
+      "tests": [
+        "test_indicator_cache_identity.py"
+      ]
+    },
+    {
+      "id": "C08",
+      "issue": "通用预计算和旧 StrategySignal 失败会把已发布有效快照覆盖为空 payload",
+      "fix": "保留 ready 的 last-known-good；任务错误单独报告；数据库事务错误继续交给 owner 回滚",
+      "files": [
+        "source/app/services/precompute.py",
+        "source/app/services/strategy_signal/service.py"
+      ],
+      "tests": [
+        "test_precompute.py",
+        "test_shared_cache_lifecycle.py"
+      ]
+    },
+    {
+      "id": "C09",
+      "issue": "解锁日历失败覆盖有效日历并续期空缓存；慢日历延迟独立信息流展示",
+      "fix": "保留旧日历并标注 stale；失败不更新成功时间；新闻先显示，独立跟踪翻译",
+      "files": [
+        "source/app/static/pages/market_events.js"
+      ],
+      "tests": [
+        "test_events_translation_cache_browser.py"
+      ]
+    },
+    {
+      "id": "C10",
+      "issue": "冻结按钮只改 DOM，翻译视图重绘会还原冻结外观",
+      "fix": "成功写入后更新本地列表，失效后续读取缓存；渲染指纹包含冻结状态",
+      "files": [
+        "source/app/static/pages/market_events.js"
+      ],
+      "tests": [
+        "test_events_translation_cache_browser.py"
+      ]
+    },
+    {
+      "id": "C11",
+      "issue": "每条新闻标题/摘要各发单句请求；每批 12 条，空队列先等 10 秒才扫描，且只扫描最新约 36 条；展示最多再等 3 秒",
+      "fix": "缓存命中优先；去重缺失文本后按小于 6000 字符、最多 40 段请求 TextTranslateBatch；仅对不支持批量的错误回退单句；分页扫描全部积压，空闲时才等待，无进展时退避；前端活跃任务每 1 秒读取已完成结果，保留两分钟总跟踪上限",
+      "files": [
+        "source/app/services/translation/providers/tencent.py",
+        "source/app/services/translation/service.py",
+        "source/app/workers/market_event_translation.py",
+        "source/app/repositories/market_repository.py",
+        "source/app/static/pages/market_events.js"
+      ],
+      "tests": [
+        "test_translation_batch_pipeline.py",
+        "test_events_translation_cache_browser.py"
+      ]
+    }
+  ],
+  "page_review": [
+    {
+      "page": "市场事件",
+      "cache": "事件 payload + 新接入片段持久化缓存；信息流 HTTP TTL 5/30 秒；日历 60 秒",
+      "result": "修复 C01–C05、C09、C10；开关、部分完成、切页、重载、断网和原文修订有浏览器回归"
+    },
+    {
+      "page": "监控总览",
+      "cache": "已发布页面快照 + HTTP TTL 20 秒",
+      "result": "展开收起复用当前数据，浏览器断言不增加 dashboard 请求；共享失效及快照失败保护适用"
+    },
+    {
+      "page": "宏观日历",
+      "cache": "全日历 HTTP TTL 300 秒",
+      "result": "展开及前后月切换复用全日历，浏览器断言不增加日历请求"
+    },
+    {
+      "page": "技术指标",
+      "cache": "指标序列内存/数据库、分析快照及独立 5 分钟标记价刷新",
+      "result": "修复 C07：同末根时间不同窗口、行情修订、调用方修改、数据库切换有回归；价格按原刷新周期更新"
+    },
+    {
+      "page": "形态结构",
+      "cache": "按标的/周期的页面及结构快照；过滤器本地渲染",
+      "result": "系统、置信度、视图过滤不增加 bundle 请求；共享快照失败保护适用"
+    },
+    {
+      "page": "BTC 衍生品",
+      "cache": "参数化 dashboard HTTP TTL 20 秒及服务端数据缓存",
+      "result": "保护计划展开收起不增加 dashboard 请求；参数修改仍按新输入计算"
+    },
+    {
+      "page": "AI 策略",
+      "cache": "canonical Workbench 快照；unified HTTP TTL 30 秒；bundle TTL 随周期变化",
+      "result": "普通读取不 force 重算；明确刷新与 bypass 读取分开；修复旧策略异常覆盖 LKG"
+    },
+    {
+      "page": "A 股 ETF",
+      "cache": "目录、报价 LKG 与历史缓存；报价 HTTP TTL 10 秒",
+      "result": "展示复用现有报价；修改再平衡输入是新计算，不盲目复用旧决策"
+    },
+    {
+      "page": "黄金配置",
+      "cache": "Workbench 快照；图表按 snapshot_id 缓存；HTTP TTL 8 秒",
+      "result": "图表和快照身份绑定；配置保存与显式刷新保留其业务动作；共享请求保护适用"
+    },
+    {
+      "page": "预警中心",
+      "cache": "alerts 事件及 bundle HTTP TTL 20 秒",
+      "result": "共享查询失效、取消保护适用；全站页面门禁覆盖加载与切页"
+    },
+    {
+      "page": "知识百科",
+      "cache": "静态 catalog 与本地过滤",
+      "result": "无需远端翻译或策略计算；作为事件页离开再返回的回归目的地"
+    }
+  ],
+  "design_rule": "纯展示开关不清除已获取的数据；原文、参数、版本改变才使相关结果失效；暂时失败不发布空成功，不覆盖 last-known-good。规则写入 docs/engineering-guidelines.md。",
+  "verification": {
+    "browser_engine": "Python Playwright Chromium；本会话没有 Browser 插件，沿用项目 Playwright 门禁",
+    "desktop_viewport": "2560x1440；fullPage 截图",
+    "mobile_viewport": "390x844；补充截图与水平溢出检查",
+    "targeted": "140 passed（包含 cache lifecycle、batch pipeline 和 frontend resilience）",
+    "actual_provider": "Tencent direct 和 proxy 均成功；source/.env 正常启动上下文",
+    "actual_pipeline": "两个公开样本文本仅调用服务 2 次；数据库重连、新建 worker 后复用相同摘要；已有完成事件再次运行调用 0 次；持久化 2 个文本片段、3 个字段映射",
+    "actual_browser": "真实 API，无路由 fixture；连续 6 次关闭/开启译文新增 feed GET 0、翻译 POST 0；整页重载仍显示译文。另开独立浏览器 context 以关闭翻译冷启动后，首次开启仅多一次数据库读取 GET、翻译 POST 0。pageerror 0。",
+    "full_gates": {
+      "ruff_maintained": "0 errors: source/app, source/tests, source/scripts",
+      "ruff_changed": "0 errors; changed Python files formatted",
+      "python": "py_compile changed Python files; full compileall and import smoke passed",
+      "javascript": "node --check: all 62 maintained JavaScript files passed",
+      "pytest": {
+        "passed": 2474,
+        "skipped": 3,
+        "failed": 0
+      },
+      "verify_pages": {
+        "cold_passed": 11,
+        "spa_passed": 10,
+        "failed": 0,
+        "viewport": "2560x1440"
+      },
+      "stress": {
+        "passed": 8,
+        "failed": 0,
+        "fixtures": true
+      },
+      "source_consistency": "748 maintained source hashes unchanged throughout final checks",
+      "cleanup": "Owned processes stopped; compact database + WAL/SHM runtime removed; port 8003 released",
+      "evidence": "C:/Users/h2278/AppData/Local/Temp/cis-cache-audit-20261014/all-final4-batch",
+      "actual_pipeline_evidence": "C:/Users/h2278/AppData/Local/Temp/cis-cache-audit-20261014/live-proof5-batch"
+    },
+    "evidence_root": "C:/Users/h2278/AppData/Local/Temp/cis-cache-audit-20261014",
+    "new_process_logs": {
+      "database_is_locked": 0,
+      "http_5xx": 0,
+      "application_ERROR_lines": 0,
+      "windows_proactor_peer_resets": 11,
+      "note": "Traceback 均来自 Windows asyncio Proactor 在浏览器关闭连接时的 WinError 10054 回调；原日志保留。实际翻译链路日志包含两次 provider 200、持久化及重连命中证明。"
+    }
+  },
+  "limits": [
+    "未对 822 条生产事件批量重译或批量回填；原库只读审查，已有 532 条译文可继续保留复用。",
+    "原文或目标语言变化、首次缺失译文需要真实翻译；翻译服务失败会明确记录错误并依照重试时间重试。",
+    "针对性浏览器缓存断言覆盖列出的展示控制；其余页面采用源代码审查、已有浏览器测试和全站门禁，不能据此保证未来新增卡片的所有状态。",
+    "本轮专用临时后端和精简数据库在验证后回收；源码变更需要由用户管理的应用实例加载。"
+  ],
+  "modified_files": [
+    "docs/cache-audit-20261014.json",
+    "docs/engineering-guidelines.md",
+    "source/app/api/v1/endpoints/market_events.py",
+    "source/app/cache/shared_query_cache.py",
+    "source/app/repositories/market_repository.py",
+    "source/app/services/computed_dataset_cache.py",
+    "source/app/services/market_events_feed.py",
+    "source/app/services/precompute.py",
+    "source/app/services/strategy_signal/service.py",
+    "source/app/services/translation/cache.py",
+    "source/app/services/translation/normalizer.py",
+    "source/app/services/translation/payload.py",
+    "source/app/services/translation/providers/tencent.py",
+    "source/app/services/translation/service.py",
+    "source/app/static/core/api.js",
+    "source/app/static/pages/market_events.js",
+    "source/app/workers/market_event_translation.py",
+    "source/tests/test_cache_local_views_browser.py",
+    "source/tests/test_events_translation_cache_browser.py",
+    "source/tests/test_indicator_cache_identity.py",
+    "source/tests/test_precompute.py",
+    "source/tests/test_shared_cache_lifecycle.py",
+    "source/tests/test_translation_batch_pipeline.py",
+    "source/tests/test_translation_cache_lifecycle.py"
+  ],
+  "status": "fixed_and_verified",
+  "verified_at_utc": "2026-10-14T07:46:23.319078+00:00",
+  "translation_performance": {
+    "previous_workflow": "RSS -> 入库 -> FIFO 去重队列 -> 12 条/批、4 事件并行 -> 标题摘要分别 TextTranslate -> 整批入库 -> 3 秒轮询；空队列等待 10 秒后才扫积压",
+    "updated_workflow": "RSS -> 入库 -> 已排队任务/分页积压 -> 持久缓存 -> 对唯一缺失片段批量请求 -> 短事务发布 -> 1 秒读取完成结果",
+    "credentials": "现有腾讯凭据足够；direct 和 proxy 的 TextTranslateBatch 均 HTTP 200，无需新增 Key",
+    "batch_probe": "2 段文本 direct 0.709 秒、proxy 0.692 秒；24 段/12 新闻真实 worker 一次请求、落库 1.922 秒（初次测量，最终证据另列）",
+    "quota": "保留 0.22 秒请求间隔，约 4.5 请求/秒；批量减少请求数，不提高频率或承诺等比例延迟改善",
+    "legacy_invalid_translations": 12,
+    "primary_references": [
+      "https://main.qcloudimg.com/raw/document/product/pdf/551_7376_cn.pdf",
+      "https://cloud.tencent.com/document/api/551/17231"
+    ],
+    "compatibility_note": "2026 官方更新记录已移除旧文本接口文档条目，但本账号的单句和批量接口均实测可用。仅批量不支持时回退单句；若两者均不可用，需重新评估服务开通或迁移，换同用途 Key 本身不能解决工作流延迟。",
+    "final_actual_worker": {
+      "status": "passed",
+      "events": 12,
+      "unique_segments": 24,
+      "actual_http_requests": 1,
+      "action": "TextTranslateBatch",
+      "worker_total_seconds": 1.593,
+      "field_mappings": 24,
+      "restart_cache_hit_http_requests": 0,
+      "previous_single_request_dispatch_lower_bound_seconds": 5.06,
+      "comparison_note": "Old dispatch lower bound excludes network and idle waits; no claim of equal speedup for all workloads.",
+      "real_api_translated_records": 12,
+      "rendered_translated_cards": 12,
+      "page_errors": []
+    }
+  }
+}
