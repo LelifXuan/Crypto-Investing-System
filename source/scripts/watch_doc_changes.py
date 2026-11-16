@@ -20,7 +20,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BASELINE = REPO / "reports" / "doc-watch" / "baseline.json"
 
-WATCHED = [
+# 关键规范文档：变更即可能影响已完成实现，需逐条提取 A/B/C/D 类要求。
+PRIORITY = [
     "AGENTS.md",
     "README.md",
     "CHANGELOG.md",
@@ -32,9 +33,26 @@ WATCHED = [
     "docs/engineering-guidelines.md",
     "docs/design-guidelines.md",
     "docs/tech-debt-backlog.md",
-    "docs/trading-workspace-p00-freeze-20261116.md",
-    "docs/trading-workspace-p00-inventory-20261116.md",
 ]
+
+
+def _discover() -> list[str]:
+    """全量发现：根目录 *.md + docs/**/*.md。
+
+    2026-11-17 修正（监测代理发现）：原范围只有 13 个规范文档，漏掉了
+    docs/execution/ 下的状态卡与新增审计报告——而 Codex 侧实际也在改那些文件。
+    只盯规范文档会错过「工作包状态推进/新增审计结论」这类需要跟进的变更。
+    """
+    found: list[str] = []
+    for pattern in ("*.md", "docs/**/*.md"):
+        for path in sorted(REPO.glob(pattern)):
+            rel = path.relative_to(REPO).as_posix()
+            if rel.startswith(("dist/", "reports/", "runtime", "source/runtime")):
+                continue
+            found.append(rel)
+    # 关键文档排在前面，便于输出时优先呈现
+    priority_set = set(PRIORITY)
+    return sorted(set(found), key=lambda rel: (rel not in priority_set, rel))
 
 
 def _digest(path: Path) -> str | None:
@@ -45,7 +63,7 @@ def _digest(path: Path) -> str | None:
 
 def _snapshot() -> dict[str, dict[str, object]]:
     out: dict[str, dict[str, object]] = {}
-    for rel in WATCHED:
+    for rel in _discover():
         path = REPO / rel
         if not path.exists():
             out[rel] = {"sha256": None, "missing": True}

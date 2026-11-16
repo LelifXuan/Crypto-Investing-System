@@ -75,7 +75,15 @@ def _profile_for(market: str, horizon: str):
 def _structure_input() -> tuple[str, list[dict[str, Any]]]:
     """结构输入占位：明确返回 mixed + 空结构位。
 
-    A03 结构服务接线属 P02.2；在此之前不得用默认趋势/摆动点造机会。
+    P02.2 已交付 ``structure_bridge``（摆动帧 → StructureContext），但端点侧仍需
+    把已收盘 K 线装配成 ``ResearchHistory``（含 series 身份/duration/来源/received_at）
+    才能调用 ``build_swing_frame``。该装配依赖 P01.3 的来源登记与 P01.4 的发布身份，
+    尚未完成——因此这里**如实**返回未确认结构，让 setups 输出「结构未确认、无候选」，
+    绝不用默认趋势或摆动点造机会（AGENTS §九.1：冷缓存不是市场结论）。
+
+    接线完成时替换本函数为 ``build_swing_frame(history, ...)`` 调用并把返回值作为
+    ``evaluate_workspace(swing_frame=...)`` 传入；服务层已支持该路径
+    （``structure_source`` 会变为 ``swing_bridge``）。
     """
     return "mixed", []
 
@@ -239,6 +247,9 @@ async def read_workspace_versions(
                 "weekly": crypto_ready,
                 "daily": crypto_ready,
                 "h4": crypto_ready,
+                # P02.2 桥接已交付但端点尚未装配 ResearchHistory：结构恒为未确认，
+                # 因此机会只能来自「结构未确认」以外的证据路径（当前无）。
+                "structure_source": "unconfirmed",
                 **({"reason": crypto_reason} if crypto_reason else {}),
             },
             "traditional": {
