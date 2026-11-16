@@ -183,13 +183,50 @@ function rollingStd(values, period) {
 
 function rsi(values, period = 14) { return referenceRsi(values,period); }
 
+// 2026-11-16（证据与事件页审查 P1-1）：全平盘输入下 EMA 差值的浮点残差
+// （~2e-10）曾被当作有效动量，MACD 图渲染出 2.0e-10 量级的科学计数法刻度，
+// 用户会误读为有效读数。修法与 RSI「无涨跌则不定义」同源：先按相对价格
+// 尺度把不可判别的残差归零，再由既有空态逻辑接管。
+// 阈值口径：MACD_NOISE_RELATIVE_TOLERANCE × 收盘价绝对值均值——相对口径
+// 避免高/低价标的阈值失配；版本化以便调参留痕。
+const MACD_NOISE_RELATIVE_TOLERANCE = 1e-9;
+const MACD_NOISE_VERSION = "analysis-macd-noise-v1";
+
+/**
+ * MACD 是否含可判别信号：任一时间点 |柱|、|线| 或 |信号| 非零即视为有信号。
+ * 归零后全为 0 ⇒ 无判别力，调用方应渲染空态而非贴零刻度。
+ */
+function macdHasSignal(macdValues) {
+  const series = [
+    macdValues?.hist || [],
+    macdValues?.line || [],
+    macdValues?.signal || [],
+  ];
+  return series.some((values) => values.some((value) => Number.isFinite(value) && value !== 0));
+}
+
+function denyIndistinguishable(values, tolerance) {
+  return values.map((value) => (
+    Number.isFinite(value) && Math.abs(value) <= tolerance ? 0 : value
+  ));
+}
+
 function macd(values) {
   const fast = ema(values, 12);
   const slow = ema(values, 26);
   const line = fast.map((value, index) => value - slow[index]);
   const signal = ema(line, 9);
   const hist = line.map((value, index) => value - signal[index]);
-  return { line, signal, hist };
+  const finiteCloses = values.filter(Number.isFinite);
+  const scale = finiteCloses.length
+    ? finiteCloses.reduce((sum, value) => sum + Math.abs(value), 0) / finiteCloses.length
+    : 0;
+  const tolerance = scale * MACD_NOISE_RELATIVE_TOLERANCE;
+  return {
+    line: denyIndistinguishable(line, tolerance),
+    signal: denyIndistinguishable(signal, tolerance),
+    hist: denyIndistinguishable(hist, tolerance),
+  };
 }
 
 function obv(closes, volumes) {
@@ -1374,12 +1411,16 @@ async function publishAnalysisBundle(bundle, token) {
     });
     const trendText = trendInterpretation(close, analysis.ema30.at(-1), analysis.ema60.at(-1), analysis.ema90.at(-1), analysis.trendSampleCount);
     const rsiText = rsiInterpretation(analysis.rsiValues.at(-1) ?? null);
-    const macdText = macdInterpretation(
-      analysis.macdValues.hist.at(-1) ?? null,
-      analysis.macdValues.line.at(-1) ?? null,
-      analysis.macdValues.signal.at(-1) ?? null,
-      analysis.macdValues.hist.at(-2) ?? null,
-    );
+    // 2026-11-16（审查 P1-1）：无判别力时不得把归零残差解释成「位于零轴」——
+    // 那是把「无读数」说成了「读数为零」，同属伪造结论。摘要与图表同步降级。
+    const macdText = macdHasSignal(analysis.macdValues)
+      ? macdInterpretation(
+        analysis.macdValues.hist.at(-1) ?? null,
+        analysis.macdValues.line.at(-1) ?? null,
+        analysis.macdValues.signal.at(-1) ?? null,
+        analysis.macdValues.hist.at(-2) ?? null,
+      )
+      : "MACD 基本不可用数据";
     const adxValue = analysis.adxValues.adxValues.at(-1) ?? null;
     const plusDiValue = analysis.adxValues.plusDi.at(-1) ?? null;
     const minusDiValue = analysis.adxValues.minusDi.at(-1) ?? null;
@@ -1587,19 +1628,31 @@ async function publishAnalysisBundle(bundle, token) {
         axisProfile: "volume",
         data: { labels, datasets: [barDataset("成交量", analysis.volumes, "rgba(184,146,74,0.7)")] },
       }],
-      ["analysis-macd", document.getElementById("analysis-macd-chart"), {
-        type: "bar",
-        axisProfile: "centeredZero",
-        data: {
-          labels,
-          datasets: [
-            barDataset("柱状图", analysis.macdValues.hist, analysis.macdValues.hist.map((value) => value >= 0 ? "rgba(124,155,138,0.55)" : "rgba(194,114,90,0.55)")),
-            lineDataset("MACD", analysis.macdValues.line, getSeriesColor("MACD"), { borderWidth: 2.0 }),
-            lineDataset("信号线", analysis.macdValues.signal, getSeriesColor("信号线"), { borderDash: [7, 4], borderWidth: 1.8 }),
-          ],
+      // 2026-11-16（审查 P1-1）：MACD 全部不可判别（全平盘归零后恒为 0）时
+      // 与 RSI 同款不出图——避免 2.0e-10 量级的贴零刻度被当成有效读数。
+      ...(macdHasSignal(analysis.macdValues) ? [[
+        "analysis-macd", document.getElementById("analysis-macd-chart"), {
+          type: "bar",
+          axisProfile: "centeredZero",
+          data: {
+            labels,
+            datasets: [
+              barDataset("柱状图", analysis.macdValues.hist, analysis.macdValues.hist.map((value) => value >= 0 ? "rgba(124,155,138,0.55)" : "rgba(194,114,90,0.55)")),
+              lineDataset("MACD", analysis.macdValues.line, getSeriesColor("MACD"), { borderWidth: 2.0 }),
+              lineDataset("信号线", analysis.macdValues.signal, getSeriesColor("信号线"), { borderDash: [7, 4], borderWidth: 1.8 }),
+            ],
+          },
         },
-      }],
+      ]] : []),
     ], token);
+    // 2026-11-16（审查 P1-1）：MACD 无判别力时不挂图，但画布不能留白——
+    // 在 wrap 内给出与 RSI 同款的明确空态文案。
+    if (!macdHasSignal(analysis.macdValues)) {
+      const macdWrap = document.querySelector("#analysis-macd-chart")?.closest(".chart-wrap");
+      if (macdWrap) {
+        macdWrap.innerHTML = '<div class="empty-state">MACD 基本不可用数据</div>';
+      }
+    }
     if (!isRunActive(token)) return { status: "aborted" };
     // Only degraded reads announce themselves. A healthy load renders no
     // banner at all: the charts, the mark price and the regime badge below
