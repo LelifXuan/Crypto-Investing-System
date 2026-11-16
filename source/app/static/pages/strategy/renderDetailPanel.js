@@ -3,7 +3,7 @@ import { escapeHtml, loadingState, errorState, formatDateTime } from "../../core
 import { api } from "../../core/api.js";
 import { renderEventWatch } from "./renderEventWatch.js?v=compact-v3";
 import { renderTimeframeFocus } from "./renderTimeframeFocus.js?v=period-v1";
-import { renderPeriodOpportunity } from "./renderPeriodOpportunity.js?v=period-v1";
+import { renderPeriodOpportunity } from "./renderPeriodOpportunity.js?v=period-v2";
 import { registerOverlay, LAYER, isTopOverlay } from "../../ui/overlayCoordinator.js";
 
 const helpers = {
@@ -122,6 +122,54 @@ function renderPendingDetail(model) {
   `;
 }
 
+// A6（2026-11-16 交易有效性审查 P2）：报价过期暂停的防抖守卫。
+//
+// 缺陷背景：price_valid_until 过期后 0ms 定时器正确 suspendPrice，但
+// automatic.readNow() 重读到仍声称 READY 的 payload 会先恢复「可按计划执行」
+// 再被下一定时器暂停（构造场景 ~0.85s 采样捕获到恢复窗口）。真实读路径
+// price_guard 不会以过期报价返回 READY payload，这里是执行读取路径上的
+// 防御纵深——渲染前把「时钟已过期却仍声称可执行」的计划直接改写为暂停态。
+//
+// 规则（对即将渲染的 model 生效，纯函数便于单测）：
+//   1. 时钟已过期（price_valid_until ≤ now）的可执行主张 → 改写 PRICE_STALE
+//      暂停视图，任何重读都不产生「可按计划执行」的恢复窗口；
+//   2. 防抖闩锁：一旦进入报价暂停态（priceSuspended），后续 payload 必须
+//      携带未来时钟才能恢复执行视图，缺失/过期时钟一律保持暂停；
+//   3. 无时钟且从未暂停的 payload 维持既有渲染行为（不含报价时钟的
+//      历史/构造 payload 不因本守卫改变表现）。
+function applyQuoteClockGuard(model, timeframe, priceSuspended, now = Date.now()) {
+  const period = model?.opportunity_decisions?.[timeframe];
+  if (!period) return { model, priceSuspended };
+  const executable = Boolean(period.levels_active)
+    && ["allow", "conditional"].includes(period.permission);
+  if (!executable) return { model, priceSuspended };
+  const expires = Date.parse(model?.price_valid_until || "");
+  const clockFuture = Number.isFinite(expires) && expires > now;
+  if (clockFuture) return { model, priceSuspended: false };
+  if (!priceSuspended && !Number.isFinite(expires)) return { model, priceSuspended };
+  return {
+    priceSuspended: true,
+    model: {
+      ...model,
+      price_freshness: "unavailable",
+      price_valid_until: null,
+      opportunity_decisions: {
+        ...model.opportunity_decisions,
+        [timeframe]: {
+          ...period,
+          status: "PRICE_STALE",
+          permission: "observe",
+          levels_active: false,
+          primary_reason: {
+            code: "PRICE_STALE",
+            message: "实时价格已过期，暂停执行并等待最新报价。",
+          },
+        },
+      },
+    },
+  };
+}
+
 /**
  * Open the slide-in detail panel for a specific instrument+timeframe.
  * @param {string} instrumentId
@@ -210,6 +258,8 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   let initialReadPending = true;
   let refreshTimer = null;
   let priceExpiryTimer = null;
+  // A6 防抖闩锁：报价暂停后必须见到未来时钟才恢复执行视图。
+  let priceSuspended = false;
   let jobPollBusy = false;
   let refreshNoteTimer = null;
   let awaitingPublication = false;
@@ -262,6 +312,8 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   function suspendPrice(message) {
     const period = lastModel?.opportunity_decisions?.[timeframe];
     if (!period || !period.levels_active || !["allow", "conditional"].includes(period.permission)) return;
+    // A6：暂停即上闩——没有未来报价时钟的 payload 不得恢复执行视图。
+    priceSuspended = true;
     // This is a temporary read-view restriction, not a new market decision or
     // a modification to the published strategy snapshot.
     applyModel({
@@ -448,6 +500,11 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
         refresh_job: model.refresh_job, refresh_state: model.refresh_state,
         prewarm_status: model.prewarm_status };
     }
+    // A6：渲染前先过报价时钟守卫——过期/被闩锁的可执行主张直接落暂停视图，
+    // 任何重读都不会闪回「可按计划执行」。
+    const guarded = applyQuoteClockGuard(model, timeframe, priceSuspended);
+    priceSuspended = guarded.priceSuspended;
+    model = guarded.model;
     lastModel = model;
     renderBody(model);
     schedulePriceExpiry(model);

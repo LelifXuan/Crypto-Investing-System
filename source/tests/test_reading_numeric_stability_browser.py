@@ -51,7 +51,9 @@ def test_home_numeric_refresh_keeps_units_and_missing_values_distinct(width, hei
             endpoint in url
             for url in state["requests"]
             for endpoint in [
-                "/monitoring/dashboard",
+                # P1-2 (2026-11-16)：跨页核验摘要改为本页读取 /monitoring/dashboard
+                # （本页自身契约）；仍禁止强制刷新与其他页 bundle。
+                "/monitoring/dashboard/refresh",
                 "/strategy/unified",
                 "/analysis/",
                 "/structure/",

@@ -3,6 +3,7 @@ import { api, requestJson } from "../core/api.js";
 import { escapeHtml as e, formatNumber, setRoot, revealContentOnce } from "../core/dom.js";
 import { waitForPrecomputeTask } from "../core/precompute.js";
 import { mountPageGuide } from "../ui/pageGuideFab.js";
+import { terminalSummaryFromDashboard } from "./strategy/adapter.js";
 
 const GROUPS = [
   ["rates_policy", "利率与政策", ["effr", "us02y_yield", "us10y_yield"]],
@@ -137,14 +138,67 @@ function assetsHTML(payload) {
   }).join("")}</div><p class="macro-home-footnote">OKX 现货 · 完整 UTC 日K开收盘变化</p>`;
 }
 
+// FIX-2 / P1-2（2026-11-16，跨页闭环）：cross_page_check 核验注记与全局方向
+// canonical 摘要的渲染入口迁入本页（此前只在未挂载的 pages/monitoring.js）。
+// 数据取自 /monitoring/dashboard 的 terminal_summary——后端
+// cross_page_consistency.apply_check_to_monitoring_summary 已保证 canonical
+// 方向永远以统一策略为准、rival verdict 不进 headline；前端只负责如实呈现。
+const SUMMARY_INSTRUMENT_ID = "btc-usdt-perp";
+const SUMMARY_TIMEFRAME = "1d";
+const CROSS_PAGE_NOTE_STATES = ["conflict", "timeframe_divergence", "unconfirmed", "stale_sources"];
+const TIMEFRAME_LABELS = {"1d": "日线", "4h": "4H", "1w": "周线"};
+
+// 四态注记：conflict / timeframe_divergence / unconfirmed / stale_sources 各自
+// 携带独立状态与消息，显性渲染为跨页核验注记；aligned 无新信息不渲染注记；
+// unavailable 属冷启动缺态，由读取状态行表达。注记只使用 cross_page_check
+// 自己的 message，与结论行严格分行——冲突措辞、rival verdict 与核验结论都
+// 不得并入结论行。
+export function crossPageCheckNote(summary) {
+  const check = summary && typeof summary === "object"
+    && summary.cross_page_check && typeof summary.cross_page_check === "object"
+    ? summary.cross_page_check : null;
+  const status = String(check?.status || "");
+  const message = typeof check?.message === "string" ? check.message.trim() : "";
+  if (!CROSS_PAGE_NOTE_STATES.includes(status) || !message) return "";
+  return `<p class="terminal-summary-cross-check" data-check-status="${e(status)}" role="status">${e(message)}</p>`;
+}
+
+export function canonicalSummaryHeadline(summary) {
+  // 结论行只承载 canonical 短句（由后端按统一策略生成），绝不引用跨页核验
+  // 或冲突字段。缺省文案是可读性状态，不是市场结论，也不允许用核验消息顶替。
+  const value = summary && typeof summary === "object" ? summary.headline : null;
+  return typeof value === "string" && value.trim()
+    ? value.trim()
+    : "全局摘要正在等待关键输入。";
+}
+
+function summaryHTML(summary, readFailed = false) {
+  if (!summary || typeof summary !== "object") {
+    return `<p class="macro-home-summary-status" role="status">${readFailed ? "全局方向核验摘要暂不可读，系统将自动重读。" : "正在读取全局方向核验摘要"}</p>`;
+  }
+  const timeframeKey = String(summary.canonical_timeframe || "");
+  const timeframeLabel = (typeof summary.canonical_timeframe_label === "string" && summary.canonical_timeframe_label.trim())
+    || TIMEFRAME_LABELS[timeframeKey] || "";
+  const timeframeBadge = timeframeLabel
+    ? `<span class="terminal-summary-timeframe" title="全局方向结论所依据的周期投影"><span class="status-chip chip-info">${e(timeframeLabel)}投影</span></span>`
+    : "";
+  const implication = typeof summary.strategy_implication === "string" && summary.strategy_implication.trim()
+    ? `<p class="terminal-summary-implication">${e(summary.strategy_implication.trim())}</p>`
+    : "";
+  const guidance = summary.pending_strategy === true
+    ? '<p class="terminal-summary-guidance">下一步：<a data-page-link="ai-strategy" href="/strategy-page">查看策略页扫描状态</a>。</p>'
+    : "";
+  return `${timeframeBadge}<p class="terminal-summary-headline">${e(canonicalSummaryHeadline(summary))}</p>${implication}${crossPageCheckNote(summary)}${guidance}`;
+}
+
 export async function renderMonitoring({commands}={}) {
   const url=new URL(location.href);
   if(url.searchParams.has("inspect")){url.searchParams.delete("inspect");history.replaceState(history.state,"",url.pathname+url.search+url.hash);}
   const lifetime=new AbortController(), signal=lifetime.signal;
   let requests=new AbortController(), generation=0, active=true, refreshing=false;
-  const followed=new Set(), data={macro:null,assets:null};
+  const followed=new Set(), data={macro:null,assets:null,summary:null};
   let macroRevealed=false;
-  setRoot(`<div class="macro-home-page"><section class="monitoring-summary-surface macro-home-section"><header class="macro-home-heading"><h2>宏观环境</h2></header><p id="macro-home-status" role="status" aria-live="polite">正在读取宏观观测</p><div id="macro-home-macro"></div></section><section class="card macro-home-section"><header><h2>市场表现</h2></header><div id="macro-home-market"></div></section><section class="card macro-home-section"><header><h2>资产研究</h2></header><div id="macro-home-assets">${assetsHTML(null)}</div></section><footer id="monitoring-topbar" class="macro-home-footnote"></footer></div>`,{layout:"overview"});
+  setRoot(`<div class="macro-home-page"><section class="monitoring-summary-surface macro-home-section"><header class="macro-home-heading"><h2>宏观环境</h2></header><p id="macro-home-status" role="status" aria-live="polite">正在读取宏观观测</p><div id="macro-home-macro"></div></section><section class="card macro-home-section"><header><h2>市场表现</h2></header><div id="macro-home-market"></div></section><section class="card macro-home-section"><header><h2>全局市场摘要</h2></header><div id="macro-home-summary">${summaryHTML(null)}</div></section><section class="card macro-home-section"><header><h2>资产研究</h2></header><div id="macro-home-assets">${assetsHTML(null)}</div></section><footer id="monitoring-topbar" class="macro-home-footnote"></footer></div>`,{layout:"overview"});
   const root=document.getElementById("page-root");
   const written=new Map();
   const write=(id,html)=>{const el=root.querySelector(id);if(active&&el&&written.get(id)!==html){el.innerHTML=html;written.set(id,html);}};
@@ -199,7 +253,22 @@ export async function renderMonitoring({commands}={}) {
         else write("#macro-home-assets",'<p role="status">数据暂不可读，系统将自动重读。</p>'+assetsHTML(null));
       }}
     };
-    return Promise.allSettled([macro,readAssets()]);
+    const readSummary=async()=>{
+      try {
+        const value=await api.getMonitoringDashboard(SUMMARY_INSTRUMENT_ID,SUMMARY_TIMEFRAME,{force,signal:requestSignal,timeoutMs:15000});
+        if(!active||token!==generation||requestSignal.aborted)return;
+        const summary=terminalSummaryFromDashboard(value);
+        if(!summary)throw new Error("invalid summary response");
+        data.summary=summary;write("#macro-home-summary",summaryHTML(data.summary));
+      } catch(error) {
+        if(error.name!=="AbortError"&&active&&token===generation){
+          // 失败保留上次摘要（last-known-good），不回退成空壳；从未读取成功时
+          // 只显示可读性状态，不补造方向结论。
+          write("#macro-home-summary",summaryHTML(data.summary,true));
+        }
+      }
+    };
+    return Promise.allSettled([macro,readAssets(),readSummary()]);
   }
   const guide=mountPageGuide("monitoring-overview");void load();
   const automatic=mountAutomaticRead(({signal})=>load(true,signal),{signal});

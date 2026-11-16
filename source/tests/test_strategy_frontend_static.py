@@ -125,7 +125,6 @@ def test_strategy_index_wires_scan_renderers_and_detail_panel():
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
 
     for token in (
-        'from "./renderScanMatrix.js?v=opportunity-matrix-v2"',
         'from "./renderScanRanked.js"',
         'from "./renderDetailPanel.js"',
         "renderScanMatrix(",
@@ -135,6 +134,11 @@ def test_strategy_index_wires_scan_renderers_and_detail_panel():
         "openDetailPanel(",
     ):
         assert token in index, f"index.js missing wiring: {token!r}"
+    # 矩阵渲染器必须带显式 cache-busting 版本号（改矩阵模块时随版本号递增，
+    # 具体版本值不锁死，只锁「必须带版本」这一契约）。
+    assert re.search(r'from "\./renderScanMatrix\.js\?v=[^"]+"', index), (
+        "index.js must import renderScanMatrix with an explicit cache-busting version"
+    )
 
 
 # ---------------------------------------------------------------------------

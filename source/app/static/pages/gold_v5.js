@@ -583,6 +583,10 @@ function renderContractRef(data) {
 // ----- Governance — compact source ledger --------------------------------
 
 function formatSourceAge(seconds) {
+  // 2026-11-16（金融审查 P1-2）：age_seconds=null 表示「年龄未知」。此前
+  // Number(null)===0 绕过 isFinite 防御落入「0 秒前更新」——与被修复的
+  // 日线伪 0 秒同族的伪造新鲜度。null/空值/非法值一律「更新时间待确认」。
+  if (seconds == null || seconds === "") return "更新时间待确认";
   const value = Number(seconds);
   if (!Number.isFinite(value) || value < 0) return "更新时间待确认";
   if (value < 60) return `${Math.round(value)} 秒前更新`;

@@ -6,7 +6,7 @@ import {
   errorState, loadingState, revealContentOnce,
 } from "../../core/dom.js";
 import { normalizeUnifiedStrategy } from "./adapter.js?v=e9-refresh-job-v1";
-import { renderScanMatrix, bindScanMatrix, summarizeMatrixCells } from "./renderScanMatrix.js?v=opportunity-matrix-v2";
+import { renderScanMatrix, bindScanMatrix, summarizeMatrixCells } from "./renderScanMatrix.js?v=opportunity-matrix-v3";
 import { renderScanRanked, bindScanRanked } from "./renderScanRanked.js";
 import { hasValidExecutionLevels } from "./executionLevels.js";
 import { openDetailPanel } from "./renderDetailPanel.js";

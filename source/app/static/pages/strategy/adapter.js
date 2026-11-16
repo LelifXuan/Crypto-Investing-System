@@ -236,6 +236,20 @@ function normalizeMarketOperation(operation, evidenceIndex) {
   return out;
 }
 
+// FIX-2 / P1-2（2026-11-16，跨页闭环）：terminal_summary_external 的唯一取数
+// 通路。dashboard.terminal_summary 已由后端 apply_check_to_monitoring_summary
+// 附带 cross_page_check / canonical_timeframe / headline 等结构化字段；监控总览
+// 的全局摘要渲染与本模型的 terminal_summary_external 共用同一抽取，避免两侧
+// 各自解析 dashboard 形态漂移。
+export function terminalSummaryFromDashboard(dashboard) {
+  const safe = ensureObject(dashboard);
+  return safe.terminal_summary
+    && typeof safe.terminal_summary === "object"
+    && !Array.isArray(safe.terminal_summary)
+    ? safe.terminal_summary
+    : null;
+}
+
 function mergeWithDashboard(model, dashboard) {
   if (!dashboard) return model;
   const technical = ensureArray(dashboard.technical_observations);
@@ -253,8 +267,9 @@ function mergeWithDashboard(model, dashboard) {
   if (dashboard.macro_overview) {
     model.macro_overview_external = dashboard.macro_overview;
   }
-  if (dashboard.terminal_summary) {
-    model.terminal_summary_external = dashboard.terminal_summary;
+  const terminalSummary = terminalSummaryFromDashboard(dashboard);
+  if (terminalSummary) {
+    model.terminal_summary_external = terminalSummary;
   }
   if (ensureArray(dashboard.alert_events).length) {
     model.alert_events_external = dashboard.alert_events;

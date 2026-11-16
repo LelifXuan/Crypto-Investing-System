@@ -6,6 +6,12 @@ let requestRevision = 0;
 
 const DEFAULT_GET_TIMEOUT_MS = 12000;
 const DEFAULT_POST_TIMEOUT_MS = 20000;
+// I2 超时对齐（tech-debt-backlog I2）：宏观同步 POST 曾用默认 20s 超时，而
+// 服务端整批有界超时为 macro_sync_batch_timeout_seconds（默认 180s）——客户端
+// 会在服务端正常收尾前误报超时。现在客户端等待覆盖服务端整批上限（180s + 10s
+// 传输余量）；AbortSignal 仍即时取消（可取消），失败/超时时服务端保留旧快照并
+// 返回 503（保旧快照）。tests/test_macro_sync_pipeline.py 静态钉住该对齐关系。
+const MACRO_SYNC_POST_TIMEOUT_MS = 190000;
 const STRATEGY_CLIENT_TTL_SECONDS = {
   "15m": 30,
   "1h": 60,
@@ -611,7 +617,11 @@ export const api = {
       invalidateCache("/monitoring/dashboard");
       invalidateCache("monitoring:macro_overview");
       invalidateCache("monitoring_dashboard");
-      return requestJson("/macro/sync", { method: "POST", signal: options.signal });
+      return requestJson("/macro/sync", {
+        method: "POST",
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? MACRO_SYNC_POST_TIMEOUT_MS,
+      });
     },
   refreshOnchain() {
     invalidateCache("monitoring:observations");

@@ -323,7 +323,10 @@
 }
 #page-root .research-hypothesis, #page-root .research-evidence-section { padding:12px; }
 #page-root .research-hypothesis h2, #page-root .research-evidence-section h2 { font-size:16px; margin:0 0 8px; }
-#page-root .research-hypothesis > p { display:none; }
+/* 2026-11-16（金融审查 P1-1）：隐藏泛化提示，但主次面板的
+   .research-horizon-notice（来源失效/证据未齐的解释）必须可见——
+   它回答「为什么不再给主次验证」，属可解释性合同。 */
+#page-root .research-hypothesis > p:not(.research-horizon-notice) { display:none; }
 #page-root .research-fact-row, #page-root .research-evidence-section .research-fact-row { grid-template-columns:72px minmax(0,1fr); }
 #page-root .research-fact-row dt, #page-root .research-fact-row dd, #page-root .research-evidence-section .research-fact-row dt, #page-root .research-evidence-section .research-fact-row dd { padding:7px; font-size:13px; line-height:1.55; }
 #page-root .research-coverage .research-audit-document .research-fact-row { grid-template-columns:minmax(0,min(280px,50%)) minmax(0,1fr); }

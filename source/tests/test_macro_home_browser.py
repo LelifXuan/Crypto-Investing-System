@@ -411,7 +411,9 @@ def test_home_macro_renders_before_assets_and_does_not_load_other_verdicts():
         assert len(page.locator("[data-home-group]").all()) == 5
         forbidden = [
             "/macro/calendar",
-            "/monitoring/dashboard",
+            # P1-2 (2026-11-16)：跨页核验摘要改为本页读取 /monitoring/dashboard
+            # （本页自身契约，不再是 other verdicts）；仍禁止强制刷新。
+            "/monitoring/dashboard/refresh",
             "/research/workbench",
             "/btc-derivatives/",
             "/strategy/",

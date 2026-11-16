@@ -141,11 +141,17 @@ def test_indicator_monitor_refresh_uses_per_phase_short_writer_sessions():
     src = monitor_path.read_text(encoding="utf-8")
     body = src[src.index("async def _run_lightweight_refresh") : src.index("@staticmethod")]
     # 过期判定走读会话
-    assert body.index("async with db_manager.session() as session:") < body.index("sync_macro()"), (
-        "过期判定必须是读会话"
-    )
-    # 每个同步阶段独立短写会话：三个阶段各自带 writer_session
-    assert body.count("async with db_manager.writer_session() as session:") >= 3
+    read_idx = body.index("async with db_manager.session() as session:")
+    assert read_idx < body.index("run_macro_sync("), "过期判定必须是读会话"
+    # 宏观阶段（T1/I2）：经 run_macro_sync 在写锁外取源，阶段体不得自开写会话
+    macro_phase = body[
+        body.index("async def _macro_phase") : body.index("await asyncio.wait_for(_macro_phase()")
+    ]
+    assert "run_macro_sync(" in macro_phase
+    assert "writer_session" not in macro_phase, "宏观取源不得在 writer 会话内执行"
+    # onchain 与 technical 阶段仍各自独立短写会话（≥2；宏观阶段已由
+    # run_macro_sync 管理自己的短写会话，不再在此计数）
+    assert body.count("async with db_manager.writer_session() as session:") >= 2
     # 逐品种循环在每个品种内开短写会话（锁跨度 = 单品种同步）
     per_instrument = body[body.index("for instrument_id in stale_instruments") :]
     assert "db_manager.writer_session()" in per_instrument

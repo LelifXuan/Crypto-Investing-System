@@ -838,17 +838,10 @@ function renderTerminalSummary(data) {
   const implicationLine = implication
     ? `<p class="terminal-summary-implication">${escapeHtml(implication)}</p>`
     : "";
-  // 2026-10-11（跨页闭环）：cross_page_check 由后端 compare_published_conclusions
-  // 下发——canonical 方向永远以统一策略为准（rival verdict 不进 headline），
-  // 但监控技术面与策略方向冲突 / 周期分歧时必须把核验结论显性给用户，
-  // 不能静默吞掉。aligned / pending 状态不渲染注记（无新信息）。
-  const crossCheck = summary.cross_page_check && typeof summary.cross_page_check === "object"
-    ? summary.cross_page_check
-    : null;
-  const crossCheckStatus = String(crossCheck?.status || "");
-  const crossCheckLine = ["conflict", "timeframe_divergence"].includes(crossCheckStatus) && crossCheck?.message
-    ? `<p class="terminal-summary-cross-check" data-check-status="${escapeHtml(crossCheckStatus)}" role="status">${escapeHtml(crossCheck.message)}</p>`
-    : "";
+  // FIX-2 / P1-2（2026-11-16）：cross_page_check 核验注记能力已迁入生产挂载页
+  // pages/monitoringHome.js（四态注记 + headline 防污染）。本文件是保留的旧合成
+  // 渲染器（未挂载，仅经 install_retained_monitoring 供契约测试回放），不再重复
+  // 渲染核验注记；文件与其余渲染能力保留不动。
   return `
     <article class="terminal-summary-card">
       <div class="terminal-summary-head">
@@ -863,7 +856,6 @@ function renderTerminalSummary(data) {
       </div>
       <p class="terminal-summary-headline">${escapeHtml(headline)}</p>
       ${implicationLine}
-      ${crossCheckLine}
       ${guidance}
       <div class="terminal-summary-votes">${moduleVotes}</div>
     </article>

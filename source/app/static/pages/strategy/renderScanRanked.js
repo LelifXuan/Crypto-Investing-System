@@ -6,6 +6,11 @@ import { formatPlanPrice } from "./formatPlanPrice.js";
 
 const TIMEFRAME_LABELS = { "1w": "周线", "1d": "日线", "4h": "4H" };
 
+// A4（2026-11-16 交易有效性审查 P2）：扫描卡的「模型杠杆 N×」是单仓保证金
+// 数学口径，不含账户权益与组合风险。带数字的杠杆必须同屏标注，避免被读作
+// 账户级仓位建议（title 与可见文案同时标注）。
+const LEVERAGE_CAVEAT = "未计入账户资金/组合风险";
+
 function riskRewardText(value, label = "交易级别盈亏比") {
   const ratio = Number(value);
   return Number.isFinite(ratio) && ratio > 0
@@ -69,6 +74,9 @@ export function renderScanRanked(ranked, hasPending = false, meta = {}) {
       const timeframe = TIMEFRAME_LABELS[item.timeframe] || item.timeframe;
       const code = item.instrument_code || appState.instruments.find((i) => i.id === item.instrument_id)?.code || item.instrument_id;
       const levels = levelsLine(item);
+      // A4: 只有带数字的杠杆（"3x" / "计划 3x"）才需要免责标注；
+      // "现货" / "仅观察" 不是杠杆建议，不加噪声。
+      const leverageCaveat = /\d/.test(String(item.leverage_hint || "")) ? LEVERAGE_CAVEAT : "";
       return `
         <article class="card scan-ranked-card" data-tone="${tone}" data-instrument="${escapeHtml(item.instrument_id)}" data-timeframe="${escapeHtml(item.timeframe)}" style="cursor:pointer">
           <div class="scan-ranked-head">
@@ -88,7 +96,7 @@ export function renderScanRanked(ranked, hasPending = false, meta = {}) {
             <span>${escapeHtml(riskRewardText(item.risk_reward))}</span>
             ${item.qualified && item.first_risk_reward ? `<span>${escapeHtml(riskRewardText(item.first_risk_reward, "首目标盈亏比"))}</span>` : ""}
             ${item.qualified && item.expected_move_pct ? `<span>预期波动 ${escapeHtml(formatNumber(item.expected_move_pct, 2))}%</span>` : ""}
-            <span title="模型杠杆参考">模型杠杆 ${escapeHtml(item.leverage_hint === "spot" ? "现货" : item.leverage_hint)}</span>
+            <span title="模型杠杆参考${leverageCaveat ? ` · ${LEVERAGE_CAVEAT}` : ""}">模型杠杆 ${escapeHtml(item.leverage_hint === "spot" ? "现货" : item.leverage_hint)}${leverageCaveat ? `（${escapeHtml(leverageCaveat)}）` : ""}</span>
             ${ageLabel ? `<span title="该评分生成时间，抽屉显示当前快照，两者可能不同代">${escapeHtml(ageLabel)}</span>` : ""}
           </div>
         </article>

@@ -163,7 +163,7 @@ def test_promoted_cell_paints_only_the_direction():
 
 def test_qualified_cell_with_missing_price_never_becomes_an_opportunity():
     state = _cell_state(_fresh(qualified=True, entry_zone=[None, 81000]))
-    assert state["kind"] == "pending"
+    assert state["kind"] == "plan"
     assert state["label"] == "计划待核验"
     assert state["clickable"] is False
 
@@ -401,7 +401,7 @@ def test_idle_primary_is_a_conclusion_not_a_missing_value_marker():
 def test_dash_is_reserved_for_missing_execution_levels():
     """唯一保留横杠的场景：有方向但价位缺项。"""
     plan = _cell_state(_fresh(qualified=True, entry_zone=[None, 81000]))
-    assert plan["kind"] == "pending"
+    assert plan["kind"] == "plan"
     assert plan["label"] == "计划待核验"
     assert plan["primary"] == "—"
 
@@ -422,10 +422,11 @@ def test_qualified_uses_direction_as_primary_text():
 
 
 def test_every_cell_kind_declares_primary_text():
-    """四种 kind 都必须显式声明 primary，避免新状态漏画或误用兜底横杠。"""
+    """五种 kind 都必须显式声明 primary，避免新状态漏画或误用兜底横杠。"""
     states = {
         "pending": _cell_state(_fresh(cache_state="warming")),
         "stale": _cell_state(_fresh(cache_state="stale")),
+        "plan": _cell_state(_fresh(qualified=True, entry_zone=[None, 81000])),
         "idle": _cell_state(_fresh()),
         "qualified": _cell_state(_fresh(qualified=True, qualification_reasons=[])),
     }
@@ -491,3 +492,164 @@ function escapeHtml(v) {
     # idle：主文本给出结论，不再有副标签
     assert out["strong"] == "无机会", out
     assert out["small"] == "", f"副标签不应与主文本同义重复，当前 {out['small']!r}"
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-16（FIX-1/A3+A5，交易有效性审查 P2）：plan 态必须独立且可达
+#
+# 缺陷背景：真实 WAIT_LEVELS 单元（有方向缺价位）被 opportunity_scanner
+# 清空方向后按 idle 渲染「无机会」，与同屏结论行「另有 N 格已有方向但
+# 进出场价位待补齐」自相矛盾；scan_safety 撤下的畸形计划被按 pending
+# 「数据准备中」渲染；plan 与 pending 共用 scan-cell-pending 虚线扫光
+# 样式，两种语义视觉不可分。
+# ---------------------------------------------------------------------------
+
+
+def _matrix_module() -> str:
+    """renderScanMatrix.js 的 helper 切片 + executionLevels.js，node 可整体求值。"""
+    source = _matrix_source()
+    start = source.index("const DATA_PENDING_STATES")
+    end = source.index("export function bindScanMatrix")
+    body = source[start:end].replace("export const", "const").replace("export function", "function")
+    levels = (ROOT / "app/static/pages/strategy/executionLevels.js").read_text(encoding="utf-8")
+    levels = levels.replace(
+        "export function hasValidExecutionLevels", "function hasValidExecutionLevels"
+    )
+    shim = r"""
+function escapeHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+"""
+    return shim + levels + body
+
+
+def _node_json(expr: str) -> object:
+    if shutil.which("node") is None:
+        pytest.skip("node not available")
+    script = _matrix_module() + f"\nconsole.log(JSON.stringify({expr}));\n"
+    result = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, f"node failed: {result.stderr}"
+    return json.loads(result.stdout.strip())
+
+
+def test_wait_levels_cell_renders_plan_not_idle():
+    """真实 WAIT_LEVELS 单元（opportunity_scanner 归一方向后只剩门禁码）
+    必须落 plan 态，不得按 idle「无机会」渲染——否则与结论行「另有 N 格
+    已有方向但进出场价位待补齐」自相矛盾。"""
+    state = _cell_state(
+        _fresh(
+            direction="WAIT",
+            direction_label="无机会",
+            qualified=False,
+            qualification_reasons=["WAIT_LEVELS"],
+            entry_zone=[],
+            stop_loss=None,
+            take_profit_1=None,
+            horizon_target=None,
+        )
+    )
+    assert state["kind"] == "plan"
+    assert state["primary"] == "—"
+    assert state["label"] == "计划待核验"
+    assert state["clickable"] is False
+    assert state["primary"] != "无机会"
+
+
+def test_scan_safety_withdrawn_cell_renders_plan_not_data_pending():
+    """scan_safety 撤下的畸形计划（cache_state=missing + invalid_execution_levels）
+    是「计划待核验」而不是「数据准备中」——它被撤的原因是价位核验失败。"""
+    state = _cell_state(
+        _fresh(
+            cache_state="missing",
+            direction="WAIT",
+            direction_label="计划待核验",
+            qualified=False,
+            qualification_reasons=["invalid_execution_levels"],
+            entry_zone=[],
+            stop_loss=None,
+            take_profit_1=None,
+            horizon_target=None,
+        )
+    )
+    assert state["kind"] == "plan"
+    assert state["primary"] == "—"
+    assert state["label"] == "计划待核验"
+    assert state["clickable"] is False
+
+
+def test_plan_gap_reason_on_error_cache_stays_data_pending():
+    """数据管线故障（error/warming）优先于 plan 判定：先把数据读出来再说。"""
+    for cache_state in ("warming", "error"):
+        state = _cell_state(_fresh(cache_state=cache_state, qualification_reasons=["WAIT_LEVELS"]))
+        assert state["kind"] == "pending", cache_state
+        assert state["label"] == "数据准备中", cache_state
+
+
+def test_plan_state_uses_its_own_class_not_pending_sweep():
+    """A5：plan 不得与 pending 共用 scan-cell-pending（虚线 + 扫光）视觉。"""
+    out = _node_json(
+        "renderCell("
+        + json.dumps(
+            _fresh(
+                direction="WAIT",
+                direction_label="无机会",
+                qualified=False,
+                qualification_reasons=["WAIT_LEVELS"],
+                entry_zone=[],
+                stop_loss=None,
+                take_profit_1=None,
+                horizon_target=None,
+            )
+        )
+        + ", 'eth-usdt-perp', '1d')"
+    )
+    assert "scan-cell-plan" in out, out
+    assert "scan-cell-pending" not in out, out
+    assert 'data-kind="plan"' in out, out
+
+    source = _matrix_source()
+    assert 'cls.push("scan-cell-plan")' in source
+    # plan 样式随矩阵局部下发：实线弱底、无扫光，与 pending 严格区分。
+    style_start = source.index(".scan-cell-plan .scan-cell-btn")
+    style_block = source[style_start : source.index("}", style_start)]
+    assert "1px solid" in style_block, style_block
+    assert "dashed" not in style_block, "plan 不能用虚线（虚线 = 未定论/pending）"
+    assert "animation" not in style_block, "plan 不能带扫光（扫光 = 数据准备中）"
+
+
+def test_plan_cells_count_as_computed_and_feed_wait_levels_summary():
+    """结论行「另有 N 格已有方向但进出场价位待补齐」必须与格子一致：
+    plan 格是「已计算完成」（computed），WAIT_LEVELS 计数来自真实门禁码。"""
+    plan_item = _fresh(
+        direction="WAIT",
+        direction_label="无机会",
+        qualified=False,
+        qualification_reasons=["WAIT_LEVELS"],
+        entry_zone=[],
+        stop_loss=None,
+        take_profit_1=None,
+        horizon_target=None,
+    )
+    idle_item = _fresh(qualification_reasons=["no_direction"])
+    pending_item = _fresh(cache_state="warming", qualification_reasons=[])
+    summary = _node_json(
+        "summarizeMatrixCells("
+        + json.dumps([plan_item, plan_item, plan_item, idle_item, idle_item, pending_item])
+        + ")"
+    )
+    assert summary["total"] == 6
+    assert summary["computed"] == 5  # 3 plan + 2 idle 都是算完的
+    assert summary["pending"] == 1
+    assert summary["waitLevels"] == 3

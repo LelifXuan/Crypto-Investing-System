@@ -48,12 +48,20 @@ const GATE_REASON_LABELS = {
   invalid_execution_levels: "执行价位几何关系无效",
 };
 
+// A3（2026-11-16）：真实 API 里「计划在、价位缺/无效」只剩这两个信号。
+// opportunity_scanner 对非合格单元把 direction 归一为 WAIT/「无机会」，
+// scan_safety 则把 qualified+价位无效单元撤成 cache_state=missing 并带上
+// invalid_execution_levels。两类都必须落 plan 态，而不是 idle/pending。
+const PLAN_GAP_REASONS = ["WAIT_LEVELS", "invalid_execution_levels"];
+
 /**
  * Describe one matrix cell in the single shared vocabulary.
  *
  * Kinds:
  *   "pending"   — payload is missing / warming / error: not a market view
  *   "stale"     — payload is stale: no current trading permission
+ *   "plan"      — a direction is forming but entry/stop/target prices are
+ *                 missing or geometrically invalid: not a trade opportunity
  *   "qualified" — payload is fresh and passed every execution gate
  *   "idle"      — payload is fresh but has no executable opportunity
  *
@@ -62,11 +70,20 @@ const GATE_REASON_LABELS = {
  * 都是空串，渲染时都落到同一个 `<strong>—</strong>`，于是「算完了确实没机会」
  * 与「还没算」在视觉上完全一致，而两者对应完全相反的用户行动。
  *
+ * 2026-11-16（FIX-1/A3+A5，交易有效性审查 P2）：plan 提升为独立 kind。
+ * 缺陷背景：真实 WAIT_LEVELS 单元（有方向缺价位）被 opportunity_scanner
+ * 清空方向后按 idle 渲染「无机会」，与同屏结论行「另有 N 格已有方向但
+ * 进出场价位待补齐」自相矛盾；plan 与 pending 共用 `scan-cell-pending`
+ * 虚线扫光样式，「价位待补」与「数据准备中」视觉不可分。现在 plan 有
+ * 自己的 kind / class / 样式，并可由真实 API 信号（qualification_reasons
+ * 中的 WAIT_LEVELS / invalid_execution_levels）到达。
+ *
  * primary / label 规则（主文本说结论，副文本只补充，不得同义重复）：
  *   idle      → primary "无机会"，无 label       （结论）
  *   pending   → primary ""，label "数据准备中"    （未定论，配虚线 + 扫光）
  *   stale     → primary "上次：做多"（如有），label "数据更新中"
- *   plan      → primary "—"，label "计划待核验"   （唯一保留横杠：价位待补）
+ *   plan      → primary "—"，label "计划待核验"   （唯一保留横杠：价位待补；
+ *               实线弱底，不与 pending 的虚线扫光共用视觉）
  *   qualified → primary "做空"/"做多" + 方向图标，无 label
  *
  * @param {object|undefined} item - ScanItem for this instrument + timeframe
@@ -83,19 +100,23 @@ export function cellState(item) {
     .map((reason) => GATE_REASON_LABELS[reason] || String(reason || ""))
     .filter(Boolean)
     .join(" · ");
+  // A3: 「计划在、价位缺/无效」的真实信号（见 PLAN_GAP_REASONS 注释）。
+  const planGap = PLAN_GAP_REASONS.some((code) => gateReasons.includes(code));
 
-  if (!item || DATA_PENDING_STATES.includes(cacheState) || !["fresh", ...DATA_STALE_STATES].includes(cacheState)) {
-    return {
-      kind: "pending",
-      label: item?.refresh_status === "failed" ? "更新失败"
-        : item?.refresh_status === "success" ? "数据不足" : DATA_PENDING_LABEL,
-      direction: "",
-      directionKey: "",
-      primary: "",
-      tone: "neutral",
-      clickable: false,
-      tooltip: `${pendingHint}${gateText ? `（${gateText}）` : ""}。${DATA_PENDING_TOOLTIP}`,
-    };
+  const pendingCell = () => ({
+    kind: "pending",
+    label: item?.refresh_status === "failed" ? "更新失败"
+      : item?.refresh_status === "success" ? "数据不足" : DATA_PENDING_LABEL,
+    direction: "",
+    directionKey: "",
+    primary: "",
+    tone: "neutral",
+    clickable: false,
+    tooltip: `${pendingHint}${gateText ? `（${gateText}）` : ""}。${DATA_PENDING_TOOLTIP}`,
+  });
+
+  if (!item || !["fresh", ...DATA_STALE_STATES, ...DATA_PENDING_STATES].includes(cacheState)) {
+    return pendingCell();
   }
 
   const direction = String(item.direction || "").toUpperCase();
@@ -119,14 +140,26 @@ export function cellState(item) {
     };
   }
 
-  if (item.qualified === true && !hasValidExecutionLevels(item)) {
+  // A5: plan 是独立 kind + 独立 class（scan-cell-plan，实线弱底），不再与
+  // pending 的虚线扫光共用视觉。触发面（A3）：
+  //   a) qualified 却价位缺项/几何无效——显示层最后一道防线；
+  //   b) 真实 WAIT_LEVELS / scan_safety 撤单（fresh 或 missing 缓存态）。
+  // 横杠「—」是唯一保留给「价位待补」的字形。
+  const levelsOk = item.qualified === true && hasValidExecutionLevels(item);
+  if (!levelsOk
+    && (item.qualified === true || (planGap && ["fresh", "missing"].includes(cacheState)))) {
     return {
-      kind: "pending", label: "计划待核验", direction: "", directionKey: "",
-      // 唯一保留横杠的场景：有方向但价位缺项——这里「—」表达的是「价位待补」。
+      kind: "plan", label: "计划待核验", direction: "", directionKey: "",
       primary: "—",
       tone: "neutral",
       clickable: false, tooltip: "入场区间、止损或目标价缺失或关系无效，暂不能视为交易机会。",
     };
+  }
+
+  // 数据管线未就绪（missing/warming/error）在 plan 判定之后：只有真实携带
+  // 计划缺口信号的 missing 单元才落 plan 态，其余仍按「数据准备中」渲染。
+  if (DATA_PENDING_STATES.includes(cacheState)) {
+    return pendingCell();
   }
 
   // A rejected scan cell remains neutral and absent from the ranked trade
@@ -270,6 +303,20 @@ export function renderScanMatrix(matrix, instruments, onSelect) {
     .join("");
 
   return `
+    <style>
+      /* A5（2026-11-16 交易有效性审查 P2）：plan 态（有方向、价位待补/关系
+         无效）不得与 pending「数据准备中」共用虚线扫光样式——「计划缺数字」
+         与「系统还在算」是两种用户行动。共享 CSS 不在本改动作用域内，规则
+         随矩阵局部下发；只用既有 token，不引入新色值。
+         plan = 实线 + 弱底（计划在、数字缺）；
+         pending = 虚线 + 扫光（数据准备中，见 editorial.css）。 */
+      body[data-page="ai-strategy"] .scan-cell-plan .scan-cell-btn {
+        border: 1px solid var(--border-light);
+        background: var(--surface-elevated);
+        box-shadow: none;
+        color: var(--text-secondary);
+      }
+    </style>
     ${matrixConclusion(summarizeMatrixCells(matrix))}
     <div class="table-wrap">
       <table class="scan-matrix-table">
@@ -292,6 +339,7 @@ function renderCell(item, instrumentId, timeframe) {
   const state = cellState(item);
   const cls = ["scan-cell"];
   if (state.kind === "pending") cls.push("scan-cell-pending");
+  if (state.kind === "plan") cls.push("scan-cell-plan");
   if (state.kind === "stale") cls.push("scan-cell-stale");
   if (state.kind === "idle") cls.push("scan-cell-wait");
   const attrs = state.clickable
@@ -310,6 +358,7 @@ function renderCell(item, instrumentId, timeframe) {
   //   idle     → 主文本「无机会」，无副文本（+ 实线）
   //   stale    → 主文本「上次：做多」（如有），副文本「数据更新中」
   //   plan     → 副文本「计划待核验」，此处「—」表达「价位待补」
+  //              （独立 scan-cell-plan：实线弱底，无扫光——A5）
   //   qualified→ 主文本「做空」+ 方向图标
   const strong = state.primary
     ? `<strong${state.primary === "—" ? ' aria-hidden="true"' : ""}>${escapeHtml(state.primary)}${directionIcon}</strong>`
