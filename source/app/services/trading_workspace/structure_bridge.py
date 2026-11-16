@@ -35,9 +35,10 @@ ATR14 + 左右 2 根分形、候选项冻结阈值、逐层（local/intermediate
 0-based 位置。两者一旦错位，``confirmed_at_index`` 就会指向错误的收盘价，``setups``
 的"确认当时价格位于结构位正确一侧"判定随之失效。因此：
 
-- 调用方必须用 ``bar_time_basis`` 声明 ``Bar.closed_at`` 的语义：``"close"`` 表示
-  字段就是收盘时刻（推荐），``"open"`` 表示字段是 ``ts_open``（``service.build_bars``
-  在缺 ``closed_at`` 时的回退口径）。两种都收敛成**真实收盘时刻**再比较，不隐式猜。
+- 调用方用 ``bar_time_basis`` 声明 ``Bar.closed_at`` 的语义：``"close"`` 收盘时刻、
+  ``"open"`` 开盘时刻（``service.build_bars`` 在缺 ``closed_at`` 时的回退口径），
+  默认 ``"auto"`` 按首根相对帧起点的偏移**确定性地**判定（``0`` = open、
+  ``duration`` = close）。三种都收敛成**真实收盘时刻**再比较，不隐式猜"差一根"。
 - 每根 bar 的真实收盘时刻必须落在摆动帧的同一时间栅格上
   （``(close_ms - frame.origin_open_ms) % duration_ms == 0``），否则抛
   ``bar_grid_mismatch``——周期不同的序列不能"看起来像"而错位。
@@ -47,8 +48,9 @@ ATR14 + 左右 2 根分形、候选项冻结阈值、逐层（local/intermediate
 
 三、趋势判定（算法合同 §6 第二、三条）
 ------------------------------------
-只使用**同层**最近两个高点、最近两个低点（关系码由摆动链路记录，且被
-``SwingLayer`` 的 ``swing_anchor_comparison_invalid`` 校验过）：
+只使用**同层**最近两个高点、最近两个低点（``relation`` 由摆动链路记录并被
+``SwingLayer`` 的 ``swing_anchor_comparison_invalid`` 校验；桥接在保留集合内按同一
+比较式复核，锚点被排除后不会把两个不相邻极值当成一对）：
 
 - ``HH + HL`` → ``up``（高点抬高、低点抬高，两者必须同时成立）；
 - ``LH + LL`` → ``down``（镜像）；
@@ -98,9 +100,12 @@ ATR14 + 左右 2 根分形、候选项冻结阈值、逐层（local/intermediate
 - 确认时钟严格单调（``SwingLayer`` 已校验），所以"晚于 as_of"的丢弃必然只能落在
   锚点序列尾部；若实际不是尾部（帧被手工构造破坏），抛
   ``anchor_confirmation_not_monotonic`` 而不是悄悄产出一个半套结构；
-- ``fingerprint()`` 只对业务内容（趋势、结构位、区间、丢弃原因）做 sha256，
+- ``fingerprint()`` 只对 as_of 时点的结构结论（趋势、结构位、区间）做 sha256；
   排除 ``frame_id`` / ``frame_as_of`` / ``future_bars_ignored`` 等重建元数据，
-  因此"截断重建"与"全量重建后按同一 as_of 裁剪"必须逐位相同。
+  以及 ``dropped``——它记录"本轮输入里哪些锚点被排除"，尾部内容取决于调用方给了
+  多少未来 K 线（截断序列根本看不到那些锚点），属审计留痕而非结构结论。把它算进
+  指纹会让"截断重建"与"全量重建后裁剪"必然不同，那正是 G-A03 要禁止的假差异。
+  因此两者必须逐位相同（见 ``_business_payload`` 注释）。
 
 六、本模块不做的事
 ----------------
@@ -559,12 +564,36 @@ class StructureBridgeResult:
 # 输入校验
 # ---------------------------------------------------------------------------
 
-#: ``Bar.closed_at`` 的两种合法语义（显式声明，不靠猜）。
-#: - ``"close"``：字段就是该 K 线的**收盘时刻**（推荐；``SetupInputs.usable_window``
-#:   按 ``closed_at <= as_of`` 裁剪，语义直接对应）；
+#: ``Bar.closed_at`` 的合法语义（显式声明，不靠猜）。
+#:
+#: - ``"close"``：字段就是该 K 线的**收盘时刻**（``SetupInputs.usable_window`` 的
+#:   原生语义，语义直接对应）；
 #: - ``"open"``：字段是 ``ts_open``（``service.build_bars`` 在缺 ``closed_at`` 时的
-#:   回退口径），真实收盘时刻按 ``ts_open + duration`` 推得。
-BAR_TIME_BASES: tuple[str, ...] = ("close", "open")
+#:   回退口径），真实收盘时刻按 ``ts_open + duration`` 推得；
+#: - ``"auto"``（默认）：由首根 K 线相对帧起点的**绝对偏移**判定——``0`` = 开盘
+#:   口径、``duration`` = 收盘口径。这是生产路径要用的模式：``service.build_bars``
+#:   两种都可能产出，而声明死一种就会在另一条路径上抛错或整体错位一根。``auto``
+#:   只在偏移能唯一确定口径时生效（见 ``_check_declared_basis``），其它起点退化为
+#:   ``"close"`` 并由锚点价格同一性检查兜底——不静默猜"差一根"。
+BAR_TIME_BASES: tuple[str, ...] = ("auto", "close", "open")
+
+
+def _resolve_bar_time_basis(
+    frame: ResearchSwingFrame, rows: Sequence[Bar], bar_time_basis: str, duration: int
+) -> str:
+    """把 ``"auto"`` 解析成 ``"close"`` / ``"open"``；显式声明则原样校验。
+
+    自动判定只看首根（``index == 0``）相对帧起点的偏移：``0`` 只可能是开盘口径，
+    ``duration`` 只可能是收盘口径。两者都不是（序列从帧中段开始、或首根就是别的
+    位置）时无法反推——此时退回 ``"close"``，而不是拿"差一格"当猜测。
+    """
+    if bar_time_basis != "auto":
+        return bar_time_basis
+    if not rows or rows[0].index != 0:
+        return "close"
+    first_offset = _to_ms(rows[0].closed_at) - frame.origin_open_ms
+    implied = {0: "open", duration: "close"}.get(first_offset)
+    return implied if implied is not None else "close"
 
 
 def _bar_close_ms(bar: Bar, bar_time_basis: str, duration: int) -> int:
@@ -587,11 +616,9 @@ def _validate_bars(
     返回 ``(rows, close_ms_by_position)``：收盘时刻算一次就复用，避免后续每处
     比较各自再算（口径只在一个地方定义）。
 
-    **口径自校验**：声明错一格（把 ``ts_open`` 当收盘时刻）会让每个结构位整体错位
-    一根，而错位后的位置恰好仍在栅格上——纯网格检查发现不了。因此当首根 K 线的
-    偏移量能唯一确定口径时（``0`` = 开盘口径、``duration`` = 收盘口径），必须与
-    声明一致，否则抛 ``bar_time_basis_mismatch``；序列从帧中间开始（偏移是
-    ``k*duration``）时无法据此反推，退回按声明处理，并由锚点价格同一性检查兜底。
+    ``bar_time_basis`` 必须已经解析成 ``"close"`` / ``"open"``（``"auto"`` 由
+    ``_resolve_bar_time_basis`` 在入口处消解）：错一格会让每个结构位整体错位一根，
+    而错位后的位置恰好仍在栅格上，纯网格检查发现不了——所以口径必须唯一确定。
     """
     rows = tuple(bars)
     duration = frame.series.duration_ms
@@ -622,10 +649,11 @@ def _validate_bars(
 def _check_declared_basis(
     frame: ResearchSwingFrame, rows: Sequence[Bar], bar_time_basis: str, duration: int
 ) -> None:
-    """拒绝与帧坐标不自洽的 ``bar_time_basis`` 声明（见 ``_validate_bars`` 注释）。
+    """拒绝与帧坐标不自洽的口径声明（见 ``_validate_bars`` 注释）。
 
     只做**确定性**判定：首根 ``closed_at`` 落在帧起点上 = 必是开盘口径；落在帧
-    起点 + 一格 = 必是收盘口径。其它起点（从帧中段开始）不参与反推。
+    起点 + 一格 = 必是收盘口径。其它起点（从帧中段开始）不参与反推，那时只能靠
+    锚点价格同一性检查兜底。
     """
     if not rows or rows[0].index != 0:
         return
@@ -635,7 +663,7 @@ def _check_declared_basis(
         raise StructureBridgeError(
             "bar_time_basis_mismatch",
             f"bars[0].closed_at sits {first_offset} ms after the frame origin, which means "
-            f"bar_time_basis={implied!r}, but {bar_time_basis!r} was declared; a one-bar "
+            f"bar_time_basis={implied!r}, but {bar_time_basis!r} was resolved; a one-bar "
             "offset would silently misplace every confirmed level",
         )
 
@@ -931,16 +959,18 @@ def build_structure_bridge(
     bars: Sequence[Bar],
     as_of: datetime,
     degree: str = "local",
-    bar_time_basis: str = "close",
+    bar_time_basis: str = "auto",
     parameters: BridgeParameters | None = None,
 ) -> StructureBridgeResult:
     """因果摆动帧 + 同栅格 K 线序列 → ``StructureContext`` + 审计证据（纯函数）。
 
     ``bars`` 必须是调用方（``setups.SetupInputs``）实际使用的同一条已闭合序列；
-    ``bar_time_basis`` 声明其 ``closed_at`` 是收盘时刻（``"close"``，推荐）还是
-    开盘时刻（``"open"``，``service.build_bars`` 的回退口径）。序列可以带 ``as_of``
-    之后的未来 K 线（计入 ``future_bars_ignored`` 而不参与），但不能有缺根——缺根
-    只会让对应锚点进 ``dropped``，不会让结构位错位。
+    ``bar_time_basis`` 声明其 ``closed_at`` 的语义（``"close"`` 收盘时刻 / ``"open"``
+    开盘时刻 / ``"auto"`` 按首根偏移自动判定，默认值）。生产路径
+    （``service.build_bars``）两种都会产出，因此默认 ``"auto"``：写死一种就会在另一
+    条路径上抛错或整体错位一根（见 ``BAR_TIME_BASES``）。序列可以带 ``as_of`` 之后
+    的未来 K 线（计入 ``future_bars_ignored`` 而不参与），但不能有缺根——缺根只会让
+    对应锚点进 ``dropped``，不会让结构位错位。
 
     ``as_of`` 允许早于 ``frame.as_of``（这正是 G-A03 要比较的场景）：摆动链路保证
     已确认锚点不可改写、确认时钟单调，因此在**较晚重建的帧**上按 ``as_of`` 裁剪，
@@ -966,7 +996,8 @@ def build_structure_bridge(
         raise StructureBridgeError("unknown_degree", f"{degree!r} not in {DEGREES}")
 
     as_of_ms = _to_ms(as_of)
-    rows, closes = _validate_bars(frame, bars, bar_time_basis)
+    basis = _resolve_bar_time_basis(frame, bars, bar_time_basis, frame.series.duration_ms)
+    rows, closes = _validate_bars(frame, bars, basis)
     duration = frame.series.duration_ms
     usable = tuple(bar for bar, close_ms in zip(rows, closes, strict=True) if close_ms <= as_of_ms)
     usable_closes = tuple(close_ms for close_ms in closes if close_ms <= as_of_ms)
@@ -1024,7 +1055,7 @@ def build_structure_context(
     bars: Sequence[Bar],
     as_of: datetime,
     degree: str = "local",
-    bar_time_basis: str = "close",
+    bar_time_basis: str = "auto",
     parameters: BridgeParameters | None = None,
 ) -> StructureContext:
     """只取 ``StructureContext`` 的便捷入口（``setups.SetupInputs.structure`` 用）。"""

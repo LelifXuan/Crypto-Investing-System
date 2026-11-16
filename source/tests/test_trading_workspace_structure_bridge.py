@@ -522,12 +522,18 @@ def test_as_of_coordinate_basis_and_grid_are_validated_not_guessed():
     with pytest.raises(StructureBridgeError, match="unknown_bar_time_basis"):
         build_structure_bridge(frame, bars=bars, as_of=as_of, bar_time_basis="midnight")
 
-    # open 口径声明正确时结论与 close 口径完全一致（同一根真实收盘时刻）。
+    # 显式"close"声明与 close 口径一致；显式"open"在 open 口径上同样成立。
     open_bars = bars_of(history, basis="open")
     open_result = build_structure_bridge(frame, bars=open_bars, as_of=as_of, bar_time_basis="open")
-    close_result = build_structure_bridge(frame, bars=bars, as_of=as_of)
+    close_result = build_structure_bridge(frame, bars=bars, as_of=as_of, bar_time_basis="close")
     assert open_result.levels == close_result.levels
     assert open_result.fingerprint() == close_result.fingerprint()
+
+    # 默认 "auto"：两种口径都自动判对，且与显式声明给出同一结论
+    # （生产路径 service.build_bars 两种 closed_at 都可能产出）。
+    for candidate in (bars, open_bars):
+        auto = build_structure_bridge(frame, bars=candidate, as_of=as_of)
+        assert auto.fingerprint() == close_result.fingerprint()
 
     shifted = tuple(
         Bar(
@@ -701,7 +707,7 @@ def test_parameters_and_version_are_explicitly_research_only():
     assert metadata["range.touch_candidates"] == "2,3,4"
     with pytest.raises(ValueError, match="below range_max_width_ratio"):
         BridgeParameters(range_min_width_ratio=D("0.5"), range_max_width_ratio=D("0.4"))
-    assert BAR_TIME_BASES == ("close", "open")
+    assert BAR_TIME_BASES == ("auto", "close", "open")
 
 
 def test_result_exposes_the_audit_trail_without_leaking_frame_metadata_into_identity():
@@ -774,6 +780,38 @@ def test_bridge_output_is_a_valid_setup_input_structure():
         if item.setup.value == "trend_pullback" and item.direction.value == "short"
     )
     assert short_pullback.reason == "structure_conflict"
+
+
+def test_production_service_build_bars_output_is_accepted_by_the_bridge():
+    """生产路径 ``service.build_bars``（closed_at = ts_open）必须无需额外参数即可桥接。
+
+    该函数在调用方未给 ``closed_at`` 时用 ``ts_open`` 当边界字段，因此桥接默认
+    ``bar_time_basis="auto"`` 必须把这一口径识别成 ``"open"``；否则要么整体错位一根，
+    要么直接抛错让真实请求全部失败。
+    """
+    from app.services.trading_workspace import service as workspace_service
+
+    history = history_of(UPTREND)
+    frame = frame_of(history)
+    rows = [
+        {
+            "ts_open": EPOCH + timedelta(milliseconds=candle.ts_open),
+            "open": candle.open,
+            "high": candle.high,
+            "low": candle.low,
+            "close": candle.close,
+        }
+        for candle in history.candles
+    ]
+    as_of = EPOCH + timedelta(milliseconds=history.candles[-1].ts_open + history.series.duration_ms)
+    service_bars = workspace_service.build_bars(rows, as_of=as_of)
+    assert service_bars[0].closed_at == EPOCH + timedelta(milliseconds=history.candles[0].ts_open)
+
+    bridged = build_structure_bridge(frame, bars=service_bars, as_of=as_of)
+    expected = build_structure_bridge(frame, bars=bars_of(history), as_of=as_of)
+    assert bridged.fingerprint() == expected.fingerprint()
+    assert bridged.levels == expected.levels
+    assert bridged.trend is StructureTrend.UP
 
 
 def bridge_instrument():
