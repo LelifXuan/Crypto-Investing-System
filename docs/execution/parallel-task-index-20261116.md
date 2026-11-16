@@ -42,8 +42,11 @@
 | W2-B2 P04 预算风险 | 完成 | budget.py 87 测 / 全套 434；修复逆势 retry 误伤；强化为 §15 恒等式 + 双向绑定 |
 | P03.3 唯一发布投影 | 完成 | projection.py 12 测；内容寻址 snapshot_id、不凑目标、限制集不污染 invalidation |
 | P05.2 服务层 + REST | 完成 | service.py 13 测 + 端点 5 测；GET 不抓源；traditional/身份不全/无行情三态如实拒绝 |
-| W2-B3 P03.2 episode 生命周期 | 运行 | lifecycle.py（身份键/状态机/期限/中断语义，G-O02/O03） |
-| W2-A2 P02.2 结构接线 | 运行 | structure_bridge.py（摆动已确认锚点 → StructureContext，G-A03） |
+| W2-B3 P03.2 episode 生命周期 | 完成（已提交） | lifecycle.py 1755 行 / 119 用例；身份内容寻址、36 边全覆盖、终态无出边、triggered→expired 刻意封闭、中断只记 blocked |
+| W2-A2 P02.2 结构接线 | 运行 | structure_bridge.py 1012 行已写，测试待生成（G-A03） |
+| W3-A P06.1 事件身份 | 完成（待提交） | events.py 57 测全绿：事件键/去重不吞修订/预期差降级/可知时钟/资产适用性 |
+| W3-B P07.3 期权背景 | 运行 | options_context.py（A09：IV 插值/25D 偏斜/OI 聚合/时钟分离） |
+| 前端真实 API 接线 | 完成（已提交） | 能力清单探测 → 未就绪直接降级；页面横幅明示「结构示例」 |
 | 逐页审查 ×3 | 运行 | 策略衍生品 / 金融配置 / 证据事件 |
 | W1-M 合同冻结 | 完成 | `app/schemas/trading_workspace.py` + 反例 fixture + 12 项合同测试全绿 |
 | W0-A 来源与日历缺口盘点 | 完成 | 24 项来源能力 / 12 独立缺口；三大阻塞：大宗美股日历缺失、周K未发布+四币硬编码、乘数口径未登记 |
