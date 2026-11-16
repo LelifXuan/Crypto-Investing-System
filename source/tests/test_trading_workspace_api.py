@@ -351,7 +351,8 @@ def test_versions_reports_real_structure_source(monkeypatch):
     assert response.json()["history_assembly"].startswith("trading-workspace-")
 
 
-def test_versions_degrades_when_source_is_unregistered(monkeypatch):
+def test_versions_degrades_structure_but_keeps_quotes_ready(monkeypatch):
+    """来源未登记时：行情仍 ready（可显示真实数据），只有结构能力降级。"""
     client = _patched_client(
         monkeypatch, rows=_archive_rows(3, source="gateio:futures.candlesticks")
     )
@@ -360,7 +361,10 @@ def test_versions_degrades_when_source_is_unregistered(monkeypatch):
     assert response.status_code == 200, response.text
     capabilities = response.json()["capabilities"]["crypto"]
     assert capabilities["structure_source"] == "unconfirmed"
-    assert capabilities["reason"] == "archive_source_not_registered"
+    assert capabilities["structure_reason"] == "archive_source_not_registered"
+    # 结构能力不足不得把"有没有行情"也一票否决
+    assert capabilities["daily"] is True
+    assert "reason" not in capabilities
 
 
 def test_versions_stays_unconfirmed_when_no_candles(monkeypatch):

@@ -107,14 +107,6 @@ def _history_identity(instrument: Instrument, interval: str) -> HistorySeriesIde
     )
 
 
-def _horizon_for_interval(interval: str) -> str:
-    """K 线周期 → 交易级别（与 ``_CRYPTO_HORIZONS`` 成对，不独立定义映射）。"""
-    for horizon, (_profile_id, mapped_interval) in _CRYPTO_HORIZONS.items():
-        if mapped_interval == interval:
-            return horizon
-    raise HTTPException(status_code=400, detail=f"unsupported bar interval: {interval}")
-
-
 def _structure_input(
     *,
     instrument: Instrument,
@@ -240,7 +232,7 @@ async def read_workspace_opportunities(
             },
         }
 
-    trend_levels_versions = {
+    versions = {
         "service": SERVICE_VERSION,
         "setups": SETUP_RULES_VERSION,
         "features": FORMULA_VERSION,
@@ -261,7 +253,7 @@ async def read_workspace_opportunities(
             "gaps": ["no_closed_candles"],
             "opportunities": [],
             "snapshot_id": None,
-            "versions": trend_levels_versions,
+            "versions": versions,
         }
 
     # 归档接收时刻是**唯一**可用墙钟：它属于这批事实，不是"现在"。
@@ -366,10 +358,12 @@ async def read_workspace_versions(
 
     能力必须反映**当前实例的实际可产性**，而不是静态声明：
     - traditional：交易所日历未接入（W0-A G-X1）→ 恒不可用；
-    - crypto：还要求该标的在目录里有完整身份（venue/product/乘数/日历）、库里
-      有已闭合行情，且这些归档行能被装配成研究序列（来源已登记、单位可显式映射、
-      接收时刻可核验）。缺任一项即声明不可用并给出 reason，前端因此不会发出
-      注定失败的请求。
+    - crypto 的 `weekly/daily/h4`：要求该标的在目录里有完整身份（venue/product/
+      乘数/日历）且库里有已闭合行情——满足即可返回真实行情；
+    - crypto 的 `structure_source`：另外要求这些归档行能被装配成研究序列（来源已
+      登记、单位可显式映射、接收时刻可核验）。**结构能力不足不影响行情可用性**：
+      此时 `structure_source="unconfirmed"` + `structure_reason`，前端继续渲染真实
+      行情，只是不产机会——绝不用示例合同顶掉可核验的行情（AGENTS §九.1）。
 
     ``structure_source`` 是**真实值**（``swing_bridge`` / ``unconfirmed``），来自
     ``history_assembly.history_capability``——它只做能力探测，不装配、不计算、不写库。
@@ -377,6 +371,7 @@ async def read_workspace_versions(
     instrument = await _instrument_contract(session, "crypto", instrument_id)
     crypto_reason: str | None = None
     structure_source = "unconfirmed"
+    structure_reason: str | None = None
     durations: dict[str, int | None] = {}
     if instrument is None:
         crypto_reason = "instrument_identity_incomplete"
@@ -385,17 +380,15 @@ async def read_workspace_versions(
         if not candles:
             crypto_reason = "no_closed_candles"
         else:
-            source = None
             sample = candles[0]
-            if isinstance(sample, dict):
-                source = sample.get("source")
-            else:
-                source = getattr(sample, "source", None)
-            structure_source, capability_reason = history_capability(
+            source = (
+                sample.get("source")
+                if isinstance(sample, dict)
+                else getattr(sample, "source", None)
+            )
+            structure_source, structure_reason = history_capability(
                 _history_identity(instrument, "1d"), source=source
             )
-            if capability_reason:
-                crypto_reason = capability_reason
         for horizon, (_profile_id, interval) in _CRYPTO_HORIZONS.items():
             try:
                 durations[horizon] = duration_ms_for_bar_interval(interval)
@@ -417,6 +410,7 @@ async def read_workspace_versions(
                 "structure_source": structure_source,
                 "bar_interval_duration_ms": durations,
                 **({"reason": crypto_reason} if crypto_reason else {}),
+                **({"structure_reason": structure_reason} if structure_reason else {}),
             },
             "traditional": {
                 "weekly": False,
