@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from app.services.trading_workspace import (
     budget,
+    equity_calendar,
     events,
     flow_context,
     lifecycle,
+    onchain_context,
     options_context,
     projection,
     rule_grades,
@@ -150,4 +152,6 @@ __all__ = [
     "flow_context",
     "options_context",
     "rule_grades",
+    "onchain_context",
+    "equity_calendar",
 ]
