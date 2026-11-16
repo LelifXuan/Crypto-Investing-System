@@ -26,6 +26,14 @@
       </div>
 
       <nav class="editorial-nav">
+        <!-- 2026-11-17（P05.4 / P11 预检阻断项 #5）：交易工作区此前只能手输 URL，
+             侧栏没有入口；且 /traditional 从未登记进门禁。此处补两个入口，
+             旧页并存至 P10 退役。 -->
+        <section class="editorial-nav-group" aria-labelledby="nav-workspace">
+          <h2 id="nav-workspace">交易工作区</h2>
+          <a data-page-link="trading-workspace" href="/crypto" aria-label="Crypto 工作区" title="Crypto 工作区"><span data-nav-icon="workbench"></span><span>Crypto 工作区</span></a>
+          <a data-page-link="trading-workspace-traditional" href="/traditional" aria-label="大宗与美股" title="大宗与美股"><span data-nav-icon="overview"></span><span>大宗与美股</span></a>
+        </section>
         <section class="editorial-nav-group" aria-labelledby="nav-research">
           <h2 id="nav-research">市场研究</h2>
           <a data-page-link="monitoring-overview" href="/monitoring-page" aria-label="监控总览" title="监控总览"><span data-nav-icon="overview"></span><span>监控总览</span></a>

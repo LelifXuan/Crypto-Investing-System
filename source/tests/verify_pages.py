@@ -60,6 +60,7 @@ PAGE_ROUTES = {
     # 交易工作区（W1 集成 2026-11-16）：/traditional 走同一 pageId 的第二个入口，
     # 目前登记主入口 /crypto；traditional 由 P05.4 双入口用例单独覆盖。
     "trading-workspace": "/crypto",
+    "trading-workspace-traditional": "/traditional",
 }
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
@@ -86,6 +87,7 @@ SPA_NAV_PAGES = {
 # 出现 render-fatal / error-state = 错误)
 REAL_CONTENT_SELECTORS = {
     "trading-workspace": [".tws-root", "[data-region='chart']"],
+    "trading-workspace-traditional": [".tws-root", "[data-region='chart']"],
     "research-workbench": [".research-workbench", ".research-matrix"],
     "monitoring-overview": [".macro-home-groups", ".monitoring-summary-surface"],
     "market-analysis": [".analysis-hero-grid", ".analysis-chart-grid"],

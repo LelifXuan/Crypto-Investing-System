@@ -52,6 +52,8 @@ const pageModules = {
   // 交易工作区（W1-C / P05.1，2026-11-16）：五个交易级别视图共用同一模块，
   // 市场由路径区分（/crypto、/traditional）。与旧页并存至 P10 退役。
   "trading-workspace": () => loadPageModule("./pages/trading_workspace/index.js"),
+  // 同模块第二入口：市场由路径区分（/traditional），不复制页面模块。
+  "trading-workspace-traditional": () => loadPageModule("./pages/trading_workspace/index.js"),
 };
 
 const PAGE_META = {
@@ -66,7 +68,8 @@ const PAGE_META = {
   "ashare-etf": { title: "A股 ETF", group: "配置", route: "/ashare-etf-page", layout: "workbench" },
   "gold-allocation": { title: "黄金配置", group: "配置", route: "/gold-allocation-page", layout: "workbench" },
   "knowledge-base": { title: "知识百科", group: "参考", route: "/knowledge-page", layout: "reference" },
-  "trading-workspace": { title: "交易工作区", group: "研究", route: "/crypto", layout: "workbench" },
+  "trading-workspace": { title: "Crypto 工作区", group: "交易工作区", route: "/crypto", layout: "workbench" },
+  "trading-workspace-traditional": { title: "大宗与美股", group: "交易工作区", route: "/traditional", layout: "workbench" },
 };
 
 let activeController = null;
