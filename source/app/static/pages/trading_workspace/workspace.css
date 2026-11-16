@@ -92,6 +92,56 @@
   line-height: 1.7;
 }
 
+/* --- 旧快照（LKG）：保留上次成功结果时的可见标注（P05.3） ----------------
+   语义分两档，颜色只做低饱和微调，不当错误告警（设计手册 7.10）：
+   - .is-refreshing  新请求在途，旧结果暂时可见；
+   - 默认（stale）    刷新失败，旧结果保留、等待重试。
+   两档都必须说明「下列内容属于谁」，避免把旧标的区间读成新标的（G-U02）。 */
+
+.tws-lkg-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.tws-lkg-banner__title {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tws-lkg-banner.is-refreshing {
+  border-style: solid;
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.tws-lkg-banner__detail {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* 已收到选择、数据尚未到达的控件：虚线边界，不用假 active 态。
+   与 .is-active（实线青绿）必须一眼可分，否则用户会以为数据已经换了。 */
+.tws-horizon-btn.is-pending,
+.tws-list-item.is-pending {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.tws-horizon-btn.is-pending {
+  animation: tws-skeleton-pulse 1600ms ease-in-out infinite;
+}
+
 .tws-retry {
   min-height: 40px;
   padding: 0 16px;
@@ -469,6 +519,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .tws-skeleton-row {
+    animation: none;
+  }
+  .tws-horizon-btn.is-pending {
     animation: none;
   }
   .tws-horizon-btn,

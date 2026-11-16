@@ -127,6 +127,66 @@ const PENDING_TEXT = "待评估";
 const UNAVAILABLE_TEXT = "尚未接入";
 
 // ---------------------------------------------------------------------------
+// 加载相位与旧快照（LKG）口径（P05.3）
+//
+// 相位只描述「这次请求走到哪一步」，不描述市场好坏：
+//   loading    无任何成功载荷、请求在途：四区骨架（不是通用 loading 壳）
+//   ready      展示的载荷与当前选择一致，且最近一次请求成功
+//   refreshing 展示的是上一次成功载荷（LKG）、新请求在途：必须标注旧
+//   stale      LKG 仍在，但最近一次刷新失败：保留旧结果，明确说失败
+//   error      从未成功且失败：错误空态 + 重试，不填占位数值
+// degraded（接口未就绪回落到结构示例）是**正交**标志，不并入相位：
+// 「示例数据」与「加载中/旧快照」是两件事，不能互相覆盖。
+// ---------------------------------------------------------------------------
+
+export const WORKSPACE_PHASES = Object.freeze({
+  LOADING: "loading",
+  READY: "ready",
+  REFRESHING: "refreshing",
+  STALE: "stale",
+  ERROR: "error",
+});
+
+/**
+ * 由状态推导相位（纯函数，Node 可直接校验）。
+ * 关键约束：有 LKG 时永远不退化成 loading/error 骨架 —— 旧结果保持可读。
+ *
+ * `seeded` 表示载荷来自**上一次挂载**的会话缓存（离页重开预热）：它尚未经
+ * 本次实测，因此不能算 ready，按「旧结果 + 待重读」呈现。
+ */
+export function resolveWorkspacePhase({
+  hasPayload = false,
+  refreshing = false,
+  refreshFailed = false,
+  seeded = false,
+} = {}) {
+  if (!hasPayload) {
+    return refreshFailed ? WORKSPACE_PHASES.ERROR : WORKSPACE_PHASES.LOADING;
+  }
+  if (refreshing) return WORKSPACE_PHASES.REFRESHING;
+  if (refreshFailed) return WORKSPACE_PHASES.STALE;
+  if (seeded) return WORKSPACE_PHASES.REFRESHING;
+  return WORKSPACE_PHASES.READY;
+}
+
+/** 失败原因码到可见说明的映射。未知码如实回显原文，不猜结论。 */
+const FAILURE_REASON_LABELS = {
+  network: "网络不可达",
+  http: "接口返回异常",
+  payload: "响应格式无法解析",
+  identity_mismatch: "响应与所选标的不一致",
+  workspace_capability_unavailable: "工作区尚未就绪",
+  traditional_calendar_not_integrated: "大宗／美股交易日历尚未接入",
+  unknown: "未识别原因",
+};
+
+export function failureReasonLabel(code) {
+  const raw = code ? String(code) : "";
+  if (!raw) return "";
+  return FAILURE_REASON_LABELS[raw] || raw;
+}
+
+// ---------------------------------------------------------------------------
 // 渲染小工具
 // ---------------------------------------------------------------------------
 
@@ -455,17 +515,25 @@ export function renderNotices(notices) {
     </div>`;
 }
 
-export function renderHorizonSwitcher(selection) {
+/**
+ * 级别切换器。`pendingHorizon` 是用户刚点、数据尚未到达的级别：
+ * 它不能抢走 `is-active`（那会让页面声称展示了新级别），改用 `is-pending`
+ * + aria-busy 标记「已收到，正在取数」，避免点击像没反应。
+ */
+export function renderHorizonSwitcher(selection, pendingHorizon = null) {
   const market = normalizeMarket(selection && selection.market);
   const active = selection && selection.horizon ? selection.horizon : DEFAULT_VIEW.horizon;
+  const pending = pendingHorizon && pendingHorizon !== active ? pendingHorizon : null;
   const buttons = viewsForMarket(market)
     .map((view) => {
       const isActive = view.horizon === active;
+      const isPending = view.horizon === pending;
       return `
         <button
           type="button"
-          class="tws-horizon-btn${isActive ? " is-active" : ""}"
+          class="tws-horizon-btn${isActive ? " is-active" : ""}${isPending ? " is-pending" : ""}"
           data-ws-horizon="${escapeHtml(view.horizon)}"
+          ${isPending ? 'data-ws-pending="true" aria-busy="true"' : ""}
           aria-pressed="${String(isActive)}">
           ${escapeHtml(view.label)}
         </button>`;
@@ -504,19 +572,23 @@ function renderOpportunityRow(row, selection) {
     </button>`;
 }
 
-export function renderLeftList(payload, selection) {
+export function renderLeftList(payload, selection, pendingInstrument = null) {
   const data = normalizePayload(payload);
   const selectedId = selection.instrument ? selection.instrument.instrument_id : null;
   const instrumentButtons = data.instruments
     .filter((item) => instrumentMatchesMarket(item, selection.market))
     .map((item) => {
       const isActive = item.instrument_id === selectedId;
+      // 刚点选、数据尚未到达的标的：标 is-pending 但不标 is-active，
+      // 面板内容仍属于旧标的，两者状态必须能被分清（G-U02）。
+      const isPending = !isActive && pendingInstrument === item.instrument_id;
       return `
         <button
           type="button"
-          class="tws-list-item tws-instrument-item${isActive ? " is-active" : ""}"
+          class="tws-list-item tws-instrument-item${isActive ? " is-active" : ""}${isPending ? " is-pending" : ""}"
           data-ws-instrument="${escapeHtml(item.instrument_id)}"
           data-ws-product="${escapeHtml(item.product || "")}"
+          ${isPending ? 'data-ws-pending="true" aria-busy="true"' : ""}
           ${isActive ? 'aria-current="true"' : ""}>
           <span class="tws-list-item__title">${escapeHtml(item.asset || item.instrument_id)}</span>
           <span class="tws-list-item__meta">${escapeHtml(
@@ -866,7 +938,7 @@ export function renderEvidenceBand(payload, selection) {
 
 function renderSkeletonPanel(title) {
   return `
-    <div class="tws-skeleton">
+    <div class="tws-skeleton" role="status" aria-label="${escapeHtml(title)}数据准备中">
       <div class="tws-skeleton-row tws-skeleton-row--head"></div>
       <div class="tws-skeleton-row"></div>
       <div class="tws-skeleton-row"></div>
@@ -884,11 +956,55 @@ function renderErrorPanel(title) {
 }
 
 /**
- * 骨架装配。phase 取值：loading / ready / error。
- * 三种 phase 共享同一区域骨架（结构稳定，避免 CLS），只替换区域内容。
+ * 旧快照（LKG）水印：切换标的后、新数据到达前，或刷新失败时，展示上一份
+ * 成功结果。文案只说「这是旧结果」，不带多空方向，也不冒充当前行情。
+ */
+function renderStaleBanner(phase, shown, requested, options = {}) {
+  const isRefreshing = phase === WORKSPACE_PHASES.REFRESHING;
+  const reasonLabel = failureReasonLabel(options.failureReason);
+  // 已展示内容自己的身份（不是用户此刻点选的身份）。
+  const shownInstrument = shown && shown.instrument ? shown.instrument.instrument_id : "";
+  const shownHorizon = shown ? horizonLabel(shown.horizon) : "";
+  const wantedInstrument = requested && requested.instrument ? String(requested.instrument) : "";
+  const wantedHorizon = requested && requested.horizon ? horizonLabel(requested.horizon) : "";
+  const switchedInstrument = Boolean(wantedInstrument && shownInstrument && wantedInstrument !== shownInstrument);
+  const switchedHorizon = Boolean(wantedHorizon && shownHorizon && wantedHorizon !== shownHorizon);
+  // 身份漂移时必须点名旧内容在说谁，否则用户会把旧标的区间读成新标的（G-U02）。
+  const driftParts = [];
+  if (switchedInstrument) driftParts.push(`${wantedInstrument}（当前为 ${shownInstrument}）`);
+  else if (switchedHorizon) driftParts.push(`${wantedHorizon}（当前为 ${shownHorizon}）`);
+  const identityNote = driftParts.length
+    ? `下列仍是${driftParts.join("、")}的旧结果，新结果到达后自动替换。`
+    : isRefreshing
+      ? "新数据到达后自动替换，无需重复点击。"
+      : "已保留上次成功结果，可稍后重试。";
+  const headline = isRefreshing
+    ? "正在读取新数据"
+    : `刷新未完成${reasonLabel ? `（${reasonLabel}）` : ""}`;
+  return `
+    <p
+      class="tws-lkg-banner${isRefreshing ? " is-refreshing" : ""}"
+      role="status"
+      data-ws-lkg="${escapeHtml(isRefreshing ? "refreshing" : "stale")}">
+      <span class="tws-lkg-banner__title">${escapeHtml(headline)}</span>
+      <span class="tws-lkg-banner__detail">${escapeHtml(identityNote)}</span>
+    </p>`;
+}
+
+/**
+ * 骨架装配。phase 取值：loading / ready / refreshing / stale / error。
+ * 五种 phase 共享同一区域骨架（结构稳定，避免 CLS），只替换区域内容。
+ *
+ * 冷态不空白（AGENTS §十一.3）：loading 相位也输出四个 data-region，
+ * 用区域化骨架而不是通用 loading 壳，实例检查不会判定为「仍在加载」。
+ * LKG 相位（refreshing/stale）渲染的是真实旧载荷 —— 失败不清空可读结果。
  */
 export function renderWorkspaceShell(payload, selection, options = {}) {
-  const phase = options.phase === "loading" || options.phase === "error" ? options.phase : "ready";
+  const requested = options.phase;
+  const phase =
+    typeof requested === "string" && Object.values(WORKSPACE_PHASES).includes(requested)
+      ? requested
+      : WORKSPACE_PHASES.READY;
   const sel = selection || {
     market: DEFAULT_VIEW.market,
     horizon: DEFAULT_VIEW.horizon,
@@ -916,25 +1032,28 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
   let center;
   let right;
   let evidence;
-  if (phase === "loading") {
+  if (phase === WORKSPACE_PHASES.LOADING) {
     left = renderSkeletonPanel("列表");
     center = renderSkeletonPanel("图表");
     right = renderSkeletonPanel("条件");
     evidence = renderSkeletonPanel("证据");
-  } else if (phase === "error") {
+  } else if (phase === WORKSPACE_PHASES.ERROR) {
     left = renderErrorPanel("列表");
     center = renderErrorPanel("图表");
     right = renderErrorPanel("条件");
     evidence = renderErrorPanel("证据");
   } else {
-    left = renderLeftList(payload, sel);
+    // 旧载荷的列表里可能根本没有用户刚选的标的（新标的还没发布）：
+    // 用 is-pending 标出「已收到选择、正在取数」，不给假 active。
+    const requestedInstrument = options.requested ? options.requested.instrument : null;
+    left = renderLeftList(payload, sel, requestedInstrument);
     center = renderChartPanel(payload, sel);
     right = renderConditionsPanel(payload, sel);
     evidence = renderEvidenceBand(payload, sel);
   }
 
   const retryButton =
-    phase === "error"
+    phase === WORKSPACE_PHASES.ERROR || phase === WORKSPACE_PHASES.STALE
       ? '<button type="button" class="tws-retry" data-ws-retry>重新加载</button>'
       : "";
 
@@ -946,17 +1065,32 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
     ? `<p class="tws-degraded-banner" role="status" data-ws-degraded="${escapeHtml(degradeReason || "unknown")}">接口尚未就绪${degradeReason ? `（${escapeHtml(degradeReason)}）` : ""}；下列为结构示例，不代表当前市场行情。</p>`
     : "";
 
+  const staleBanner =
+    phase === WORKSPACE_PHASES.REFRESHING || phase === WORKSPACE_PHASES.STALE
+      ? renderStaleBanner(phase, sel, options.requested, options)
+      : "";
+  // 仅在「已展示内容」与「用户新选择」不一致时把新选择列为 pending，
+  // 否则同一级别会被标成一边 active 一边 pending。
+  const requestedHorizon = options.requested ? options.requested.horizon : null;
+  const pendingHorizon =
+    requestedHorizon && requestedHorizon !== sel.horizon ? requestedHorizon : null;
+
   return `
-    <div class="tws-root" data-ws-phase="${escapeHtml(phase)}"${degraded ? ' data-ws-degraded="true"' : ""}>
+    <div
+      class="tws-root"
+      data-ws-phase="${escapeHtml(phase)}"
+      ${degraded ? 'data-ws-degraded="true"' : ""}
+      ${phase === WORKSPACE_PHASES.REFRESHING || phase === WORKSPACE_PHASES.STALE ? 'data-ws-lkg="true"' : ""}>
       <header class="tws-header">
         <div class="tws-header__text">
           <p class="eyebrow">TRADING WORKSPACE</p>
           <p class="tws-context-line">${escapeHtml(contextLine)}</p>
         </div>
-        ${renderHorizonSwitcher(sel)}
+        ${renderHorizonSwitcher(sel, pendingHorizon)}
         ${retryButton}
       </header>
       ${degradedBanner}
+      ${staleBanner}
       ${renderNotices(sel.notices)}
       <div class="tws-grid">
         <aside class="tws-panel tws-left" data-region="left-list" aria-label="自选与机会列表">${left}</aside>
