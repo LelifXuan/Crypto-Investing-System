@@ -885,8 +885,13 @@ async def test_twenty_concurrent_readers_ten_write_rounds_zero_unrecovered_locks
     assert reads > 0
     # 读者没有看到中间态：只在 commit 之后才观察到新的 seq
     assert seen_seq and max(seen_seq) <= 10
+    # writer lock 覆盖完整事务边界，因此 20 读者 + 串行写连一次锁错误都不该出现：
+    # 既没有"未恢复"，也没有需要重试的原始 database is locked。
     assert store.stats["unrecovered"] == 0
+    assert store.stats["lock_errors"] == 0
+    assert store.stats["retried"] == 0
     assert store.stats["gate_leaks"] == 0
+    assert store.stats["published_versions"] == 10
     assert database._writer_depth == 0
     assert database._ambient_writer_session is None
     assert database._writer_owner is None
