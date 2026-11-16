@@ -250,7 +250,7 @@ acceptance: [G-U02, G-U03, G-P03]
 | P0#5 | 导航入口 + /traditional 门禁 | **闭合** | 侧栏「交易工作区」双入口、main.js 第二 pageId、verify_pages 登记 |
 | P0#1 | 机会产出链路 | 在飞 | history_assembly.py（ResearchHistory 装配） |
 | P0#2 | 9 模块无消费者 | 部分 | publication 已接入设计；budget/lifecycle/events/flow/options/rule_grades 待接线 |
-| P06.2 | 环境摘要 | 在飞 | market_context.py（三组核心值 ≤3 + 事件 ≤3 条） |
+| P06.2 | 环境摘要 | **闭合** | market_context.py 1789 行 / 53 测：三组各恰好 3 核心值（折叠项字段全等、folded_keys 恒下发）、事件时间线四条相关性分支、summary ≤3、无零填充 |
 | P07.2 | 链上成本线 | **闭合** | onchain_context.py 1825 行 / 79 测；资产隔离四道硬闸 |
 | P08.1 | 传统资产日历 | **闭合** | equity_calendar.py 1412 行 / 65 测；NYSE 2026-2028 官方核验 |
 | P05.3 | LKG/取消/快速切换 | **闭合** | 五态相位 + request gate 票号 + LKG 保护；修跨标的身份泄漏 |
