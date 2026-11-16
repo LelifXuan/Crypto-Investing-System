@@ -1,0 +1,211 @@
+# 并行实施任务索引（2026-11-16）
+
+按 `docs/codex-parallel-development-plan-20261111.md` 组织；本文件由主控 M 维护，
+执行槽只读。状态取值：待就绪 / 运行 / 待集成 / 验证失败 / 完成。
+
+## 基线与偏差
+
+- 基线身份：`ff72134`（dev/20261116-archive，归档 12 提交后工作树清零）。
+- 逐文件哈希清单：`reports/workspace-redesign-w0/baseline-manifest.txt`（2566 文件）。
+- **偏差记录**：编排方案 §3 建议每槽独立 worktree；本会话子代理共享文件系统且不执行
+  git 命令，改用「单集成树 + 严格 allowed_paths/forbidden_paths + M 统一提交」达到
+  同等纪律（方案明示"路径约束是协作纪律"）。文件所有权违规目标仍为 0。
+
+## 资源表
+
+| 任务组 | 执行者 | 端口 | APP_RUNTIME_ROOT | 报告目录 | 清理责任 |
+|---|---|---|---|---|---|
+| 逐页审查 ×3 | 审查槽 | 8011/8012/8013 | `QA/cis-audit-*-20261116` | `docs/trading-validity-audit-20261116-*.md` | 各槽自收 |
+| 技术债 T1—T5 | 债项槽 | —（无实例） | — | `source/reports/tech-debt-20261116-t*` | 各槽自收 |
+| P00.1/P00.3 | 盘点槽 | — | — | `docs/trading-workspace-p00-*.md` | — |
+| W0-A / W1-A/B/C | 见任务卡 | —（W1 阶段无实例） | — | `source/reports/workspace-redesign-w1-*` | 各槽自收 |
+
+浏览器重压/全站验收一次只开一组（方案 §3）；后续验证实例端口从 8021 起顺延。
+
+## 状态总览
+
+| 任务 | 状态 | 备注 |
+|---|---|---|
+| P00.3 冻结清单 | 完成 | 30 已确认参数 / 16 待定 / 15 规则版本；4 处文档冲突待用户裁决 |
+| P00.1 消费者盘点 | 运行 | 供应商错误一次，已恢复续跑 |
+| 技术债 T2 ETF Decimal | 完成（待集成） | 权重/金额全 Decimal、接口兼容、金额守恒回放 13 测；357 全绿（M 已抽查 31 核心测）；残留 float 登记 T2-residual |
+| 技术债 T5 策略写事务 | 完成（待集成） | 三段式拆分（计算出锁/journal 短事务/审计独立 session）+ 真实锁证明 13 守卫；234 全绿（M 已抽查 23）；残留：precompute 兼容通道、输入重查盲区（已文档化） |
+| 技术债 T3 指标口径 | 完成（待集成） | `core/float_caliber.py` 登记表 + 价格维迁移 Decimal；456 全绿（M 抽查 50）；黄金执行引擎遗留已登记 |
+| 技术债 T1 宏观同步 | 完成（待集成） | `macro/sync_pipeline.py` 接入 monitoring 端点+worker；I2 超时对齐（批 180s=阶段 180s）；28 测试过；取源出写锁 |
+| 技术债 T4 worker 写锁 | 完成（待集成） | indicator_monitoring 973 行改造 + worker 接入；12 writer 测试过；与 T1 在 worker 文件上无冲突（M 已核） |
+| FIX-1 扫描价位守卫 | 完成（待集成） | 6 文件 199 行；80 测试过（含新 test_strategy_price_guard_render.py） |
+| FIX-2 跨页核验渲染 | 完成（待集成） | **9 失败实为 8002 无后端的环境问题，真实代码缺陷仅 1 处**（注释被切片吞入触发禁令词）；四态浏览器契约 5/5、17 测试（M 起实例复核 17/17） |
+| 证据审查报告 | 未完成 | 代理两次中断（网络断连）+ 无产出；4 目录历史证据仍在，报告待新代理或 M 补 |
+| 逐页审查 ×3 | 运行 | 策略衍生品 / 金融配置 / 证据事件 |
+| W1-M 合同冻结 | 完成 | `app/schemas/trading_workspace.py` + 反例 fixture + 12 项合同测试全绿 |
+| W0-A 来源与日历缺口盘点 | 完成 | 24 项来源能力 / 12 独立缺口；三大阻塞：大宗美股日历缺失、周K未发布+四币硬编码、乘数口径未登记 |
+| W1-A P01.1 标的/Series/Profile 目录 | 完成（待集成） | 46 新测试+合同 12 全绿（主控已复核）；版本冲突保护、XAUT/黄金身份隔离 |
+| W1-B P02.1 趋势/量能/波动基础数学 | 完成（待集成） | features.py 470 行+39 测试；公式版本 v1、种子三选一显式、97 全绿；M 复核 + 卡 10 交叉复核通过（Fraction 独立复算手算样本全对） |
+| W1-C P05.1 工作区骨架（fixture 驱动） | 完成（待集成） | view/index/workspace.css+23 测试；四区布局、URL 状态纯函数、traditional 无 4h 假入口、G-U03 证据 3 组；M 已复核 81 全绿 |
+
+### W1 集成结果（2026-11-16 完成 ✅）
+1. ✅ `web/router.py`：`/crypto`、`/traditional` 已挂（编译+lint 通过）。
+2. ✅ `main.js`：`trading-workspace` 已注册 pageModules + PAGE_META。
+3. ✅ fixture 暴露到 `app/static/fixtures/trading_workspace/`。
+4. ✅ Playwright 实例检查：两入口 200、`.tws-root` phase=ready、四区齐、**crypto 4 个级别入口 / traditional 2 个（无 4H 假入口，G-U01）**、pageerror=0、console.error=0。
+5. ✅ `verify_pages.py` 已登记 `trading-workspace`（route `/crypto` + real-content-selector `.tws-root`）；单页门禁 73ms PASS；全站 12 页 cold-start + 11 SPA 全 OK。
+6. ✅ 相关测试面 205 项全过。
+
+### W1 原始集成清单（已完成，保留供追溯）
+1. `web/router.py` 挂 `/crypto`、`/traditional` → trading_workspace 模块（M 所有，无冲突可先行）。
+2. `main.js` pageModules/PAGE_META 注册（pageId `trading-workspace`，同模块双路由）——**等 FIX-2 完成后做**（避免双写）。
+3. fixture 暴露：✅ 已复制 `contract_v1_normal.json` → `app/static/fixtures/trading_workspace/`（P05.2 真实 API 落地时只换取数层）。
+4. workspace.css 自注入保留（模板统一挂载留 P05.3）。
+5. verify_pages 注册新页 + real-content-selector `.tws-root[data-ws-phase]`，全站冷启动/SPA（共享路由改动 → 全站门禁）。
+
+## 任务卡（方案 §7 格式）
+
+### W0-A source-calendar-gap-inventory
+```yaml
+task_id: W0-A-source-calendar-gaps
+base_revision: ff72134
+contract_version: trading-workspace-contract-v1
+allowed_paths: [docs/execution/w0a-source-calendar-gaps-20261116.md]   # 只读盘点，唯一新建文件
+forbidden_paths: [一切源码/配置/测试]
+goal: 盘点 integrations 各来源能力（单位/交易所/产品/频率/延迟/配额/修订/缓存）与
+      五个视图所需输入（周K/日历/乘数/成交量口径）的真实缺口
+acceptance: [G-D01 边界输入清单草案, G-D04 来源能力表]
+```
+
+### W1-A p01-1-catalog-profiles
+```yaml
+task_id: W1-A-p01.1-catalog-profiles
+base_revision: ff72134
+contract_version: trading-workspace-contract-v1
+depends_on: [W1-M-contract-v1]
+allowed_paths: [source/app/services/trading_workspace/profiles.py,
+                source/app/services/trading_workspace/__init__.py,
+                source/tests/test_trading_workspace_profiles.py]
+forbidden_paths: [app/db/models/*, app/repositories/*, 共享路由/main.js, 知识百科, app/services/(其余)]
+goal: 五视图身份配置（Market/Series/Profile 注册表）+ 缺字段拒绝（G-D01 正反例）；
+      适配既有 instrument 目录只读，不写库
+acceptance: [G-D01 合同部分, G-A02 profile 版本身份]
+stop_conditions: [需要新表/迁移, 需要改 schemas/trading_workspace.py]
+```
+
+### W1-B p02-1-core-math
+```yaml
+task_id: W1-B-p02.1-core-math
+base_revision: ff72134
+contract_version: trading-workspace-contract-v1
+depends_on: [W1-M-contract-v1]
+allowed_paths: [source/app/services/trading_workspace/features.py,
+                source/app/services/trading_workspace/__init__.py,
+                source/tests/test_trading_workspace_features.py]
+forbidden_paths: [app/quant/*（T3 在改）, research_*/strategy_*, workers, 知识百科]
+goal: 算法合同 §5 的 SMA/EMA/TR+ATR14(Wilder)/RVOL20 纯计算 + 趋势四维输出
+      （排列/斜率/价格位置/成熟度）；种子/预热/容差显式版本化（formula_version）；
+      独立实现，不修改旧 quant 指标
+acceptance: [G-A01 手算一致/边界, G-A02 显示窗口不改指标值]
+```
+
+### W1-C p05-1-workspace-shell
+```yaml
+task_id: W1-C-p05.1-workspace-shell
+base_revision: ff72134
+contract_version: trading-workspace-contract-v1
+depends_on: [W1-M-contract-v1]
+allowed_paths: [source/app/static/pages/trading_workspace/index.js,
+                source/app/static/pages/trading_workspace/view.js,
+                source/tests/test_trading_workspace_shell_static.py]
+forbidden_paths: [main.js, templates/page.html, app/web/router.py, 共享 CSS, 知识百科]
+goal: 左列表/中图表/右条件 + 下方证据的布局渲染与 URL 状态（horizon/instrument/product），
+      以 contract_v1_normal.json fixture 驱动；空态/缺字段降级如实
+acceptance: [G-U01 骨架可达性（静态）, G-U04 无未解释错误（静态）]
+```
+
+## 审查发现与修复队列（2026-11-16）
+
+| ID | 级别 | 发现 | 处理 |
+|---|---|---|---|
+| A1 | P1 | 机会扫描详情抽屉漏价位守卫（null/零价/几何违反仍渲染可执行+杠杆卡） | FIX-1 槽 |
+| A2 | P1 | 监控总览 cross_page_check 无渲染入口（渲染器在未挂载的 monitoring.js） | FIX-2 槽（M 交接 main.js 所有权） |
+| A3 | P2 | WAIT_LEVELS（有方向缺价位）被渲染成 idle「无机会」 | FIX-1 |
+| A4 | P2 | 杠杆全链路缺「未计入账户资金/组合风险」标注 | FIX-1 |
+| A5 | P2 | plan 态与数据 pending 态共用虚线 class 不可分 | FIX-1 |
+| A6 | P2 | 报价过期暂停有短暂恢复窗口 | FIX-1 |
+| T2-residual | P3 | ETF 行情快照存层（QuoteSnapshot float）与 NavSeries float——Decimal 迁移自然下一批（牵动缓存/worker） | 排期 P01.4 后 |
+| T5-residual | P2 | precompute 兼容通道未拆（strategy_unified 任务仍在共享 writer 会话）+ 输入重查盲区（live dashboard/缓存命中派生读） | 下一写锁批次 |
+
+## 主控裁决记录
+
+- **合同 v2 计划（延后到 P07/P08 批次，不在 W1 中途换版）**：Instrument 增
+  `proxy_for`（XAUT 等代理资产归属）+ `product`/`volume_unit` 固化为 Enum/Literal 词表。
+  W1-A 的服务层包装（InstrumentEntry）过渡有效；additive 升版不影响 v1 fixture。
+- **traditional_daily 的 SMA50/200**：按 P00.3 已确认参数 #4 补入（周/日视图引用日线
+  SMA50/200），profile notes 标注算法合同 §3 表的文义冲突；此项已在 P00.3 待用户裁决清单。
+- **`__init__.py` 共有权属**（W1-A/W1-B 交叠）：集成时由 M 合并再导出，检查无冲突。
+
+## W2 任务卡草案（P03/P04/P05 真实化，合同先冻结）
+
+### W2-B p03-1-setups-state-machine
+```yaml
+task_id: W2-B-p03.1-setups
+base_revision: <W1 集成提交>
+contract_version: trading-workspace-contract-v1
+depends_on: [W1-B-p02.1-core-math, W1-A-p01.1-catalog-profiles]
+allowed_paths: [source/app/services/trading_workspace/setups.py, 对应测试]
+forbidden_paths: [旧 research_opportunity/strategy_*（历史解释不动）, workers, 前端]
+goal: 趋势回调/突破复测两类规则的多空条件（算法合同 §14 候选规则表逐条实现：
+      冻结基准/等待区域/观察触碰/确认触发/候选保护边界/追价上限/目标几何/净收益风险筛选
+      >=2），research_only 标记；正反例真值表
+acceptance: [G-O01 两策略×多空×profile≥80组正反例]
+stop_conditions: [需要改公共合同, 发现参数需用户拍板]
+```
+
+### W2-B p03-2-episode-lifecycle
+```yaml
+task_id: W2-B-p03.2-episode
+depends_on: [W2-B-p03.1-setups]
+allowed_paths: [source/app/services/trading_workspace/lifecycle.py, 对应测试]
+goal: episode 身份、状态迁移（watching→armed→triggered→expired/invalidated/closed）、
+      重复尝试计数、期限管理（A13 候选时间参数）、终态不可复活、休市/故障不算价格条件失败
+acceptance: [G-O02 全边覆盖+复活0, G-O03 期限边界]
+```
+
+### W2-A p01-2-weekly-k-publication（依赖 W0-A 缺口结论）
+```yaml
+task_id: W2-A-p01.2-weekly-k
+depends_on: [W1-A-p01.1-catalog-profiles]
+allowed_paths: [source/app/services/trading_workspace/series_publication.py, 对应测试]
+goal: 周一 00:00 UTC 起 7 完整日线聚合（复用 research_horizons 已验证规则，解除
+      ResearchSeries 硬编码的发布侧）、缺日整周失效、市场日历收盘规则接口
+acceptance: [G-D02 OHLC/边界手算一致]
+```
+
+### W2-C p05-2-real-api-wiring
+```yaml
+task_id: W2-C-p05.2-real-api
+depends_on: [W2-B-p03.1, W2-M-projection-rest]
+goal: 工作区接真实投影 API、图表/计划/快速切换（G-U02 身份匹配、G-P03 压力）
+acceptance: [G-U02, G-U03, G-P03]
+```
+
+## 运行事件日志
+
+- 2026-11-16 W1-B 首实例挂起（25 分钟无工具活动，供应商不稳同款），已停止并重派；产物文件无损失（features.py 尚未写出）。
+- 2026-11-16 08:45-08:48 **供应商事件**：9 个代理（T1-T5、FIX-1/2、金融/证据审查）在同一分钟集体悬死（模型请求无响应）。已全部停止并按文件现场恢复：
+  半成品保留有效者续跑（T5 四文件+write_journal、T2 四 schema、T4 indicator_monitoring、T1 sync_pipeline）；无半成品者重派（T3、FIX-1/2）；
+  **金融审查报告已完整**（6 节含 P0/P1 与黄金修复五点复核，代理仅差汇报），不需重跑；证据审查按 4 个已留证据目录打捞续跑。
+  运行中未受影响：W1-C（无挂起通知，静态目录已建）、W1-B 重派实例。
+- 2026-11-16 供应商事件后恢复派发共 8 槽（T1/T2/T4/T5 续跑、T3/FIX-1/FIX-2 重派、证据审查打捞）。
+- 2026-11-16 **根因确认**：所谓"供应商事件"实为 5 小时计划用量上限（T3 失败消息明示
+  reset at 11:40:18Z = 北京 19:40）。8 个恢复槽在耗尽窗口内无法工作，已全部停止保配额。
+  **19:42 已排定自动恢复**（恢复卡：`recovery-dispatch-20261116.md`，10 张任务卡含半成品现场）。
+- 2026-11-16 主线趁余量完成金融审查两个 P1 修复（M 亲自）：
+  P1-1 research.css 主次面板解释提示桌面隐藏 → `:not(.research-horizon-notice)` 排除；
+  P1-2 formatSourceAge null→「更新时间待确认」（Number(null)===0 伪 0 秒残留）。
+  守卫 `tests/test_financial_audit_p1_fixes.py` 3 项 + 既有 35 项全绿。
+
+## 度量（方案 §10，集成时填写）
+
+| 任务 | 排队 | 实现 | 测试 | 修复 | 集成 |
+|---|---|---|---|---|---|
+| W1-B | | | | | |
+| W1-A | | | | | |
+| W1-C | | | | | |
