@@ -88,6 +88,22 @@ def _to_decimal(value: Any, name: str) -> Decimal:
     return result
 
 
+def _structure_from_swing_frame(
+    frame: Any, *, bars: Sequence[Bar], as_of: datetime, degree: str
+) -> StructureContext:
+    """P02.2 结构桥接：已确认摆动帧 → StructureContext。
+
+    function 级 import：桥接模块依赖 research_swing 的帧类型，避免服务层
+    在未接入结构链路时也被迫加载它。
+    """
+    from app.services.trading_workspace.structure_bridge import build_structure_context
+
+    try:
+        return build_structure_context(frame, bars=bars, as_of=as_of, degree=degree)
+    except Exception as exc:  # noqa: BLE001 — 明确转成服务层错误，不静默降级
+        raise ServiceInputError(f"structure bridge failed: {exc}") from exc
+
+
 def _field(row: Any, name: str) -> Any:
     """同时接受 dict 与属性对象（仓储 ORM 行 / 测试 fixture）。"""
     if isinstance(row, dict):
@@ -199,6 +215,9 @@ class WorkspaceResult:
     evaluations: tuple[SetupEvaluation, ...]
     availability: AvailabilityState = AvailabilityState.READY
     gaps: tuple[str, ...] = ()
+    # 结构来源：swing_bridge（生产路径）/ explicit（调用方注入）/ unconfirmed（未接入）。
+    # 可解释性要求用户能看出「为什么这里没有机会」是否因为结构未确认。
+    structure_source: str = "unconfirmed"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -206,6 +225,7 @@ class WorkspaceResult:
             "as_of": self.as_of.isoformat(),
             "availability": self.availability.value,
             "gaps": list(self.gaps),
+            "structure_source": self.structure_source,
             "published_view": self.published_view.model_dump(mode="json"),
             "opportunities": [item.model_dump(mode="json") for item in self.opportunities],
             "versions": {
@@ -222,21 +242,40 @@ def evaluate_workspace(
     profile: Any,
     as_of: datetime,
     candles: Sequence[Any],
-    trend: str,
+    trend: str | None = None,
     levels: Iterable[dict[str, Any]] = (),
     episode_prefix: str = "ep",
     source_refs: Sequence[str] = (),
+    swing_frame: Any = None,
+    structure_degree: str = "local",
 ) -> WorkspaceResult:
     """真实行情 → 全部机会判定 → 同一发布视图。
 
     ``profile`` 为 ``profiles.ViewProfile``；``candles`` 必须是已闭合、按时间升序
     的同源序列（调用方负责来源连续性；混源/缺段由 P01.3 发布层拦截）。
+
+    结构输入二选一：
+    - ``swing_frame``（P02.2 结构桥接）：传入已确认摆动帧时，由
+      ``structure_bridge`` 派生结构上下文——**这是生产路径**；
+    - ``trend`` + ``levels``（显式注入）：供测试与尚未接入摆动链路的视图使用。
+    两者都给时以 ``swing_frame`` 为准（避免调用方同时声明两套结构）。
+    都不给时按 ``mixed`` + 空结构位判定，让 setups 如实输出「结构未确认、无候选」。
     """
     if getattr(as_of, "tzinfo", None) is None:
         raise ServiceInputError("as_of must be UTC-aware")
     bars = build_bars(candles, as_of=as_of)
     atr = build_atr(bars)
-    structure = build_structure(trend=trend, levels=levels)
+    structure_source = "explicit"
+    if swing_frame is not None:
+        structure = _structure_from_swing_frame(
+            swing_frame, bars=bars, as_of=as_of, degree=structure_degree
+        )
+        structure_source = "swing_bridge"
+    elif trend is not None:
+        structure = build_structure(trend=trend, levels=levels)
+    else:
+        structure = build_structure(trend="mixed", levels=())
+        structure_source = "unconfirmed"
     inputs = SetupInputs(
         instrument=instrument,
         profile=profile,
@@ -302,6 +341,7 @@ def evaluate_workspace(
         evaluations=evaluations,
         availability=AvailabilityState.READY,
         gaps=tuple(gaps),
+        structure_source=structure_source,
     )
 
 

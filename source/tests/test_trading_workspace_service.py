@@ -214,3 +214,39 @@ def test_workspace_gaps_are_reported():
     )
     assert result.opportunities == ()
     assert result.gaps or all(evaluation.state is None for evaluation in result.evaluations)
+
+
+# --- 2026-11-17：结构来源可解释性（P02.2 接线） -------------------------------
+
+
+def test_structure_source_defaults_to_unconfirmed():
+    """既无摆动帧也无显式趋势时，如实标 unconfirmed（不假装结构已确认）。"""
+    result = evaluate_workspace(
+        instrument=_instrument(),
+        profile=_profile(),
+        as_of=AS_OF,
+        candles=_candles(),
+    )
+    assert result.structure_source == "unconfirmed"
+    assert result.as_dict()["structure_source"] == "unconfirmed"
+
+
+def test_structure_source_reports_explicit_input():
+    result = evaluate_workspace(
+        instrument=_instrument(),
+        profile=_profile(),
+        as_of=AS_OF,
+        candles=_candles(),
+        trend="up",
+    )
+    assert result.structure_source == "explicit"
+
+
+def test_swing_frame_takes_precedence_over_explicit_trend():
+    """同时给出时以摆动帧为准——避免调用方声明两套结构。"""
+    import inspect
+
+    source = inspect.getsource(evaluate_workspace)
+    swing_pos = source.index("if swing_frame is not None")
+    explicit_pos = source.index("elif trend is not None")
+    assert swing_pos < explicit_pos, "swing_frame 分支必须先于显式 trend 分支"
