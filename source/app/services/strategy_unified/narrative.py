@@ -153,7 +153,9 @@ class NarrativeRenderer:
                 "direction": tactical.direction,
                 "direction_label": _cn_direction(tactical.direction),
                 "basis": f"1d/4h 综合分数 {_fmt_score(tactical)}；{_clean_evidence(tactical.evidence, fallback='缺少日线/4H 结构证据明细，不能把战术方向升级为强执行。')}",
-                "required_signal": tactical_plan.entry_logic if tactical_plan else "等待 4H 收盘确认战术结构延续。",
+                "required_signal": tactical_plan.entry_logic
+                if tactical_plan
+                else "等待 4H 收盘确认战术结构延续。",
             },
             {
                 "key": "execution",
@@ -166,7 +168,9 @@ class NarrativeRenderer:
             },
         ]
 
-        watchlist = self._watchlist(tactical, execution, tactical_plan, execution_plan, risk_alerts, nodes)
+        watchlist = self._watchlist(
+            tactical, execution, tactical_plan, execution_plan, risk_alerts, nodes
+        )
         action = self._action(state, tactical, execution, watchlist)
         return {
             "headline": headline,
@@ -198,29 +202,45 @@ class NarrativeRenderer:
         risk_alerts: Sequence[RiskAlert],
         nodes: Sequence[TimeframeNode] = (),
     ) -> list[dict[str, str]]:
-        side = "空头" if tactical.direction == "SHORT" else "多头" if tactical.direction == "LONG" else "方向"
+        side = (
+            "空头"
+            if tactical.direction == "SHORT"
+            else "多头"
+            if tactical.direction == "LONG"
+            else "方向"
+        )
         h4 = _node_by_tf(nodes, "4h")
         h1 = _node_by_tf(nodes, "1h")
         m15 = _node_by_tf(nodes, "15m")
-        direction = "SHORT" if execution.direction == "WAIT_SHORT_TRIGGER" or tactical.direction == "SHORT" else "LONG"
+        direction = (
+            "SHORT"
+            if execution.direction == "WAIT_SHORT_TRIGGER" or tactical.direction == "SHORT"
+            else "LONG"
+        )
         h4_level = _structure_level(h4, direction)
         h1_trigger = _structure_level(h1, direction)
         h1_failure = _failure_level(h1, direction)
         m15_trigger = _structure_level(m15, direction)
         m15_failure = _failure_level(m15, direction)
         if direction == "SHORT":
-            h1_condition = f"1H 收盘跌破 {_fmt_price(h1_trigger)} 后，反抽不能站回 {_fmt_price(h1_failure)}。"
+            h1_condition = (
+                f"1H 收盘跌破 {_fmt_price(h1_trigger)} 后，反抽不能站回 {_fmt_price(h1_failure)}。"
+            )
             m15_condition = f"15M 反抽不站回 {_fmt_price(m15_failure)}，且跌破/维持在 {_fmt_price(m15_trigger)} 下方，过滤追空风险。"
             fail_condition = f"15M 触发后快速站回 {_fmt_price(m15_failure)}，或 1H 收盘站回 {_fmt_price(h1_failure)}，空头执行失效。"
         else:
-            h1_condition = f"1H 收盘站上 {_fmt_price(h1_trigger)} 后，回踩不能跌回 {_fmt_price(h1_failure)}。"
+            h1_condition = (
+                f"1H 收盘站上 {_fmt_price(h1_trigger)} 后，回踩不能跌回 {_fmt_price(h1_failure)}。"
+            )
             m15_condition = f"15M 回踩不跌破 {_fmt_price(m15_failure)}，且重新站上/维持在 {_fmt_price(m15_trigger)} 上方，过滤追多风险。"
             fail_condition = f"15M 触发后快速跌回 {_fmt_price(m15_failure)}，或 1H 收盘跌回 {_fmt_price(h1_failure)}，多头执行失效。"
         items = [
             {
                 "timeframe": "4H",
                 "indicator": "收盘结构",
-                "condition": tactical_plan.invalidation if tactical_plan else f"4H 收盘确认 {side} 结构是否延续，关键结构位 {_fmt_price(h4_level)}。",
+                "condition": tactical_plan.invalidation
+                if tactical_plan
+                else f"4H 收盘确认 {side} 结构是否延续，关键结构位 {_fmt_price(h4_level)}。",
             },
             {
                 "timeframe": "1H",
@@ -234,23 +254,32 @@ class NarrativeRenderer:
             },
         ]
         if execution_plan and execution_plan.invalidation:
-            items.append({
-                "timeframe": "1H/15M",
-                "indicator": "执行失效",
-                "condition": fail_condition,
-            })
+            items.append(
+                {
+                    "timeframe": "1H/15M",
+                    "indicator": "执行失效",
+                    "condition": fail_condition,
+                }
+            )
         for risk in risk_alerts:
             if risk.severity in {"blocker", "warning"}:
-                items.append({
-                    "timeframe": "/".join(risk.affected_horizons) or "全局",
-                    "indicator": risk.label,
-                    "condition": risk.action,
-                })
+                items.append(
+                    {
+                        "timeframe": "/".join(risk.affected_horizons) or "全局",
+                        "indicator": risk.label,
+                        "condition": risk.action,
+                    }
+                )
                 break
         return items[:5]
 
     @staticmethod
-    def _action(state: Mapping[str, object], tactical: HorizonView, execution: HorizonView, watchlist: Sequence[Mapping[str, str]]) -> str:
+    def _action(
+        state: Mapping[str, object],
+        tactical: HorizonView,
+        execution: HorizonView,
+        watchlist: Sequence[Mapping[str, str]],
+    ) -> str:
         permission = str(state.get("permission") or "")
         if permission == "no_trade":
             return "当前权限为不交易，先处理风险门禁和数据缺口。"

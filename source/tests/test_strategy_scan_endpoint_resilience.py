@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.services.cache_registry import strategy_scan_cache_key
-from app.services.strategy_unified.opportunity_scanner import ScanResult
+from app.services.strategy_signal.rule_version import SCAN_RULE_VERSION
 
 
 def _app(
@@ -69,10 +69,14 @@ def _cached_row(*, stale=False):
                     "cache_state": "fresh",
                     "qualified": True,
                     "source_snapshot_key": "btc-usdt-perp:published",
+                    "entry_zone": [100, 101],
+                    "stop_loss": 95,
+                    "take_profit_1": 110,
+                    "horizon_target": 120,
                 }
             ],
             "ranked": [{"instrument_id": "btc-usdt-perp"}],
-            "cache_meta": {"input_snapshot_at": now.isoformat()},
+            "cache_meta": {"input_snapshot_at": now.isoformat(), "rule_version": SCAN_RULE_VERSION},
         },
         cache_state="fresh",
         status="ready",
@@ -106,9 +110,7 @@ def test_cached_read_is_read_only(monkeypatch):
     async def forbidden_write(self, **kwargs):  # noqa: ARG001
         raise AssertionError("GET wrote a scan")
 
-    app = _app(
-        monkeypatch, cache=_cached_row(), scan_all=forbidden_scan, upsert=forbidden_write
-    )
+    app = _app(monkeypatch, cache=_cached_row(), scan_all=forbidden_scan, upsert=forbidden_write)
     with TestClient(app) as client:
         response = client.get("/api/v1/strategy/scan")
     assert response.status_code == 200
@@ -163,37 +165,57 @@ def test_newer_unified_snapshot_does_not_recompute_on_get(monkeypatch):
     assert response.json()["cache_meta"]["source"] == "stale_revalidating"
 
 
-def test_forced_scan_reprojects_published_strategies(monkeypatch):
+def test_forced_scan_returns_published_snapshot_and_enqueues_refresh(monkeypatch):
     called = []
 
-    async def scan(self, instrument_ids, instrument_codes):  # noqa: ARG001
-        called.append(True)
-        return ScanResult(
-            scanned_at=datetime.now(UTC).isoformat(),
-            instruments=instrument_ids,
-            timeframes=["1d"],
-            matrix=[],
-            ranked=[],
-            cache_meta={"source": "published_snapshots"},
-        )
+    async def forbidden_scan(self, *args, **kwargs):  # noqa: ARG001
+        raise AssertionError("GET synchronously projected or rebuilt a scan")
 
-    async def forbidden_live_scan(self, *args, **kwargs):  # noqa: ARG001
-        raise AssertionError("forced scan rebuilt unpublished strategies")
+    async def forbidden_write(self, **kwargs):  # noqa: ARG001
+        raise AssertionError("GET wrote a scan")
 
-    app = _app(monkeypatch, scan_all=forbidden_live_scan, scan_published=scan)
+    def ensure(payload, *, force=False):
+        called.append(force)
+        return {**payload, "cache_meta": {**payload["cache_meta"], "refresh_job": {"job_id": "j"}}}
+
+    app = _app(
+        monkeypatch,
+        cache=_cached_row(),
+        scan_all=forbidden_scan,
+        scan_published=forbidden_scan,
+        upsert=forbidden_write,
+    )
+    monkeypatch.setattr("app.api.v1.endpoints.strategy.ensure_scan_refresh", ensure)
     with TestClient(app) as client:
         response = client.get("/api/v1/strategy/scan?force=true")
+    body = response.json()
     assert response.status_code == 200
-    assert response.json()["cache_meta"]["source"] == "published_snapshots"
+    assert body["cache_meta"]["source"] == "cache"
+    assert body["cache_meta"]["refresh_job"]["job_id"] == "j"
+    assert body["matrix"][0]["direction"] == "LONG"
     assert called == [True]
 
 
-def test_forced_scan_degrades_on_error(monkeypatch):
-    async def scan(self, *args, **kwargs):  # noqa: ARG001
-        raise RuntimeError("scanner failed")
+def test_forced_cold_scan_enqueues_without_projection_or_write(monkeypatch):
+    async def forbidden(self, *args, **kwargs):  # noqa: ARG001
+        raise AssertionError("GET attempted a write or projection")
 
-    app = _app(monkeypatch, scan_published=scan)
+    called = []
+
+    def ensure(payload, *, force=False):
+        called.append((payload["instruments"], force))
+        return {**payload, "cache_meta": {**payload["cache_meta"], "refresh_job": {"job_id": "j"}}}
+
+    app = _app(
+        monkeypatch,
+        instruments=[SimpleNamespace(instrument_id="btc-usdt-perp")],
+        scan_published=forbidden,
+        upsert=forbidden,
+    )
+    monkeypatch.setattr("app.api.v1.endpoints.strategy.ensure_scan_refresh", ensure)
     with TestClient(app) as client:
         response = client.get("/api/v1/strategy/scan?force=true")
     assert response.status_code == 200
-    assert response.json()["cache_meta"]["source"] == "error"
+    assert response.json()["cache_meta"]["source"] == "warming"
+    assert response.json()["cache_meta"]["refresh_job"]["job_id"] == "j"
+    assert called == [(["btc-usdt-perp"], True)]

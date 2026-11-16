@@ -54,9 +54,7 @@ def close_returns(bars: Sequence[OhlcBar]) -> list[Decimal]:
     return [_ln_ratio(valid[index].close, valid[index - 1].close) for index in range(1, len(valid))]
 
 
-def atr_natr(
-    bars: Sequence[OhlcBar], window: int = 14
-) -> tuple[Decimal | None, Decimal | None]:
+def atr_natr(bars: Sequence[OhlcBar], window: int = 14) -> tuple[Decimal | None, Decimal | None]:
     valid = [bar for bar in bars if _valid_bar(bar)]
     if window < 1 or len(valid) < window + 1:
         return None, None
@@ -125,9 +123,7 @@ def _range_variance(bars: Sequence[OhlcBar], kind: str) -> Decimal | None:
     return max(sum(terms, ZERO) / Decimal(len(terms)), ZERO)
 
 
-def range_volatility(
-    bars: Sequence[OhlcBar], bar_seconds: int, kind: str
-) -> Decimal | None:
+def range_volatility(bars: Sequence[OhlcBar], bar_seconds: int, kind: str) -> Decimal | None:
     variance = _range_variance(bars, kind)
     if variance is None:
         return None

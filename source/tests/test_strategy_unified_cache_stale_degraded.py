@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from app.api.dependencies import get_db_session, get_db_writer_session
 from app.main import create_app
 from app.schemas.refresh import RefreshReceipt
+from app.services.strategy_signal.rule_version import UNIFIED_MODEL_VERSION
 
 
 async def _dummy_db_session():
@@ -41,6 +42,7 @@ def _stub_snapshot(*, cache_state: str, payload_status: str):
         timeframe=None,
         payload_json={
             "instrument_id": "btc-usdt-perp",
+            "model_version": UNIFIED_MODEL_VERSION,
             "status": payload_status,
             "degraded": payload_status == "degraded",
             "degraded_components": ["strategy_unified_cache_missing"],
@@ -59,7 +61,10 @@ def _stub_snapshot(*, cache_state: str, payload_status: str):
             "horizon_views": {},
             "horizon_governance": {},
             "market_operation": {"chain": {}, "summary": ""},
-            "timeframe_stack": [],
+            "timeframe_stack": [
+                {"timeframe": tf, "current_price": "100", "raw_status": {"cache_state": "fresh"}}
+                for tf in ("1M", "1w", "1d", "4h", "1h", "15m")
+            ],
             "trade_decision": {},
             "opportunity_decisions": {
                 tf: {"trade_timeframe": tf, "status": "NO_DIRECTION", "side": "NONE"}

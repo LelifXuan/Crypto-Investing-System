@@ -11,6 +11,7 @@ context (no other pages visited, no cached fetches). Records:
 
 Saves screenshot at end. Prints a human-readable summary.
 """
+
 from __future__ import annotations
 
 import sys
@@ -38,16 +39,26 @@ def main() -> int:
 
         page.on("console", lambda m: events.append((now(), "console", f"{m.type}: {m.text[:200]}")))
         page.on("pageerror", lambda e: events.append((now(), "pageerror", str(e)[:300])))
-        page.on("request", lambda r: requests.append({
-            "t": now(),
-            "method": r.method,
-            "url": r.url,
-        }))
-        page.on("response", lambda r: responses.append({
-            "t": now(),
-            "status": r.status,
-            "url": r.url,
-        }))
+        page.on(
+            "request",
+            lambda r: requests.append(
+                {
+                    "t": now(),
+                    "method": r.method,
+                    "url": r.url,
+                }
+            ),
+        )
+        page.on(
+            "response",
+            lambda r: responses.append(
+                {
+                    "t": now(),
+                    "status": r.status,
+                    "url": r.url,
+                }
+            ),
+        )
 
         t_start = now()
         events.append((t_start, "navigate", URL))

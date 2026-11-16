@@ -384,6 +384,8 @@ export function normalizeUnifiedStrategy(payload = {}, extras = {}) {
     strategy_as_of: safe.strategy_as_of || safe.generated_at || null,
     price_as_of: safe.price_as_of || null,
     price_source: safe.price_source || "",
+    price_freshness: safe.price_freshness || "",
+    price_valid_until: safe.price_valid_until || null,
     recompute_status: safe.recompute_status || "complete",
     // Read-path freshness marker set by GET /strategy/unified: "fresh" |
     // "stale" | "missing" (a forced rebuild does not set one). The drawer uses

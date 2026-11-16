@@ -73,7 +73,6 @@ def test_strategy_scan_shell_renders_matrix_and_ranked_cards():
 
     for marker in (
         'class="strategy-v2-page strategy-scan-page"',
-        'id="strategy-scan-refresh"',
         'id="strategy-scan-matrix-section"',
         'id="strategy-scan-ranked-section"',
         'id="strategy-scan-matrix"',
@@ -83,10 +82,10 @@ def test_strategy_scan_shell_renders_matrix_and_ranked_cards():
 
 
 def test_strategy_scan_shell_uses_simplified_chinese_titles():
-    """User-facing titles in the scan shell are simplified Chinese."""
+    """View controls retain Chinese labels without duplicate section titles."""
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
 
-    for label in ("跨品种跨周期机会扫描", "交易机会矩阵", "交易机会排序", "刷新扫描"):
+    for label in ("机会矩阵", "机会列表", "合约策略快照"):
         assert label in index, f"scan shell missing Chinese label: {label!r}"
 
 
@@ -158,7 +157,7 @@ def test_strategy_detail_panel_exists_and_exports_opener():
         "renderPeriodOpportunity",
         "renderTimeframeFocus",
         "renderEventWatch",
-        "buildDataDegradedCard",
+        "renderSnapshotNote",
     ):
         assert renderer in panel, f"detail panel missing renderer: {renderer!r}"
     # Error + escape handling
@@ -178,7 +177,7 @@ def test_strategy_detail_panel_renders_unified_loaded_model():
     assert "body.innerHTML" in panel
 
 
-def test_strategy_detail_panel_surfaces_degraded_state_with_rebuild_button():
+def test_strategy_detail_panel_recovers_degraded_state_automatically():
     """2026-07-25: when the unified payload is degraded (cold cache / prewarm),
     the panel must render a high-contrast '数据预热中' banner ABOVE the seven
     reasoning renderers AND wire a force=true rebuild button that re-calls
@@ -195,36 +194,28 @@ def test_strategy_detail_panel_surfaces_degraded_state_with_rebuild_button():
         "renderDetailPanel must gate the degraded banner on model.degraded so "
         "healthy payloads don't get a warning banner."
     )
-    # The rebuild handler accepts force=true so the user can break out of a
-    # cold-cache state.
-    assert "force: true" in panel, (
-        "renderDetailPanel must call loadStrategy(... { force: true }) from "
-        "the rebuild button — that's how the user manually escapes a "
-        "stale-degraded cache row."
-    )
-    assert "data-strategy-rebuild" in panel, (
-        "renderDetailPanel must emit a [data-strategy-rebuild] button so the "
-        "click handler can be attached after innerHTML replacement."
-    )
+    assert "mountAutomaticRead" in panel
+    assert "bypassCache:true,signal" in panel.replace(" ", "")
+    assert 'id="strategy-detail-rebuild"' not in panel
+    assert "data-strategy-rebuild" not in panel
 
 
 def test_strategy_index_loadStrategy_propagates_force_flag():
-    """2026-07-25: openDetailPanel calls loadStrategy(iid, tf, opts) when the
-    user clicks '立即重建本单元'; index.js's loadStrategy must forward the
-    force flag to ALL four backend calls (unified, monitoring, derivatives,
-    macro) so the rebuild isn't bottlenecked by any one endpoint's cache."""
+    """Rebuild only the canonical strategy, not unrelated dashboard caches."""
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
     # Accept either signature shape
     assert "(iid, tf, loadOpts = {})" in index or "loadOpts = {}" in index, (
         "index.js must accept an options bag in loadStrategy so the panel "
         "can pass { force: true, timeoutMs: 60000 }."
     )
-    # All four api endpoints must honour the forwarded force flag
-    force_count = index.count("force,")
-    assert force_count >= 4, (
-        f"index.js's loadStrategy must forward force to all four endpoints; "
-        f"saw only {force_count} `force,` occurrences."
-    )
+    assert "api.getUnifiedStrategy(iid, { force, bypassCache: true," in index
+    loader = index[
+        index.index("const loadStrategy = async") : index.index(
+            "activeDetailPanelClose = openDetailPanel"
+        )
+    ]
+    for endpoint in ("getMonitoringDashboard", "getBtcDerivativesDashboard", "getMacroOverview"):
+        assert endpoint not in loader
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +266,7 @@ def test_strategy_scan_ranked_renders_directional_cards_only():
     assert "direction_label" in ranked
     assert "confidence" in ranked
     assert "risk_reward" in ranked
-    assert "没有通过完整交易门禁" in ranked
+    assert "暂无符合条件的机会" in ranked
 
 
 def test_strategy_scan_ranked_uses_timeframes_and_never_fabricates_zero_rr():
@@ -292,7 +283,7 @@ def test_strategy_scan_banner_and_ranking_share_visible_matrix_source():
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
     assert "const visibleMatrix = matrix.filter" in index
     assert "const ranked = visibleMatrix" in index
-    assert 'item?.qualified === true' in index
+    assert "item?.qualified === true" in index
     assert "data.ranked?.length" not in index
 
 
@@ -348,7 +339,8 @@ def test_strategy_render_returns_lifecycle_object():
 def test_strategy_mount_resumes_after_pause_without_redundant_scan():
     """resume() must avoid re-scanning when scanData is already cached."""
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
-    assert "if (mounted && !scanData) await loadScan(false)" in index
+    assert "if (mounted) scheduleLiveRefresh(0)" in index
+    assert "initialScanBusy || liveReadBusy" in index
 
 
 # ---------------------------------------------------------------------------
@@ -387,7 +379,13 @@ def test_strategy_never_uses_pending_risk_reward_copy():
     """Combined check: no '待评估' / '暂不能评估' copy on the strategy page."""
     base = ROOT / "app/static/pages/strategy"
     combined = "\n".join(p.read_text(encoding="utf-8") for p in base.glob("*.js"))
-    assert "待评估" not in combined
+    # Missing evidence quality uses the canonical "待评估" label; a missing
+    # risk/reward ratio must still never masquerade as a pending evaluation.
+    plans = "\n".join(
+        (base / name).read_text(encoding="utf-8")
+        for name in ("renderPeriodOpportunity.js", "renderTradePlans.js", "renderExecutionPlan.js")
+    )
+    assert "待评估" not in plans
     assert "暂不能评估" not in combined
 
 
@@ -430,8 +428,8 @@ def test_strategy_scan_ranked_empty_state_distinguishes_pending_vs_ready():
     distinction is now handled at the index.js banner level instead.
     """
     ranked = (ROOT / "app/static/pages/strategy/renderScanRanked.js").read_text(encoding="utf-8")
-    assert "当前没有通过完整交易门禁的机会" in ranked, (
-        "renderScanRanked must keep the existing 'no opportunities' copy"
+    assert "暂无符合条件的机会" in ranked, (
+        "renderScanRanked must keep an explicit no-opportunity state"
     )
 
 
@@ -452,17 +450,14 @@ def test_strategy_index_banner_distinguishes_pending_vs_ready_no_edge():
     # pending: data still warming — must NOT claim "no opportunities".
     # 2026-10-02 (UI3-STATE-003): pending copy moved into the structured
     # empty panel, which states the auto-update semantics explicitly.
-    assert "数据准备中的单元完成后会自动更新" in ranked, (
-        "ranked empty state must keep the pending auto-update copy"
-    )
+    assert "周期数据准备中。" in ranked, "ranked empty state must distinguish pending data"
     # ready, no edge
-    assert "当前没有通过完整交易门禁的机会" in ranked, (
-        "ranked empty state must keep the no-edge copy"
-    )
+    assert "暂无符合条件的机会" in ranked, "ranked empty state must keep the no-edge copy"
     # the two states are selected by the same visible-matrix classification
     assert "hasPending" in ranked
     assert 'item?.cache_state === "fresh"' in index
-    assert '"missing", "warming", "error"' in index
+    matrix = (ROOT / "app/static/pages/strategy/renderScanMatrix.js").read_text(encoding="utf-8")
+    assert '"missing", "warming", "error"' in matrix
 
 
 # ---------------------------------------------------------------------------
@@ -487,7 +482,7 @@ def test_strategy_index_only_reads_scan_on_mount():
 
     assert "api.prewarmStrategy" not in index
     assert "tryPrewarm" not in index
-    assert "const first = await loadScan(false)" in index
+    assert "first = await loadScan(false)" in index
     assert "params: options.force ? { force: true } : {}" in api
     assert "ttl: 0" in api[api.index("getStrategyScan(options") :]
 
@@ -508,7 +503,8 @@ def test_strategy_index_auto_scan_is_not_forced():
     the manual 刷新扫描 button."""
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
     assert "loadScan(false)" in index, "mount-time auto-scan must use force=false"
-    assert "loadScan(true)" in index, "manual 刷新扫描 button must use force=true"
+    assert "loadScan(true)" not in index
+    assert 'id="strategy-scan-refresh"' not in index
 
 
 def test_strategy_index_retries_once_on_transient_error():

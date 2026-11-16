@@ -16,7 +16,7 @@ MOBILE_MARKER = "ui-audit P1#1"
 
 def test_strategy_scan_grid_collapses_to_one_column_below_900px() -> None:
     assert MOBILE_MARKER in EDITORIAL, "P1#1 mobile block marker missing"
-    block = EDITORIAL[EDITORIAL.index(MOBILE_MARKER) - 200:EDITORIAL.index(MOBILE_MARKER) + 2000]
+    block = EDITORIAL[EDITORIAL.index(MOBILE_MARKER) - 200 : EDITORIAL.index(MOBILE_MARKER) + 2000]
     assert "@media (max-width: 900px)" in block
     assert "flex-direction: column" in block
     assert ".strategy-scan-grid" in block
@@ -24,7 +24,7 @@ def test_strategy_scan_grid_collapses_to_one_column_below_900px() -> None:
 
 def test_matrix_table_keeps_screen_font_and_local_scroll() -> None:
     idx = EDITORIAL.index(MOBILE_MARKER)
-    block = EDITORIAL[idx:idx + 2000]
+    block = EDITORIAL[idx : idx + 2000]
     # readable minimum column budget via min-width; scroll happens in table-wrap
     assert ".scan-matrix-table" in block
     assert "min-width: 560px" in block
@@ -34,6 +34,6 @@ def test_matrix_table_keeps_screen_font_and_local_scroll() -> None:
 
 def test_ranked_panel_uses_content_height_not_half_screen() -> None:
     idx = EDITORIAL.index(MOBILE_MARKER)
-    block = EDITORIAL[idx:idx + 2000]
+    block = EDITORIAL[idx : idx + 2000]
     assert "#strategy-scan-ranked-section" in block
     assert "max-height: 60vh" in block

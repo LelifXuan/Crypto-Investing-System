@@ -1,7 +1,7 @@
+import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {
   chartSkeleton,
   escapeHtml,
-  formatChartTime,
   formatDateTime,
   formatNumber,
   knowledgeTooltip,
@@ -10,11 +10,15 @@ import {
   statusChip,
 } from "../core/dom.js";
 import { api, invalidateCache } from "../core/api.js";
+import { waitForPrecomputeTask } from "../core/precompute.js";
 import { appState, getInstrumentMeta, persistState } from "../core/state.js";
-import { rangeStateLabel } from "../core/rangeState.js";
 import { FRESHNESS_STATUS_TEXT } from "../core/freshness.js";
 import { mountDropdown } from "../ui/dropdown.js";
+import { mountResearchDivergence } from "../ui/researchDivergence.js";
 import { getSeriesColor, getPatternFill } from "../ui/charts.js";
+
+import { layoutStructureLabels, measureStructureLabelGutter } from "./structureLabels.js";
+import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
 
 const TIMEFRAMES = ["1h", "4h", "1d", "1w", "1M"];
 const SYSTEMS = [
@@ -50,13 +54,14 @@ function getStoredViewportMode() {
 }
 
 const state = {
+  sidebarCollapsed: (()=>{try{return localStorage.getItem("structureSidebarCollapsed") === "true";}catch{return false;}})(),
   selectedSystem: "all",
   minConfidence: 0.5,
+  confidenceFilter: "curated",
+  priceMode: (()=>{try{return localStorage.getItem("structurePriceMode") === "line" ? "line" : "candles";}catch{return "candles";}})(),
   viewMode: getStoredViewportMode(),
   requestToken: 0,
-  recoveryKeys: new Set(),
   bundle: null,
-  fetchInFlight: false,
 };
 
 if (!VIEWPORT_LABELS[state.viewMode]) {
@@ -64,6 +69,7 @@ if (!VIEWPORT_LABELS[state.viewMode]) {
 }
 
 const BIAS_LABELS = {
+  unavailable: "待确认",
   bullish: "偏多",
   weak_bullish: "弱偏多",
   bearish: "偏空",
@@ -86,7 +92,9 @@ function chipToneForDirection(direction) {
 }
 
 const STATUS_LABELS = {
-  confirmed: "已确认",
+  observed: "近似参考",
+  unavailable: "数据不足",
+  confirmed: "已识别",
   candidate: "候选",
   armed: "待确认",
   invalidated: "失效",
@@ -96,11 +104,7 @@ const STATUS_LABELS = {
   low: "低",
 };
 
-const REGIME_LABELS = {
-  trend: "趋势",
-  balance: "区间状态待分类",
-  transition: "过渡",
-};
+
 
 const SYSTEM_LABELS = {
   swing: "摆动结构",
@@ -183,7 +187,7 @@ function renderShell() {
             </button>
           </label>
           <label class="field">
-            <span>最低置信度 ${knowledgeTooltip("Minimum Confidence Filter", "tone-neutral")}</span>
+            <span>形态筛选 ${knowledgeTooltip("Minimum Confidence Filter", "tone-neutral")}</span>
             <button class="dropdown"
                     data-dropdown-id="structure-confidence"
                     data-dropdown-size="default"
@@ -191,7 +195,7 @@ function renderShell() {
                     aria-haspopup="listbox"
                     aria-expanded="false">
               <span class="dropdown-icon" data-slot="icon" hidden></span>
-              <span class="dropdown-label">${Number(state.minConfidence || 0).toFixed(2)}+</span>
+              <span class="dropdown-label">${state.confidenceFilter === "curated" ? "已筛选主形态" : Number(state.minConfidence || 0).toFixed(2) + "+"}</span>
               <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
             </button>
           </label>
@@ -209,19 +213,22 @@ function renderShell() {
             </button>
           </label>
           <div class="field action">
-            <button id="structure-refresh" class="primary-button compact">手动刷新快照</button>
+
           </div>
         </div>
       </section>
 
-      <section class="structure-overview-grid">
+      <section class="structure-overview-grid${state.sidebarCollapsed ? " is-sidebar-collapsed" : ""}">
         <article class="card structure-main-card">
           <div class="structure-main-head">
             <div>
               <p class="eyebrow">形态叠加图</p>
               <h2>${escapeHtml(instrument.code)} · ${escapeHtml(appState.selectedTimeframe)}</h2>
             </div>
-            <div id="structure-chart-state" class="structure-chart-state" aria-live="polite"></div>
+            <div class="structure-main-actions">
+              <div id="structure-chart-state" class="structure-chart-state" aria-live="polite"></div>
+              ${renderDisclosureToggle({ id: "structure-sidebar-toggle", controls: "structure-summary-panel", expanded: !state.sidebarCollapsed, expandLabel: "展开结构解读", collapseLabel: "收起结构解读" })}
+            </div>
           </div>
           <div id="structure-statusbar" class="structure-chart-status" aria-live="polite"></div>
           <div id="structure-chart-panel" class="structure-chart-panel loading">正在加载结构快照…</div>
@@ -229,7 +236,7 @@ function renderShell() {
 
         <!-- 解耦批视觉修缮（2026-10-11）：右侧系统摘要卡在快照到达前渲染
              骨架占位，不再是一张纯空白卡片（§7.10 可用态构图）。 -->
-        <article class="card structure-summary-card" id="structure-summary-panel" aria-busy="true">
+        <article class="card structure-summary-card" id="structure-summary-panel" aria-label="结构解读" ${state.sidebarCollapsed ? "hidden" : ""} aria-busy="true">
           <div class="structure-summary-skeleton" aria-hidden="true">
             <span class="skeleton-line w-40"></span>
             <span class="skeleton-line w-80"></span>
@@ -251,32 +258,47 @@ function renderShell() {
 function formatAxisPrice(value) {
   if (!Number.isFinite(value)) return "-";
   if (Math.abs(value) >= 1000) return formatNumber(value, 0);
-  if (Math.abs(value) >= 10) return formatNumber(value, 2);
-  return formatNumber(value, 2); // 最多2位小数
+  return formatStructurePrice(value);
+}
+
+function formatStructurePrice(raw) {
+  const value=Number(raw), magnitude=Math.abs(value);
+  if (!Number.isFinite(value)) return "-";
+  if (magnitude>=1 || magnitude===0) return formatNumber(value,2);
+  if (magnitude<1e-10) return value.toPrecision(5);
+  return value.toLocaleString("en-US",{maximumFractionDigits:Math.min(16,4-Math.floor(Math.log10(magnitude)))});
+}
+
+function structureChartTime(value, includeYear = false) {
+  if (value === null || value === undefined || value === "") return "-";
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "-";
+  const iso=date.toISOString();
+  return `${iso.slice(includeYear ? 0 : 5,10)} ${iso.slice(11,16)}`;
 }
 
 function formatAxisTime(value, timeframe) {
   if (timeframe === "1h" || timeframe === "4h") {
-    return formatChartTime(value);
+    return structureChartTime(value);
   }
-  const formatted = formatChartTime(value, timeframe === "1M");
+  const formatted = structureChartTime(value, timeframe === "1M");
   if (formatted === "-") return "";
   if (timeframe === "1M") return formatted.slice(0, 7);
   return formatted.slice(0, 5);
 }
 
-function buildChartScale(candles, width, height, minPrice, maxPrice, { compactAxis = false } = {}) {
+function buildChartScale(candles, width, height, minPrice, maxPrice, { compactAxis = false, labelsBelow = false, annotationWidth = 112 } = {}) {
   // 窄容器时压缩刻度边距,给绘图区留出空间;字号保持 CSS 像素不变。
   const margin = compactAxis
-    ? { top: 34, right: 14, bottom: 50, left: 52 }
-    : { top: 42, right: 28, bottom: 58, left: 78 };
+    ? { top: 52, right: 14, bottom: 50, left: 52 }
+    : { top: 42, right: labelsBelow ? 48 : annotationWidth, bottom: 58, left: 78 };
   const plot = {
     x: margin.left,
     y: margin.top,
     width: width - margin.left - margin.right,
     height: height - margin.top - margin.bottom,
   };
-  const rawRange = Math.max(maxPrice - minPrice, Math.abs(maxPrice) * 0.01, 1);
+  const rawRange = Math.max(maxPrice - minPrice, Math.abs(maxPrice) * 0.01, Number.MIN_VALUE);
   const paddedMin = minPrice - rawRange * 0.08;
   const paddedMax = maxPrice + rawRange * 0.08;
   const xForIndex = (index) => plot.x + (candles.length > 1 ? (index / (candles.length - 1)) * plot.width : plot.width / 2);
@@ -290,7 +312,7 @@ function buildLinePath(points, scale) {
   return points
     .map((point, index) => {
       const close = Number(point?.close);
-      if (!Number.isFinite(close)) {
+      if (!Number.isFinite(close) || close <= 0) {
         drawing = false;
         return "";
       }
@@ -300,6 +322,23 @@ function buildLinePath(points, scale) {
     })
     .filter(Boolean)
     .join(" ");
+}
+
+function buildCandleMarkup(candles, scale) {
+  const css = getComputedStyle(document.documentElement);
+  const bull = css.getPropertyValue("--bull").trim() || "#34745f";
+  const bear = css.getPropertyValue("--bear").trim() || "#a34f5f";
+  const spacing = candles.length > 1 ? scale.plot.width / (candles.length - 1) : 12;
+  const bodyWidth = Math.max(1, Math.min(9, spacing * 0.62));
+  return candles.map((bar,index)=>{
+    const [open,high,low,close] = [bar.open,bar.high,bar.low,bar.close].map(Number);
+    if (![open,high,low,close].every((v)=>Number.isFinite(v) && v>0)
+      || high<Math.max(open,close,low) || low>Math.min(open,close)) return "";
+    const x=scale.xForIndex(index), oy=scale.yForPrice(open), cy=scale.yForPrice(close);
+    const color=close>open ? bull : close<open ? bear : CHART_SERIES.price.color;
+    const title=`${structureChartTime(bar.ts_open,true)} UTC · 开 ${bar.open} · 高 ${bar.high} · 低 ${bar.low} · 收 ${bar.close}`;
+    return `<g class="structure-candle"><title>${escapeHtml(title)}</title><line x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${scale.yForPrice(high).toFixed(2)}" y2="${scale.yForPrice(low).toFixed(2)}" stroke="${color}" stroke-width="1" vector-effect="non-scaling-stroke"/><rect x="${(x-bodyWidth/2).toFixed(2)}" y="${Math.min(oy,cy).toFixed(2)}" width="${bodyWidth.toFixed(2)}" height="${Math.max(1,Math.abs(cy-oy)).toFixed(2)}" fill="${color}"/></g>`;
+  }).join("");
 }
 
 function buildAxisMarkup(candles, scale, { compactAxis = false } = {}) {
@@ -380,7 +419,7 @@ function isSwingPointInsideCandleRange(point, candle) {
   if (!Number.isFinite(high) || !Number.isFinite(low)) return true;
   const upper = Math.max(high, low);
   const lower = Math.min(high, low);
-  const tolerance = Math.max(Math.abs(upper - lower) * 0.002, Math.abs(price) * 0.00001, 0.01);
+  const tolerance = Math.max(Math.abs(upper - lower) * 0.002, Math.abs(price) * 0.00001, Number.MIN_VALUE);
   return price >= lower - tolerance && price <= upper + tolerance;
 }
 
@@ -446,6 +485,9 @@ function shouldExtendToLatest(item, role) {
 function extendOverlayToLatestCandle(mapped, role, candles, scale, item, priceGuide) {
   // overlay extension to latest visible candle
   if (!mapped.length || !candles.length) return mapped;
+  // v2 owns its observed endpoint, including the first closed breakout bar.
+  // Do not clip/re-extend its model geometry using a different front-end rule.
+  if (item.meta_json?.projection_owned_by_contract) return mapped;
   // V1.7.x: once the classic pattern is broken (上破 / 下破 / 失效),
   // stop extending the boundary lines past the break point. The shape
   // is meant to describe the structure that *was*, not project where it
@@ -636,10 +678,32 @@ function calculateViewport(candles, geometry, backendViewport = null) {
   };
 }
 
+function clipContractGeometry(item, points, candles, offset) {
+  const region=item.kind === "region" || item.meta_json?.role === "pattern_region";
+  if (!points.length || !candles.length || region && points.length!==4 || !region && points.length<2) return [];
+  const at=(a,b,index)=>{
+    const ai=Number(a.index), bi=Number(b.index), av=pointPrice(a), bv=pointPrice(b);
+    if (![ai,bi,av,bv].every(Number.isFinite) || bi<=ai) return null;
+    return {...a,index:index-offset,global_index:index,ts:candles[index-offset]?.ts_open,
+      time:candles[index-offset]?.ts_open,price:av+(bv-av)*(index-ai)/(bi-ai)};
+  };
+  const top=[points[0],region ? points[1] : points.at(-1)];
+  const bottom=region ? [points[3],points[2]] : top;
+  const left=Math.max(offset,Number(top[0].index),Number(bottom[0].index));
+  const right=Math.min(offset+candles.length-1,Number(top[1].index),Number(bottom[1].index));
+  if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return [];
+  const clipped=region ? [at(...top,left),at(...top,right),at(...bottom,right),at(...bottom,left)]
+    : [at(...top,left),at(...top,right)];
+  return clipped.every(Boolean) ? clipped : [];
+}
+
 function visibleGeometryForViewport(geometry, candles, offset) {
   return geometry
     .map((item) => {
       const points = getGeometryPoints(item);
+      if (item.meta_json?.projection_owned_by_contract) {
+        return {...item,points_json:clipContractGeometry(item,points,candles,offset)};
+      }
       const filtered = points
         .filter((point, index) => {
           // Never clamp a confirmed swing outside the candle window onto
@@ -673,9 +737,9 @@ function legendAvailability(geometry) {
   };
 }
 
-function buildLegendMarkup(availability) {
+function buildLegendMarkup(availability, {compactAxis=false,priceMode="line"}={}) {
   const helpText = {
-    price: "收盘价只连接每根 K 线的收盘价格，不代表该周期完整的最高价与最低价范围。",
+    price: priceMode === "candles" ? "K线展示每根已收盘K线的开盘、最高、最低和收盘；形态与摆动点可直接对照影线。" : "收盘价只连接每根 K 线的收盘价格，不代表该周期完整的最高价与最低价范围。",
     swing: "摆动高点取对应 K 线最高价，摆动低点取对应 K 线最低价，因此可能高于或低于同期收盘线；虚线只表示摆动顺序，不代表中间时点的实际价格。",
   };
   const helpX = { price: 88, swing: 142 };
@@ -683,12 +747,12 @@ function buildLegendMarkup(availability) {
     .filter(([key]) => key !== "fused" && availability[key]);
   return items.map(
     ([key, series], index) => `
-      <g transform="translate(${78 + index * 168}, 22)" class="${helpText[key] ? "structure-legend-help" : ""}">
+      <g transform="translate(${compactAxis ? 12+(index%2)*135 : 78 + index * 168}, ${compactAxis ? 14+Math.floor(index/2)*18 : 22})" class="${helpText[key] ? "structure-legend-help" : ""}">
         ${helpText[key] ? `<title>${escapeHtml(helpText[key])}</title>` : ""}
         <line x1="0" y1="0" x2="28" y2="0" stroke="${series.color}" stroke-width="${series.width}" stroke-dasharray="${series.dash}"></line>
         ${key === "swing" ? `<circle cx="0" cy="0" r="3.5" fill="${series.color}" stroke="#fbfcfe" stroke-width="1.4"></circle><circle cx="28" cy="0" r="3.5" fill="${series.color}" stroke="#fbfcfe" stroke-width="1.4"></circle>` : ""}
-        <text class="structure-svg-axis structure-axis-label" x="36" y="4">${escapeHtml(series.label)}</text>
-        ${helpText[key] ? `<text class="structure-legend-help-icon" x="${helpX[key]}" y="4">ⓘ</text>` : ""}
+        <text class="structure-svg-axis structure-axis-label" x="36" y="4">${escapeHtml(key === "price" && priceMode === "candles" ? "K线" : compactAxis ? ({price:"收盘线",swing:"摆动路径",classic:"形态边界",profile:"成交量轮廓"})[key] || series.label : series.label)}</text>
+        ${helpText[key] && !compactAxis ? `<text class="structure-legend-help-icon" x="${helpX[key]}" y="4">ⓘ</text>` : ""}
       </g>
     `).join("");
 }
@@ -696,6 +760,10 @@ function buildLegendMarkup(availability) {
 function buildLayerToggleMarkup() {
   return `
     <div class="structure-legend-toggles">
+      <span class="structure-price-mode" role="group" aria-label="价格显示">
+        <button type="button" class="secondary" data-structure-price-mode="candles" aria-pressed="${state.priceMode === "candles"}">K线</button>
+        <button type="button" class="secondary" data-structure-price-mode="line" aria-pressed="${state.priceMode === "line"}">收盘线</button>
+      </span>
       <label class="legend-toggle" id="toggle-swing"><input type="checkbox" ${overlayLayerState.swing ? "checked" : ""} onchange="toggleOverlayLayer('swing')">摆动骨架</label>
       <label class="legend-toggle" id="toggle-fill"><input type="checkbox" ${overlayLayerState.fill ? "checked" : ""} onchange="toggleOverlayLayer('fill')">图形填充</label>
       <label class="legend-toggle" id="toggle-boundary"><input type="checkbox" ${overlayLayerState.boundary ? "checked" : ""} onchange="toggleOverlayLayer('boundary')">图形边界</label>
@@ -713,13 +781,13 @@ function buildLayerToggleMarkup() {
 const overlayLayerState = { swing: true, fill: true, boundary: true, candidate: true };
 window.toggleOverlayLayer = function(layer) {
   overlayLayerState[layer] = !overlayLayerState[layer];
-  if (state.bundle?.snapshot) {
-    renderChart(state.bundle.snapshot, normalizeCandles(state.bundle.candles || state.bundle.snapshot?.candles || []));
+  if (state.bundle) {
+    renderFromBundle(state.bundle);
   }
 };
 
 function classicPatternCandidates(classicPatterns) {
-  if (!classicPatterns || classicPatterns.version !== "classic-pattern-region-v1") return [];
+  if (!classicPatterns || !["classic-pattern-region-v1", "classic-pattern-region-v2"].includes(classicPatterns.version)) return [];
   return [classicPatterns.primary, ...(classicPatterns.candidates || [])].filter(Boolean);
 }
 
@@ -789,7 +857,7 @@ function patternConfirmationIndex(primary, candles) {
 
 function currentPriceGuide(snapshot, candles) {
   const close = latestClose(candles);
-  const primary = snapshot?.classic_patterns?.primary;
+  const primary = classicPatternCandidates(snapshot?.classic_patterns).find((candidate)=>candidate.display_role === "primary");
   const textDecision = snapshot?.overall?.text_decision || {};
   const levels = primary?.levels || {};
   if (close === null || !primary || primary.renderable === false) {
@@ -855,7 +923,7 @@ function currentPriceGuide(snapshot, candles) {
       close,
       level: breakout,
       break_index: confirmedBreakIndex ?? firstCrossIndex(candles, breakout, "above", patternStartIndex),
-      message: "最新收盘价站上经典图形突破确认位，后续重点观察回踩是否守住突破位；这不等同于综合系统已经转强。",
+      message: "最新收盘价站上经典图形突破确认位，后续重点观察回踩是否守住突破位。",
     };
   }
   if (Number.isFinite(breakdown) && close < breakdown && (resolved === null || /breakdown/i.test(resolved))) {
@@ -865,7 +933,7 @@ function currentPriceGuide(snapshot, candles) {
       close,
       level: breakdown,
       break_index: confirmedBreakIndex ?? firstCrossIndex(candles, breakdown, "below", patternStartIndex),
-      message: "最新收盘价跌破经典图形下沿确认位，旧区间支撑已被破坏。系统已结合综合结构方向给出具体执行权限判断。",
+      message: "最新收盘价跌破经典图形下沿确认位，旧区间支撑已被破坏。",
     };
   }
   if (textDecision.boundary_valid && Number.isFinite(upper) && Number.isFinite(lower) && lower < upper && close <= upper && close >= lower) {
@@ -901,28 +969,44 @@ function firstCrossIndex(candles, level, direction, startIndex = 0) {
   return candles.length ? candles.length - 1 : null;
 }
 
-function buildCurrentPriceGuideMarkup(guide, textDecision) {
+function buildCurrentPriceGuideMarkup(guide, textDecision, classicPatterns, candles) {
   if (!guide) return "";
-  const levelText = Number.isFinite(guide.level) ? `关键位 ${formatNumber(guide.level, 2)}` : "";
-  const closeText = Number.isFinite(guide.close) ? `最新收盘 ${formatNumber(guide.close, 2)}` : "";
+  const levelText = Number.isFinite(guide.level) ? `关键位 ${formatStructurePrice(guide.level)}` : "";
+  const closeText = Number.isFinite(guide.close) ? `最新收盘 ${formatStructurePrice(guide.close)}` : "";
   const decision = textDecision || {};
+  const closeAsOf = Date.parse(candles?.at(-1)?.ts_open);
+  const activeChannels = state.bundle?.cache_state === "fresh" && !state.bundle?.is_stale
+    ? classicPatternCandidates(classicPatterns).filter((item) => {
+      const lower = Number(item.levels?.support_line);
+      const upper = Number(item.levels?.resistance_line);
+      return item.context_visible === true && item.quality_gate?.renderable === true
+        && Number.isFinite(closeAsOf) && Date.parse(item.level_as_of) === closeAsOf
+        && Number.isFinite(lower) && Number.isFinite(upper)
+        && lower <= guide.close && guide.close <= upper;
+    }) : [];
+  if (activeChannels.length) {
+    const descending = activeChannels.every((item) => item.direction_bias === "bearish");
+    const primary = classicPatterns?.primary;
+    const triangleBreak = String(primary?.pattern_type || "").includes("triangle")
+      && primary?.status === "breakdown_confirmed";
+    const title = descending ? `${triangleBreak ? "三角形下破后，" : "价格"}仍在下降通道内` : "价格位于已识别通道内";
+    const ranges = activeChannels.map((item) => `${item.channel_scale === "broad" ? "较长" : "近期"}通道 ${formatStructurePrice(item.levels.support_line)}–${formatStructurePrice(item.levels.resistance_line)}`);
+    return `<div class="structure-price-guide guide-${descending ? "bearish" : "neutral"}"><strong>${escapeHtml(title)}</strong><span>${escapeHtml([closeText, ...ranges].filter(Boolean).join(" ｜ "))}</span></div>`;
+  }
   const boundaryText = decision.boundary_valid
     && Number.isFinite(Number(decision.lower_boundary))
     && Number.isFinite(Number(decision.upper_boundary))
-    ? `${decision.pattern_label || "形态边界"} ${formatNumber(decision.lower_boundary, 2)}–${formatNumber(decision.upper_boundary, 2)}`
+    ? `${decision.pattern_label || "形态边界"} ${formatStructurePrice(decision.lower_boundary)}–${formatStructurePrice(decision.upper_boundary)}`
     : "";
   const headline = decision.headline || guide.label || "当前价格位置";
-  const message = decision.message || guide.message || "";
-  const permissionLabel = decision.permission_label || "";
-  const nextTrigger = decision.next_trigger || "";
+  const quiet = guide.state === "price_only";
+  const nextTrigger = quiet ? "" : decision.next_trigger || "";
   const tone = decision.tone || guide.state || "neutral";
   return `
-    <div class="structure-price-guide guide-${escapeHtml(tone)}">
+    <div class="structure-price-guide${quiet ? " is-quiet" : ""} guide-${escapeHtml(tone)}">
       <strong>${escapeHtml(headline)}</strong>
       <span>${escapeHtml([closeText, boundaryText, levelText].filter(Boolean).join(" ｜ "))}</span>
-      <p>${escapeHtml(message)}</p>
       ${nextTrigger ? `<p class="muted">下一触发：${escapeHtml(nextTrigger)}</p>` : ""}
-      ${permissionLabel ? `<span class="status-chip chip-neutral">执行权限：${escapeHtml(permissionLabel)}</span>` : ""}
     </div>
   `;
 }
@@ -931,13 +1015,13 @@ function suppressBrokenClassicOverlay(guide) {
   return false;
 }
 
-function suppressInvalidatedChannelOverlay(item, guide) {
-  if (!["breakout", "breakdown", "invalidated"].includes(guide?.state)) return false;
+function suppressInvalidatedChannelOverlay(item) {
   const meta = item.meta_json || item.meta || {};
   const patternType = meta.pattern_type || item.pattern_type || item.structure_type;
   if (patternType !== "channel") return false;
-  const role = meta.role || "";
-  return role === "pattern_region" || role === "upper_boundary" || role === "lower_boundary";
+  // A triangle break does not invalidate a separate channel. Each channel's
+  // own published status and quality gate control its lifetime.
+  return ["invalidated", "expired"].includes(item.status);
 }
 
 function buildGuideMarkerMarkup(guide, scale) {
@@ -947,8 +1031,40 @@ function buildGuideMarkerMarkup(guide, scale) {
   const color = guide.state === "breakout" ? "#0f8f7d" : "#c66622";
   return `
     <line x1="${scale.plot.x}" y1="${y.toFixed(2)}" x2="${(scale.plot.x + scale.plot.width).toFixed(2)}" y2="${y.toFixed(2)}" stroke="${color}" stroke-width="2" stroke-dasharray="7 5" opacity="0.82"></line>
-    <text class="structure-svg-axis structure-guide-label" x="${(scale.plot.x + scale.plot.width - 6).toFixed(2)}" y="${(y - 14).toFixed(2)}" text-anchor="end">${escapeHtml(guide.label || "关键位")}</text>
+    <text data-structure-annotation="guide" data-anchor-y="${y}" class="structure-svg-axis structure-guide-label" x="${(scale.plot.x + scale.plot.width - 6).toFixed(2)}" y="${(y - 14).toFixed(2)}" text-anchor="end">${escapeHtml(guide.label || "关键位")} ${escapeHtml(formatAxisPrice(guide.level))}</text>
   `;
+}
+
+function channelMidlineGeometry(lines, candidate) {
+  if (candidate.pattern_type !== "channel") return null;
+  const upper = lines.find((line) => line.meta_json.role === "upper_boundary");
+  const lower = lines.find((line) => line.meta_json.role === "lower_boundary");
+  if (!upper || !lower || upper.points_json.length < 2
+    || upper.points_json.length !== lower.points_json.length) return null;
+  const points = upper.points_json.map((point, index) => {
+    const other = lower.points_json[index];
+    const upperTime = pointTime(point), lowerTime = pointTime(other);
+    const sameAnchor = upperTime !== null || lowerTime !== null
+      ? upperTime !== null && upperTime === lowerTime
+      : hasExplicitIndex(point) && hasExplicitIndex(other) && point.index === other.index;
+    const high = pointPrice(point), low = pointPrice(other);
+    if (!sameAnchor || high === null || low === null || low <= 0 || high <= low) return null;
+    // Price-space midpoint, before linear/log viewport projection. This is
+    // display geometry from the same published bounds, never a new price fact.
+    return { ...point, price: low + (high - low) / 2 };
+  });
+  if (points.some((point) => point === null)) return null;
+  const scaleName = candidate.channel_scale === "broad" ? "较长"
+    : candidate.channel_scale === "local" ? "近期" : "";
+  const label = `${scaleName}通道中轴`;
+  return {
+    ...upper,
+    kind: "channel_midline",
+    points_json: points,
+    labels_json: [label],
+    meta_json: { ...upper.meta_json, role: "channel_midline", midline_label: label,
+      tooltip: `${label} ${formatStructurePrice(points.at(-1).price)}` },
+  };
 }
 
 function classicPatternsToGeometry(classicPatterns) {
@@ -957,6 +1073,11 @@ function classicPatternsToGeometry(classicPatterns) {
     const region = candidate.region || {};
     const fillToken = region.fill_token || "patternNeutral";
     const tooltip = classicPatternTooltip(candidate);
+    const contractOwned = classicPatterns.version === "classic-pattern-region-v2";
+    const curatedPrimary = role === "primary" && candidate.renderable === true;
+    const contextVisible = candidate.pattern_type === "channel" && candidate.context_visible === true
+      && candidate.quality_gate?.renderable === true;
+    const contextLabel = `${candidate.channel_scale === "broad" ? "较长" : "近期"}${candidate.display_name || "价格通道"}`;
     const regionGeometry = {
       system: "classic",
       kind: "region",
@@ -973,6 +1094,12 @@ function classicPatternsToGeometry(classicPatterns) {
         fill_alpha: region.fill_alpha,
         boundary_alpha: region.boundary_alpha,
         tooltip,
+        curated_primary: curatedPrimary,
+        curated_context: contextVisible,
+        channel_scale: candidate.channel_scale,
+        context_label: contextVisible ? contextLabel : null,
+        projection_owned_by_contract: contractOwned,
+        pattern_label: [candidate.display_name, candidate.explanation?.status_text].filter(Boolean).join(" · "),
         visible_by_default: role === "primary",
       },
     };
@@ -989,11 +1116,20 @@ function classicPatternsToGeometry(classicPatterns) {
         pattern_type: candidate.pattern_type,
         confidence: line.confidence ?? candidate.confidence,
         tooltip,
+        curated_primary: curatedPrimary,
+        curated_context: contextVisible,
+        channel_scale: candidate.channel_scale,
+        context_label: contextVisible ? contextLabel : null,
+        projection_owned_by_contract: contractOwned,
         visible_by_default: role === "primary",
         extend_to_latest: false,
       },
     }));
-    return [regionGeometry, ...lineGeometry];
+    const midline = channelMidlineGeometry(lineGeometry, candidate);
+    if (midline) lineGeometry.push(midline);
+    // Context channels keep their boundaries without stacking more fills over
+    // the active triangle. Both still obey the existing boundary/candidate toggles.
+    return contextVisible ? lineGeometry : [regionGeometry, ...lineGeometry];
   });
 }
 
@@ -1021,7 +1157,7 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
       }
 
       const isRegion = item.kind === "region" || role === "pattern_region";
-      const isClassicBoundary = role === "upper_boundary" || role === "lower_boundary" || role === "neckline" || role === "resistance" || role === "support";
+      const isClassicBoundary = role === "upper_boundary" || role === "lower_boundary" || role === "channel_midline" || role === "neckline" || role === "resistance" || role === "support";
       const isSwing = role === "swing_backbone" || role === "swing_zigzag" || item.kind === "swing_zigzag";
       const isCandidate = (meta.display_role === "candidate" || role === "candidate");
 
@@ -1067,6 +1203,17 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
         strokeWidth = Math.min(strokeWidth, 1.5);
         strokeDash = "7 6";
       }
+      if (meta.curated_context) {
+        strokeColor = meta.channel_scale === "broad" ? "#607f94" : "#806a9b";
+        opacity = 0.72;
+        strokeWidth = 1.6;
+        strokeDash = meta.channel_scale === "broad" ? "10 5" : "3 5";
+      }
+      if (role === "channel_midline") {
+        opacity = Math.min(opacity, 0.56);
+        strokeWidth = 1.1;
+        strokeDash = "8 4 2 4";
+      }
 
       if (item.kind === "region" || role === "pattern_region") {
         const fillToken = meta.fill_token || "patternNeutral";
@@ -1099,7 +1246,7 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
         // V1.7.x: clip the region's right edge to the break candle so the
         // pattern fill doesn't overlap candles that came after the
         // structure was invalidated / broken.
-        const polyBreakX = priceGuide && ["breakout", "breakdown", "invalidated"].includes(priceGuide.state)
+        const polyBreakX = !meta.projection_owned_by_contract && priceGuide && ["breakout", "breakdown", "invalidated"].includes(priceGuide.state)
           && Number.isInteger(priceGuide.break_index)
             ? scale.xForIndex(priceGuide.break_index)
             : null;
@@ -1109,7 +1256,10 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
         if (clippedPoly.length < 3) return "";
         const polyCoords = clippedPoly.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
         const title = meta.tooltip || meta.pattern_type || "";
-        return `<polygon points="${polyCoords}" fill="${fillColor}" stroke="${strokeColor}" stroke-width="1.2" opacity="${boundaryAlpha}"${strokeDash ? ` stroke-dasharray="${strokeDash}"` : ""}><title>${escapeHtml(title)}</title></polygon>`;
+        const labelAnchor = clippedPoly.slice().sort((a,b) => b.x - a.x || a.y - b.y)[0];
+        const label = meta.display_role === "primary" && meta.pattern_label
+          ? `<text data-structure-annotation="pattern" data-anchor-x="${labelAnchor.x}" data-anchor-y="${labelAnchor.y}" class="structure-pattern-label" x="${Math.max(scale.plot.x + 8, Math.min(...clippedPoly.map((p)=>p.x)) + 8).toFixed(1)}" y="${Math.max(scale.plot.y + 16, Math.min(...clippedPoly.map((p)=>p.y)) + 16).toFixed(1)}" fill="${strokeColor}" font-size="12" font-weight="600">${escapeHtml(meta.pattern_label)}</text>` : "";
+        return `<polygon data-pattern-type="${escapeHtml(meta.pattern_type || "")}" data-pattern-role="${escapeHtml(meta.display_role || "")}" aria-label="${escapeHtml(meta.pattern_label || title)}" points="${polyCoords}" fill="${fillColor}" stroke="${strokeColor}" stroke-width="1.2" vector-effect="non-scaling-stroke" opacity="${boundaryAlpha}"${strokeDash ? ` stroke-dasharray="${strokeDash}"` : ""}><title>${escapeHtml(title)}</title></polygon>${label}`;
       }
 
       const points = getGeometryPoints(item);
@@ -1166,8 +1316,13 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
       // V1.7.x: drop the floating "观察中" annotation entirely. The
       // unconfirmed dot itself still renders (it's the latest live
       const observationLabel = "";
-      const candidateLabel = "";
-      return `<path d="${path}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" opacity="${opacity}"${strokeDash ? ` stroke-dasharray="${strokeDash}"` : ""} stroke-linecap="round" stroke-linejoin="round">${title}</path>${markers}${observationLabel}${candidateLabel}`;
+      const endPoint = mapped.at(-1);
+      const candidateLabel = meta.curated_context && role === "upper_boundary" && endPoint
+        ? `<text data-structure-annotation="channel" data-anchor-x="${endPoint.x}" data-anchor-y="${endPoint.y}" class="structure-pattern-label" x="${endPoint.x}" y="${endPoint.y}" fill="${strokeColor}" font-size="12" font-weight="600">${escapeHtml(meta.context_label)}</text>` : "";
+      const midlineLabel = role === "channel_midline" && endPoint
+        ? `<text data-structure-annotation="channel-midline" data-channel-scale="${escapeHtml(meta.channel_scale || "")}" data-anchor-x="${endPoint.x}" data-anchor-y="${endPoint.y}" class="structure-channel-midline-label" x="${endPoint.x}" y="${endPoint.y}" fill="${strokeColor}" font-size="11">${escapeHtml(meta.midline_label)} ${escapeHtml(formatStructurePrice(pointPrice(endPoint.point)))}</text>` : "";
+      const shapeAttributes = item.system === "classic" ? ` data-pattern-boundary="${escapeHtml(role)}" data-pattern-type="${escapeHtml(meta.pattern_type || "")}" data-pattern-role="${escapeHtml(meta.display_role || "")}" data-channel-scale="${escapeHtml(meta.channel_scale || "")}"` : "";
+      return `<path${shapeAttributes} d="${path}" fill="none" stroke="${strokeColor}" stroke-width="${strokeWidth}" vector-effect="non-scaling-stroke" opacity="${opacity}"${strokeDash ? ` stroke-dasharray="${strokeDash}"` : ""} stroke-linecap="round" stroke-linejoin="round">${title}</path>${markers}${observationLabel}${candidateLabel}${midlineLabel}`;
     })
     .join("");
 }
@@ -1183,15 +1338,10 @@ function buildMarketProfileMarkup(geometry, scale, priceGuide) {
   });
   const uniqueLevels = [...new Map(levels.map((item) => [`${item.label}:${item.price}`, item])).values()].slice(0, 8);
   if (!uniqueLevels.length) return "";
-  // 2026-07-25: when a profile label (POC / VAH / VAL) would render
-  // within 18px of the guide label (经典图形上破 / 下破 / 失效), flip
-  // the profile label below the line. Without this offset the two
-  // labels stack on top of one another and become unreadable.
-  const guideY = Number.isFinite(priceGuide?.level) ? scale.yForPrice(priceGuide.level) : null;
   return uniqueLevels
     .map((item) => {
       const y = scale.yForPrice(item.price);
-      if (!Number.isFinite(y)) return "";
+      if (!Number.isFinite(y) || y < scale.plot.y || y > scale.plot.y + scale.plot.height) return "";
       const label = String(item.label).toUpperCase().includes("VAH")
         ? "VAH"
         : String(item.label).toUpperCase().includes("VAL")
@@ -1200,28 +1350,33 @@ function buildMarketProfileMarkup(geometry, scale, priceGuide) {
             ? "POC"
             : "Profile";
       const opacity = label === "POC" ? 0.85 : 0.5;
-      // Label position: default above the line. If a guide label is
-      // nearby (within ~18px), push this label below the line so the
-      // two don't visually merge.
-      const labelAbove = guideY === null || Math.abs(y - guideY) > 18;
-      const labelY = labelAbove ? (y - 6) : (y + 14);
       return `
         <line x1="${scale.plot.x}" y1="${y.toFixed(2)}" x2="${(scale.plot.x + scale.plot.width).toFixed(2)}" y2="${y.toFixed(2)}" stroke="${CHART_SERIES.profile.color}" stroke-width="${label === "POC" ? 2.4 : 1.6}" stroke-dasharray="8 7" opacity="${opacity}"></line>
-		        <text class="structure-svg-axis structure-profile-label" x="${(scale.plot.x + scale.plot.width - 6).toFixed(2)}" y="${labelY.toFixed(2)}" text-anchor="end">${escapeHtml(label)} ${escapeHtml(formatAxisPrice(item.price))}</text>
+		        <text data-structure-annotation="profile" data-anchor-y="${y}" class="structure-svg-axis structure-profile-label" x="${(scale.plot.x + scale.plot.width - 6).toFixed(2)}" y="${(y - 6).toFixed(2)}" text-anchor="end">${escapeHtml(label)} ${escapeHtml(formatAxisPrice(item.price))}</text>
       `;
     })
     .join("");
 }
 
+function displayStructureTerminology(markup) {
+  // Presentation alias also covers previously published snapshots. Keep their
+  // payloads, detector IDs and archived reasoning unchanged.
+  return markup.replaceAll("对称三角形", "收敛三角形");
+}
+
 function renderChart(snapshot, candles) {
   const chartPanel = document.getElementById("structure-chart-panel");
   const contractGeometry = classicPatternsToGeometry(snapshot.classic_patterns);
-  const rawGeometry = contractGeometry.length
+  // An empty screened contract means no drawable classic shape. Falling back
+  // to raw detector geometry would resurrect candidates the server rejected.
+  const rawGeometry = snapshot.classic_patterns
     ? (snapshot.geometry || []).filter((item) => item.system !== "classic").concat(contractGeometry)
     : (snapshot.geometry || []);
   const geometry = rawGeometry.filter((item) => {
     const confidence = Number(item.meta_json?.confidence ?? item.meta?.confidence ?? 1);
-    return matchesSelectedSystem(item.system) && confidence >= state.minConfidence;
+    const curated = state.confidenceFilter === "curated"
+      && (item.meta_json?.curated_primary === true || item.meta_json?.curated_context === true);
+    return matchesSelectedSystem(item.system) && (curated || confidence >= state.minConfidence);
   });
   const invalidSwingPointCount = rawGeometry
     .filter((item) => item.system === "swing")
@@ -1247,7 +1402,7 @@ function renderChart(snapshot, candles) {
   const availability = legendAvailability(visibleGeometry);
   const candlePrices = visibleCandles
     .flatMap((item) => [Number(item.high ?? item.close), Number(item.low ?? item.close), Number(item.close)])
-    .filter((value) => Number.isFinite(value));
+    .filter((value) => Number.isFinite(value) && value > 0);
   if (!candlePrices.length) {
     chartPanel.className = "structure-chart-panel empty";
     chartPanel.innerHTML = `<div class="empty-state">当前 K 线价格无效，暂时无法绘制结构图。</div>`;
@@ -1255,7 +1410,7 @@ function renderChart(snapshot, candles) {
   }
   const candleMin = Math.min(...candlePrices);
   const candleMax = Math.max(...candlePrices);
-  const candleSpan = Math.max(candleMax - candleMin, Math.abs(candleMax) * 0.01, 1);
+  const candleSpan = Math.max(candleMax - candleMin, Math.abs(candleMax) * 0.01, Number.MIN_VALUE);
   const overlayMin = candleMin - candleSpan * 0.5;
   const overlayMax = candleMax + candleSpan * 0.5;
   const overlayPrices = visibleGeometry
@@ -1283,86 +1438,84 @@ function renderChart(snapshot, candles) {
     : 0;
   const containerWidth = Math.max(
     280,
-    Math.min(1280, Math.round(innerWidth || 1040)),
+    Math.round(innerWidth || 1040),
   );
   const width = containerWidth;
-  const height = Math.round(Math.max(360, Math.min(520, width * 0.5)));
+  const height = Math.round(width < 640 ? Math.max(360, Math.min(480, width * 0.9))
+    : Math.max(480, Math.min(800, window.innerHeight * 0.52, width * 0.55)));
   const compactAxis = width < 640;
-  const scale = buildChartScale(visibleCandles, width, height, minPrice, maxPrice, { compactAxis });
+  // A collapsed reading rail gives its annotation lane back to the candles.
+  // Keep the desktop ticks/font; only the labels move below the time axis.
+  const labelsBelow = compactAxis || state.sidebarCollapsed;
+  let scale = buildChartScale(visibleCandles, width, height, minPrice, maxPrice, { compactAxis, labelsBelow });
   const pricePath = buildLinePath(visibleCandles, scale);
+  const candleMarkup = state.priceMode === "candles" ? buildCandleMarkup(visibleCandles, scale) : "";
+  const priceMode = candleMarkup ? "candles" : "line";
   const overlayMarkup = buildOverlayMarkup(visibleGeometry, visibleCandles, scale, priceGuide);
   const profileMarkup = buildMarketProfileMarkup(visibleGeometry, scale, priceGuide);
   const guideMarkerMarkup = buildGuideMarkerMarkup(priceGuide, scale);
-  const overlayCount = visibleGeometry.filter((item) => item.system !== "profile").length;
-  const profileCount = visibleGeometry.filter((item) => item.system === "profile").length;
-  const classicCount = visibleGeometry.filter((item) => item.system === "classic").length;
   const coverageLabel = viewport.coverage ? `${(viewport.coverage * 100).toFixed(1)}%` : "-";
 
   chartPanel.className = "structure-chart-panel";
-  chartPanel.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" class="structure-chart-svg${compactAxis ? " is-compact" : ""}" style="width: ${width}px; height: ${height}px;" role="img" aria-label="形态结构图">
+  chartPanel.dataset.snapshotVersion = snapshot.snapshot_version || "";
+  chartPanel.innerHTML = displayStructureTerminology(`
+    <svg viewBox="0 0 ${width} ${height}" data-price-mode="${priceMode}" class="structure-chart-svg${compactAxis ? " is-compact" : ""}" style="width: ${width}px; height: ${height}px;" role="img" aria-label="形态结构图">
       ${buildAxisMarkup(visibleCandles, scale, { compactAxis })}
-      ${buildLegendMarkup(availability)}
-      <path d="${pricePath}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>
+      ${buildLegendMarkup(availability,{compactAxis,priceMode})}
+      ${candleMarkup || `<path data-structure-close-line d="${pricePath}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>`}
       ${profileMarkup}
       ${overlayMarkup}
       ${guideMarkerMarkup}
     </svg>
     ${invalidSwingPointCount > 0 ? `<div class="structure-geometry-warning" role="status">部分摆动点与 K 线无法对齐，已隐藏 ${invalidSwingPointCount} 个异常节点。</div>` : ""}
-    ${buildCurrentPriceGuideMarkup(priceGuide, snapshot.overall?.text_decision)}
+    ${buildCurrentPriceGuideMarkup(priceGuide, snapshot.overall?.text_decision, snapshot.classic_patterns, visibleCandles)}
     <div class="structure-chart-footer">
       ${buildLayerToggleMarkup()}
       <div class="structure-chart-meta">
-        <span>快照版本：${escapeHtml(snapshot.snapshot_version || "-")}</span>
         <span>视图：${escapeHtml(VIEWPORT_LABELS[state.viewMode] || VIEWPORT_LABELS.focus)}</span>
         <span>可见 K 线：${visibleCandles.length}/${candles.length}</span>
-        <span>结构线：${overlayCount}</span>
-        <span>图形：${classicCount}</span>
-        <span>市场轮廓：${profileCount ? "POC/VAH/VAL" : "未绘制"}</span>
-        <span>覆盖率：${coverageLabel}</span>
+        <span>末根开盘：${escapeHtml(structureChartTime(visibleCandles.at(-1)?.ts_open,true))} UTC</span>
         ${viewport.autoFocused ? `<span>自动聚焦：${coverageLabel}</span>` : ""}
       </div>
     </div>
-  `;
+  `);
+  const svg = chartPanel.querySelector("svg");
+  if (!labelsBelow) {
+    const annotationWidth = measureStructureLabelGutter(svg);
+    if (annotationWidth !== scale.margin.right) {
+      scale = buildChartScale(visibleCandles, width, height, minPrice, maxPrice, { annotationWidth });
+      svg.innerHTML = displayStructureTerminology(`${buildAxisMarkup(visibleCandles, scale, { compactAxis })}
+        ${buildLegendMarkup(availability, { compactAxis, priceMode })}
+        ${priceMode === "candles" ? buildCandleMarkup(visibleCandles, scale) : `<path data-structure-close-line d="${buildLinePath(visibleCandles, scale)}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>`}
+        ${buildMarketProfileMarkup(visibleGeometry, scale, priceGuide)}
+        ${buildOverlayMarkup(visibleGeometry, visibleCandles, scale, priceGuide)}
+        ${buildGuideMarkerMarkup(priceGuide, scale)}`);
+    }
+  }
+  svg.dataset.annotationGutter = String(scale.margin.right);
+  layoutStructureLabels(svg, scale.plot, { compact: labelsBelow });
+  chartPanel.querySelectorAll("[data-structure-price-mode]").forEach((button)=>{
+    button.addEventListener("click",()=>{
+      state.priceMode = button.dataset.structurePriceMode === "line" ? "line" : "candles";
+      try { localStorage.setItem("structurePriceMode",state.priceMode); } catch {}
+      renderChart(snapshot,candles);
+    });
+  });
 }
 
 function renderSummary(snapshot) {
-  const overall = snapshot.overall || {};
-  const marketStateLabel = overall.range_state && overall.range_state !== "NONE"
-    ? rangeStateLabel(overall)
-    : labelFor(REGIME_LABELS, overall.regime);
   const systems = Array.isArray(snapshot.systems) ? snapshot.systems : [];
   const panel = document.getElementById("structure-summary-panel");
   const orderedSystems = ["swing", "classic", "profile"].map((key) => systems.find((item) => item.system === key) || null);
 
-  panel.innerHTML = `
-    <div class="structure-summary-grid">
-      <article class="structure-summary-tile structure-summary-overall">
-        <div class="structure-summary-head">
-          <div>
-            <p class="eyebrow">综合判断</p>
-            <h3 class="structure-summary-title">${escapeHtml(labelFor(BIAS_LABELS, overall.overall_bias))}</h3>
-          </div>
-          ${overall.conflict_state ? `<div class="warning-banner structure-mini-warning">系统之间存在方向冲突，结论已做降级处理。</div>` : ""}
-        </div>
-        <div class="metric-grid metric-grid-compact structure-summary-metrics">
-          <div class="metric-box"><span>综合分数</span><strong>${escapeHtml(formatNumber(overall.overall_score ?? overall.score ?? 0, 2))}</strong></div>
-          <div class="metric-box"><span>综合置信度</span><strong>${escapeHtml(formatNumber(overall.overall_confidence ?? overall.confidence, 2))}</strong></div>
-          <div class="metric-box structure-market-state"><span>市场状态</span><strong>${escapeHtml(marketStateLabel)}</strong><small>${escapeHtml(overall.range_basis?.[0] || "")}</small></div>
-        </div>
-        ${
-          overall.meaning
-            ? `<div class="structure-copy structure-summary-copy">
-                <p>${escapeHtml(overall.meaning)}</p>
-                ${overall.need_confirmation ? `<p>${escapeHtml(overall.need_confirmation)}</p>` : ""}
-                ${overall.invalidation ? `<p>${escapeHtml(overall.invalidation)}</p>` : ""}
-                ${overall.suggested_mode ? `<p>${escapeHtml(overall.suggested_mode)}</p>` : ""}
-              </div>`
-            : ""
-        }
-      </article>
+  const mainShape = classicPatternCandidates(snapshot.classic_patterns)
+    .find((item) => item.display_role === "primary" && item.renderable !== false);
 
-      ${orderedSystems
+  panel.setAttribute("aria-busy", "false");
+  panel.innerHTML = displayStructureTerminology(`
+    <div class="structure-summary-grid">
+      <section class="structure-systems-evidence" aria-label="分组依据">
+      <div class="structure-systems-list">${orderedSystems
         .map((system) => {
           if (!system) {
             return `
@@ -1374,33 +1527,33 @@ function renderSummary(snapshot) {
                   </div>
                   ${statusChip("快照补全中")}
                 </div>
-                <div class="structure-inline-metrics">
-                  <span>有效分 -</span>
-                  <span>权重 -</span>
-                  <span>贡献 -</span>
-                  <span>证据 -</span>
-                </div>
                 <ul class="plain-list compact">
                   <li>该系统卡片暂未落入当前快照，页面会自动尝试补刷新。</li>
                 </ul>
               </article>
             `;
           }
-          const reasons = normalizeTextList(system.top_reasons || system.drivers_json).slice(0, 2);
+          // The screened main shape owns its visible explanation. The legacy
+          // fusion score can contain other candidates and remains a backend fact.
+          const chartClassic = system.system === "classic" && Boolean(snapshot.classic_patterns);
+          const direction = chartClassic ? mainShape?.direction_bias : system.direction || system.bias;
+          const title = chartClassic ? mainShape?.display_name || "暂无清晰形态" : labelFor(BIAS_LABELS, direction);
+          const status = chartClassic
+            ? mainShape?.explanation?.status_text || (mainShape ? "说明待补齐" : "未形成主图形态")
+            : system.system === "swing" && system.status === "observed" ? "摆动观察" : labelFor(STATUS_LABELS, system.status || "confirmed");
+          const reasons = normalizeTextList(chartClassic
+            ? mainShape?.explanation?.evidence || (mainShape
+              ? ["主图形态已识别，详细依据尚未收录。"]
+              : ["当前没有通过筛选的主图形态，先观察价格与摆动结构。"])
+            : system.top_reasons || system.drivers_json).slice(0, 2);
           return `
             <article class="structure-summary-tile structure-system-merge">
               <div class="structure-system-merge-head">
                 <div>
                   <p class="eyebrow">${escapeHtml(labelFor(SYSTEM_LABELS, system.system))}</p>
-                  <strong class="structure-system-title">${escapeHtml(labelFor(BIAS_LABELS, system.direction || system.bias))}</strong>
+                  <strong class="structure-system-title">${escapeHtml(title)}</strong>
                 </div>
-                ${statusChip(labelFor(STATUS_LABELS, system.status || "confirmed"), chipToneForDirection(system.direction || system.bias))}
-              </div>
-              <div class="structure-inline-metrics">
-                <span>有效分 ${escapeHtml(formatNumber(system.effective_score ?? system.score ?? 0, 2))}</span>
-                <span>权重 ${escapeHtml(formatNumber(system.weight ?? 0, 2))}</span>
-                <span>贡献 ${escapeHtml(formatNumber(system.weighted_contribution ?? 0, 2))}</span>
-                <span>证据 ${escapeHtml(String(system.evidence_count ?? 0))}</span>
+                ${statusChip(status, chipToneForDirection(direction))}
               </div>
               <ul class="plain-list compact">
                 ${(reasons.length ? reasons : ["暂无额外说明"]).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
@@ -1408,9 +1561,9 @@ function renderSummary(snapshot) {
             </article>
           `;
         })
-        .join("")}
+        .join("")}</div></section>
     </div>
-  `;
+  `);
 }
 
 function renderFromBundle(bundle) {
@@ -1431,35 +1584,32 @@ function renderFromBundle(bundle) {
         systems: [],
         geometry: [],
         diagnostics: {},
-        overall: {
-          overall_bias: "uncertain",
-          score: 0,
-          confidence: null,
-          meaning: appState.selectedTimeframe === "1M"
-            ? "月线样本不足，当前仅展示价格走势；结构判断等待更多 K 线。"
-            : "结构快照暂不可用，当前先展示价格走势。",
-        },
+        overall: {},
         snapshot_version: `${appState.selectedTimeframe}-price-only`,
       };
       renderChart(fallbackSnapshot, candles);
-      renderSummary(fallbackSnapshot);
-      renderStatus(bundle.status_message || fallbackSnapshot.overall.meaning, bundle.cache_state === "missing" ? "warning" : "neutral");
+      summaryPanel.innerHTML = `<article class="structure-summary-tile" role="status">
+        <p class="eyebrow">结构分析</p><h3>价格数据已就绪</h3>
+        <p class="structure-copy">结构分析准备中，先显示价格走势。</p>
+      </article>`;
+      renderStatus(bundle.status_message || "价格数据已就绪，结构分析准备中。", "info");
       return;
     }
     if (chartPanel) {
       chartPanel.className = "structure-chart-panel empty";
-      chartPanel.innerHTML = `<div class="empty-state">当前还没有可用的结构快照，请先手动刷新。</div>`;
+      chartPanel.dataset.snapshotState = "missing";
+      chartPanel.innerHTML = `<div class="empty-state">K线数据准备中。</div>`;
     }
     if (summaryPanel) {
       summaryPanel.innerHTML = `
         <article class="structure-summary-tile">
           <p class="eyebrow">缓存状态</p>
           <h3>${escapeHtml(bundle.cache_state === "missing" ? "缺少快照" : "暂无结构结果")}</h3>
-          <p class="structure-copy">${escapeHtml(bundle.status_message || `当前仅能展示${FRESHNESS_STATUS_TEXT.cached}，请手动刷新结构快照。`)}</p>
+          <p class="structure-copy">${escapeHtml(bundle.status_message || `当前仅能展示${FRESHNESS_STATUS_TEXT.cached}，系统将自动更新结构快照。`)}</p>
         </article>
       `;
     }
-    renderStatus(bundle.status_message || "当前尚无结构快照，请手动刷新。", bundle.cache_state === "missing" ? "warning" : "neutral");
+    renderStatus(bundle.status_message || "当前尚无结构快照，系统将自动更新。", bundle.cache_state === "missing" ? "warning" : "neutral");
     return;
   }
   const safeSnapshot = {
@@ -1478,7 +1628,7 @@ function renderFromBundle(bundle) {
   requestAnimationFrame(() => {
     const panel = document.getElementById("structure-chart-panel");
     const svg = panel?.querySelector(".structure-chart-svg");
-    if (!panel || !svg) return;
+    if (!panel || !svg || state.bundle !== bundle) return;
     const cs = getComputedStyle(panel);
     const inner = panel.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
     const rendered = svg.viewBox.baseVal.width;
@@ -1524,6 +1674,28 @@ function updateChartTitle() {
 
 function attachEvents(loadData) {
   const handlers = [];
+  let resizeFrame = null;
+  const resize = () => {
+    if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      renderFromBundle(state.bundle);
+    });
+  };
+  // Navigation collapse changes the container without a window resize. Watch
+  // width only: annotation-key height changes must not trigger a render loop.
+  const chartPanel = document.getElementById("structure-chart-panel");
+  const observer = new ResizeObserver(([entry]) => {
+    const rendered = chartPanel?.querySelector("svg")?.viewBox.baseVal.width;
+    if (rendered && entry.contentRect.width >= 280 && Math.abs(entry.contentRect.width - rendered) > 1) resize();
+  });
+  if (chartPanel) observer.observe(chartPanel);
+  window.addEventListener("resize", resize, { passive: true });
+  handlers.push(() => {
+    observer.disconnect();
+    window.removeEventListener("resize", resize);
+    if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+  });
   const listen = (selector, eventName, handler) => {
     const node = document.querySelector(selector);
     if (!node) return;
@@ -1572,11 +1744,12 @@ function attachEvents(loadData) {
   const confidenceRoot = document.querySelector('.dropdown[data-dropdown-id="structure-confidence"]');
   if (confidenceRoot) {
     mountDropdown(confidenceRoot, {
-      items: [0, 0.3, 0.5, 0.7].map((c) => ({ value: String(c), label: c.toFixed(2) + "+" })),
-      value: String(state.minConfidence),
-      placeholder: "选择置信度",
+      items: [{value:"curated",label:"已筛选主形态"}, ...[0, 0.3, 0.5, 0.7].map((c) => ({ value: String(c), label: c.toFixed(2) + "+" }))],
+      value: state.confidenceFilter === "curated" ? "curated" : String(state.minConfidence),
+      placeholder: "选择形态筛选",
       onChange: (v) => {
-        state.minConfidence = Number(v || 0);
+        state.confidenceFilter = v === "curated" ? "curated" : "threshold";
+        state.minConfidence = v === "curated" ? 0.5 : Number(v || 0);
         renderFromBundle(state.bundle);
       },
     });
@@ -1595,24 +1768,16 @@ function attachEvents(loadData) {
     });
   }
 
-  listen("#structure-refresh", "click", async () => {
-    const button = document.getElementById("structure-refresh");
-    if (button) {
-      button.disabled = true;
-      button.textContent = "生成中";
-    }
-    try {
-      renderStatus("正在拉取 K 线并生成结构快照", "loading");
-      invalidateCache("/marketdata/candles");
-      invalidateCache("/market-prices/marks/latest");
-      await api.refreshStructure(appState.selectedInstrumentId, appState.selectedTimeframe);
-      await loadData({ forceRefresh: true });
-    } finally {
-      if (button) {
-        button.disabled = false;
-        button.textContent = "手动刷新快照";
-      }
-    }
+  listen("#structure-sidebar-toggle", "click", () => {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    try { localStorage.setItem("structureSidebarCollapsed", String(state.sidebarCollapsed)); } catch {}
+    const button = document.getElementById("structure-sidebar-toggle");
+    const panel = document.getElementById("structure-summary-panel");
+    if (state.sidebarCollapsed && panel?.contains(document.activeElement)) button?.focus();
+    panel.hidden = state.sidebarCollapsed;
+    document.querySelector(".structure-overview-grid")?.classList.toggle("is-sidebar-collapsed", state.sidebarCollapsed);
+    setDisclosureState(button, !state.sidebarCollapsed);
+    renderFromBundle(state.bundle);
   });
 
   return () => handlers.forEach((dispose) => dispose());
@@ -1626,138 +1791,144 @@ export async function renderStructure() {
     window.history.replaceState(window.history.state, "", currentUrl);
   }
   renderShell();
-  let disposed = false;
+  let disposed = false, readPending = false;
   let activeController = null;
-  // 2026-08-11: debounce rapid instrument/timeframe switching to prevent
-  // request queue buildup that leaves the chart panel blank.
-  let debounceTimer = null;
-  let lastRequestedKey = null;
+  const referenceController = new AbortController();
+  const researchDivergence = mountResearchDivergence({
+    root: document.getElementById("page-root"), anchor: "#structure-statusbar", signal: referenceController.signal,
+    selection: () => ({ instrumentId: appState.selectedInstrumentId, timeframe: appState.selectedTimeframe }),
+  });
+  const bundles = new Map();
   const detachEvents = attachEvents(loadData);
 
-  function loadData({ forceRefresh = false } = {}) {
-    // 2026-08-11: debounce — clear pending timer so rapid switching only
-    // triggers ONE final request instead of a queue that leaves the
-    // chart panel blank.
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
+  function loadData({ forceRefresh = false, background = false, signal: outerSignal } = {}) {
+    void researchDivergence.update({ force: forceRefresh });
+    // Cancel immediately, including task polling, when the selection changes.
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    const signal = outerSignal ? AbortSignal.any([controller.signal, outerSignal]) : controller.signal;
+    readPending = true;
+    document.getElementById("page-root").dataset.structureFetchState = "reading";
+    const requestToken = ++state.requestToken;
     const instrumentId = appState.selectedInstrumentId;
     const timeframe = appState.selectedTimeframe;
     const requestKey = `${instrumentId}:${timeframe}`;
-    lastRequestedKey = requestKey;
-
-    const run = async () => {
-      if (disposed || lastRequestedKey !== requestKey) return;
-      await _fetchAndRender(requestKey, forceRefresh);
+    const current = () => !disposed && !signal.aborted && requestToken === state.requestToken;
+    const options = {
+      includeGeometry: true,
+      candlesLimit: timeframe === "1h" ? 220 : 180,
+      signal: signal,
     };
-    // 2026-10-11（加载归因批）：300ms debounce 只用于合并连点——有 pending
-    // 计时器或请求在途时才走延迟路径。首次加载与空闲切换立即执行，去掉每次
-    // 固定的 300ms 起步延迟；慢请求不覆盖新渲染仍由 requestToken +
-    // AbortController 保证。
-    if (!debounceTimer && !state.fetchInFlight) {
-      void run();
-      return Promise.resolve();
+    if (!background) {
+    updateChartTitle();
+    state.bundle = null;
+    if (bundles.has(requestKey)) {
+      renderFromBundle(bundles.get(requestKey));
+    } else {
+      const chartPanel = document.getElementById("structure-chart-panel");
+      chartPanel.className = "structure-chart-panel";
+      delete chartPanel.dataset.snapshotState;
+      chartPanel.innerHTML = chartSkeleton(20);
+      document.getElementById("structure-summary-panel").innerHTML = "";
     }
-    return new Promise((resolve) => {
-      debounceTimer = setTimeout(async () => {
-        debounceTimer = null;
-        if (disposed || lastRequestedKey !== requestKey) { resolve(); return; }
-        await run();
-        resolve();
-      }, 300);
+    renderStatus("正在读取已保存的价格与结构快照…", "info");
+
+    }
+
+    function display(bundle) {
+      if (!current()) return;
+      const previous = bundles.get(requestKey);
+      // A failed refresh must not remove a complete last-known-good snapshot
+      // or replace displayable prices with an empty availability response.
+      if (previous?.snapshot && !bundle.snapshot) return;
+      if (previous?.candles?.length && !bundle.candles?.length) return;
+      if (background && previous && JSON.stringify([previous.snapshot,previous.candles,previous.cache_state,previous.is_stale]) === JSON.stringify([bundle.snapshot,bundle.candles,bundle.cache_state,bundle.is_stale])) return;
+      bundles.set(requestKey, bundle);
+      renderFromBundle(bundle);
+      if (!previous?.candles?.length && bundle.candles?.length) {
+        revealStagger(document.getElementById("structure-chart-panel"));
+        revealStagger(document.getElementById("structure-summary-panel"));
+      }
+    }
+
+    return (async () => {
+      try {
+        let bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: forceRefresh || background });
+        if (!current()) return;
+        // First paint is independent of network backfill / detector completion.
+        display(bundle);
+        const initialVersion = bundle.snapshot?.snapshot_version;
+        let taskKey = bundle.refresh_task_key;
+        const needsRefresh = forceRefresh || bundle.cache_state === "missing" || bundle.is_stale
+          || ["due", "lagging", "stale", "missing"].includes(bundle.freshness_state);
+        if (!needsRefresh) return;
+        if (forceRefresh || !taskKey) {
+          const receipt = await api.precomputeHint({
+            current_page: "market-structure",
+            instrument_id: instrumentId,
+            timeframe,
+            candidates: ["structure"],
+            visible: true,
+            reason: forceRefresh ? "structure_manual_refresh" : "structure_cold_read",
+            priority: forceRefresh ? 2 : 4,
+          }, { signal: signal });
+          taskKey = receipt.queued_keys?.[0];
+        }
+        if (!current()) return;
+        if (!taskKey) {
+          renderStatus("刷新失败，保留当前数据，系统将自动重读。", "warning");
+          return;
+        }
+        await waitForPrecomputeTask(taskKey, {
+          signal: signal,
+          maxAttempts: 90,
+          onProgress: async (task, attempt) => {
+            // New candles may be persisted before the structure task finishes.
+            // Read them without waiting for judgement; never start a sync build.
+            if (attempt > 0 && attempt % 2 === 0) {
+              bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
+              display(bundle);
+            }
+            if (current()) renderStatus(
+              task.status === "queued"
+                ? "结构分析排队中，保留当前数据。"
+                : "结构分析更新中，保留当前数据。",
+              "info",
+            );
+          },
+        });
+        if (!current()) return;
+        bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
+        display(bundle);
+        if (!current()) return;
+        if (!bundle.snapshot || bundle.snapshot.snapshot_version === initialVersion) {
+          renderStatus("本轮未取得新结构，保留当前数据，系统将自动重读。", "warning");
+        }
+      } catch (error) {
+        if (!current() || error?.name === "AbortError") return;
+        if (!bundles.has(requestKey)) {
+          renderFromBundle({ candles: [], cache_state: "missing", status_message: "数据读取失败，系统将自动重读。" });
+        }
+        renderStatus(`更新未完成，已保留可用数据：${String(error.message || error)}`, "warning");
+        return false;
+      }
+    })().finally(() => {
+      if (activeController === controller) {
+        readPending = false;
+        if (!disposed) document.getElementById("page-root").dataset.structureFetchState = "idle";
+      }
     });
   }
 
-  async function _fetchAndRender(requestKey, forceRefresh) {
-    const requestToken = ++state.requestToken;
-    state.fetchInFlight = true;
-    const [instrumentId, timeframe] = requestKey.split(":");
-    const limit = timeframe === "1h" ? 220 : 180;
-
-    updateChartTitle();
-    // 2026-08-11: show chart skeleton instead of plain text
-    const chartPanel = document.getElementById("structure-chart-panel");
-    if (chartPanel && requestToken === state.requestToken) {
-      chartPanel.className = "structure-chart-panel";
-      chartPanel.innerHTML = chartSkeleton(20);
-    }
-    renderStatus("正在加载结构快照…", "info");
-
-    try {
-      activeController?.abort();
-      activeController = new AbortController();
-      let bundle = await api.getStructureBundle(instrumentId, timeframe, {
-        includeGeometry: true,
-        candlesLimit: limit,
-        force: forceRefresh,
-        signal: activeController.signal,
-      });
-
-      const recoveryKey = `${instrumentId}:${timeframe}`;
-      const candles = normalizeCandles(bundle.candles);
-      if (
-        !forceRefresh &&
-        !state.recoveryKeys.has(recoveryKey) &&
-        (bundle.cache_state === "missing" || candles.length === 0)
-      ) {
-        state.recoveryKeys.add(recoveryKey);
-        renderStatus("正在拉取 K 线并生成结构快照", "loading");
-        try {
-          await api.refreshStructure(instrumentId, timeframe);
-          // 轮询等待后台计算完成（最多 30 秒，每 3 秒一次）
-          const maxAttempts = 10;
-          for (let attempt = 0; attempt < maxAttempts; attempt++) {
-            await new Promise((r) => setTimeout(r, 3000));
-            if (disposed || requestToken !== state.requestToken || lastRequestedKey !== requestKey) return;
-            bundle = await api.getStructureBundle(instrumentId, timeframe, {
-              includeGeometry: true,
-              candlesLimit: limit,
-              force: true,
-              signal: activeController.signal,
-            });
-            const newCandles = normalizeCandles(bundle.candles);
-            if (bundle.cache_state !== "missing" && newCandles.length > 0) break;
-            renderStatus(`正在生成结构快照… (${attempt + 1}/${maxAttempts})`, "loading");
-          }
-        } catch (recoveryError) {
-          console.warn("structure:auto-recovery:failed", recoveryError);
-        }
-      }
-
-      if (disposed || requestToken !== state.requestToken || lastRequestedKey !== requestKey) return;
-      renderFromBundle(bundle);
-      revealStagger(document.getElementById("structure-chart-panel"));
-      revealStagger(document.getElementById("structure-summary-panel"));
-    } catch (error) {
-      if (error?.name === "AbortError" || error?.name === "TimeoutError") {
-        return;
-      }
-      if (disposed) return;
-
-      console.error("structure:renderer:error", error);
-      document.getElementById("structure-chart-panel").className = "structure-chart-panel error";
-      document.getElementById("structure-chart-panel").innerHTML = `<div class="error-state">形态结构加载失败。<br>${escapeHtml(String(error.message || error))}</div>`;
-      document.getElementById("structure-summary-panel").innerHTML = `
-        <article class="structure-summary-tile">
-          <p class="eyebrow">加载失败</p>
-          <h3>结构快照暂时不可用</h3>
-          <p class="structure-copy">${escapeHtml(String(error.message || error))}</p>
-        </article>
-      `;
-      renderStatus("结构快照读取失败，请稍后重试。", "danger");
-    } finally {
-      state.fetchInFlight = false;
-    }
-  }
-
+  const automatic = mountAutomaticRead(({signal}) => loadData({background:true,signal}), {signal: referenceController.signal,isBusy:()=>readPending});
   const loadPromise = loadData().catch((error) => {
     if (!disposed) console.error("structure:initial-load:error", error);
   });
 
   return () => {
     disposed = true;
-    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    referenceController.abort();
     activeController?.abort();
     activeController = null;
     detachEvents?.();

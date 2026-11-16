@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from app.services.cache_registry import strategy_scan_cache_key
+from app.services.cache_registry import CACHE_SOURCE_VERSION, strategy_scan_cache_key
 from app.services.strategy_unified.opportunity_scanner import (
     _extract_scan_item_legacy as _extract_scan_item,
 )
@@ -119,8 +119,9 @@ def test_matrix_omits_confidence_but_ranking_keeps_it() -> None:
     assert "item.confidence" not in matrix
     assert "Math.round(item.confidence)" in ranked
     assert "item.qualified !== true" in matrix
-    assert "严格门禁" in matrix
+    assert "点击详情核验最新价格" in matrix
 
 
 def test_scan_cache_key_invalidates_pre_gate_payloads() -> None:
-    assert strategy_scan_cache_key().endswith("v3-opportunity-v3")
+    assert strategy_scan_cache_key() == f"strategy_scan:{CACHE_SOURCE_VERSION}-opportunity-v4"
+    assert strategy_scan_cache_key() != f"strategy_scan:{CACHE_SOURCE_VERSION}-opportunity-v3"

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.core.config import settings
 from app.repositories.market_repository import MarketRepository
 from app.services.cache_registry import (
@@ -14,11 +16,18 @@ from app.services.cache_registry import (
     expires_at_for_scan,
     strategy_unified_cache_key,
 )
+from app.services.strategy_signal.rule_version import SCAN_RULE_VERSION
+from app.services.strategy_unified.publication import has_usable_period_prices
+from app.services.strategy_unified.rule_projection import current_rule
 from app.services.strategy_unified.unified_service import UnifiedStrategyService
 
 logger = logging.getLogger(__name__)
 
 SCAN_TIMEFRAMES = ("1w", "1d", "4h")
+# Match the five-asset opportunity matrix, not every catalog instrument.
+SCAN_INSTRUMENT_IDS = frozenset(
+    f"{asset}-usdt-perp" for asset in ("btc", "eth", "hype", "bnb", "okb")
+)
 
 
 async def scan_inputs_newer_than_scan(repository: MarketRepository, scan_cache: Any | None) -> bool:
@@ -38,7 +47,7 @@ async def scan_inputs_newer_than_scan(repository: MarketRepository, scan_cache: 
     instruments = await repository.list_instruments()
     for instrument in instruments:
         iid = getattr(instrument, "instrument_id", None)
-        if not iid:
+        if iid not in SCAN_INSTRUMENT_IDS:
             continue
         row = await repository.get_page_snapshot_cache(strategy_unified_cache_key(iid))
         input_at = getattr(row, "snapshot_at", None)
@@ -178,6 +187,8 @@ class OpportunityScanner:
                 cache = await self._repository.get_page_snapshot_cache(
                     strategy_unified_cache_key(iid)
                 )
+            except SQLAlchemyError:
+                raise  # The owner must roll back and close the failed session.
             except Exception:
                 logger.exception("opportunity_scanner: snapshot read failed for %s", iid)
                 cache = None
@@ -188,6 +199,13 @@ class OpportunityScanner:
                 latest_input_at = max(latest_input_at, input_at) if latest_input_at else input_at
             payload = cache.payload_json if cache and isinstance(cache.payload_json, dict) else {}
             source_state = cache_status(cache) if cache else "missing"
+            if payload and source_state == "fresh" and not current_rule(payload):
+                source_state = "stale"
+            if payload and not has_usable_period_prices(payload):
+                # Old snapshots may claim ready even though one or more
+                # horizon prices were never available. Do not project them.
+                payload = {}
+                source_state = "missing"
             for tf in timeframes:
                 try:
                     item = _extract_scan_item(payload, iid, instrument_codes.get(iid, iid), tf)
@@ -203,8 +221,15 @@ class OpportunityScanner:
                     item.qualified = False
                     item.qualification_reasons.append("data_not_fresh")
                 if not item.qualified:
-                    item.direction = "WAIT"
-                    item.direction_label = "无机会"
+                    opportunities = payload.get("opportunity_decisions")
+                    opportunity = opportunities.get(tf) if isinstance(opportunities, dict) else None
+                    opportunity = opportunity if isinstance(opportunity, dict) else {}
+                    historical_direction = _has_historical_direction(item, opportunity)
+                    if not historical_direction:
+                        item.direction = "WAIT"
+                        item.direction_label = (
+                            "数据准备中" if item.cache_state == "missing" else "无机会"
+                        )
                     item.risk_reward = 0.0
                     item.leverage_hint = "仅观察"
                     item.entry_zone, item.stop_loss, item.take_profit_1 = [], None, None
@@ -292,6 +317,7 @@ class OpportunityScanner:
             cache_meta={
                 "fresh_until": expires_at_for_scan(now).isoformat(),
                 "source": source,
+                "rule_version": SCAN_RULE_VERSION,
                 "instruments_scanned": len(instrument_ids),
                 "opportunities_found": qualified_count,
                 "ranked_candidates": len(ranked),
@@ -310,6 +336,15 @@ class OpportunityScanner:
                 ),
             },
         )
+
+
+def _has_historical_direction(item: ScanItem, opportunity: dict[str, Any]) -> bool:
+    return (
+        item.cache_state == "stale"
+        and item.direction in {"LONG", "SHORT"}
+        and opportunity.get("status") == "READY"
+        and opportunity.get("permission") == "allow"
+    )
 
 
 def _extract_scan_item(
@@ -425,11 +460,11 @@ def _extract_scan_item(
         item.first_risk_reward = None
         item.expected_move_pct = None
     if not item.qualified:
-        # A research bias is not a trading opportunity. Keep the reason for
-        # audit, but publish no LONG/SHORT in the opportunity scan until all
-        # execution, target, leverage and freshness gates have passed.
-        item.direction = "WAIT"
-        item.direction_label = "无机会"
+        # Preserve only an actual previously published ready direction as
+        # historical evidence; a research bias cannot create an opportunity.
+        if not _has_historical_direction(item, opportunity):
+            item.direction = "WAIT"
+            item.direction_label = "无机会"
         item.risk_reward = 0.0
         item.leverage_hint = "仅观察"
     return item

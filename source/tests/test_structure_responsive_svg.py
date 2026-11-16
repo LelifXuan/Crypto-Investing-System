@@ -40,8 +40,9 @@ def test_post_layout_recalibration_re_renders_once() -> None:
 
 def test_css_no_longer_forces_svg_width_or_fixed_height() -> None:
     idx = STYLES.index(".structure-chart-svg {")
-    block = STYLES[idx:STYLES.index("}", idx)]
+    block = STYLES[idx : STYLES.index("}", idx)]
     import re
+
     width_decls = [ln.strip() for ln in block.splitlines() if re.match(r"^\s*width:", ln)]
     assert not width_decls, f"CSS width must not override inline render size: {width_decls}"
     # legacy fixed-size duplicates removed

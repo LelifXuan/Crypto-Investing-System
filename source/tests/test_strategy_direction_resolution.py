@@ -71,17 +71,13 @@ def test_derivatives_funding_hot_and_option_walls_do_not_become_direction() -> N
 
     funding = next(item for item in signals if item.indicator_key == "funding_rate")
     walls = [
-        item
-        for item in signals
-        if item.indicator_key in {"call_wall", "put_wall", "max_pain"}
+        item for item in signals if item.indicator_key in {"call_wall", "put_wall", "max_pain"}
     ]
     assert funding.direction == "NEUTRAL"
     assert funding.action_effect == "downgrade"
     assert all(item.direction == "NEUTRAL" and item.action_effect == "level_only" for item in walls)
 
-    result = DirectionResolutionEngine().resolve(
-        signals=signals, target_instrument_id=BTC
-    )
+    result = DirectionResolutionEngine().resolve(signals=signals, target_instrument_id=BTC)
     derivatives_card = next(card for card in result.operation_cards if card.key == "derivatives")
     assert derivatives_card.direction == "NEUTRAL"
     assert derivatives_card.action_effect == "downgrade"
@@ -134,8 +130,7 @@ def test_execution_signal_cannot_override_tactical_short() -> None:
     assert result.execution_direction == "WAIT_SHORT_TRIGGER"
     assert result.unified_code == "RANGE_NO_EDGE"
     assert any(
-        "1h" in text.lower() or "lower timeframe" in text.lower()
-        for text in result.blocked_actions
+        "1h" in text.lower() or "lower timeframe" in text.lower() for text in result.blocked_actions
     )
 
 
@@ -273,9 +268,7 @@ def test_expired_signal_contributes_zero_and_is_reported_excluded() -> None:
         asset_scope="exact",
     )
 
-    result = DirectionResolutionEngine().resolve(
-        signals=[expired], target_instrument_id=BTC
-    )
+    result = DirectionResolutionEngine().resolve(signals=[expired], target_instrument_id=BTC)
 
     assert effective_weight(expired.normalized()) == 0
     assert expired.as_dict()["usage_status"] == "excluded"

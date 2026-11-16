@@ -49,4 +49,8 @@ def test_drawer_leads_with_independent_period_execution() -> None:
     assert "item?.timeframe === timeframe" in focus
     assert "node.direction" in focus
     assert "node.key_support" in focus and "node.key_resistance" in focus
-    assert "执行价位来自下一交易级别" in focus
+    period = (ROOT / "app/static/pages/strategy/renderPeriodOpportunity.js").read_text(
+        encoding="utf-8"
+    )
+    assert "PERIOD[decision.execution_timeframe]" in period
+    assert "${escapeHtml(trade)}交易 · ${escapeHtml(execution)}执行" in period

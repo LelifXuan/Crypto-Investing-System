@@ -26,41 +26,23 @@ def test_structure_page_local_filters_only_rerender() -> None:
     assert source.count("renderFromBundle(state.bundle);") >= 3
 
 
-def test_structure_page_recovers_a_missing_snapshot_once_on_open() -> None:
-    source = STRUCTURE_PAGE.read_text(encoding="utf-8", errors="ignore")
-    # 2026-08-13: loadData is no longer `async function loadData` — the
-    # compact redesign uses `function loadData({ forceRefresh } = {})` with
-    # the async refresh handled inside.
-    load_data_start = source.index("function loadData({ forceRefresh")
-    # V1.5.x: loadData is now invoked via .catch() so the page
-    # returns a controller object immediately and the load
-    # either settles or aborts in the background. Either of
-    # these two patterns must be present:
-    try:
-        load_data_end = source.index("loadData().catch", load_data_start)
-    except ValueError:
-        load_data_end = source.index("await loadData();", load_data_start)
-    load_data_source = source[load_data_start:load_data_end]
-    assert "!state.recoveryKeys.has(recoveryKey)" in load_data_source
-    assert "state.recoveryKeys.add(recoveryKey)" in load_data_source
-    # 2026-09-04: recovery fires a refresh then re-polls the bundle with a
-    # 3s interval and force read. Signature details (signal threading,
-    # waitForAbortableDelay helper) vary between revisions — pin the
-    # behavior, not the spelling.
-    assert "await api.refreshStructure(instrumentId, timeframe" in load_data_source
-    poll = "setTimeout(r, 3000)" in load_data_source
-    poll_legacy = "waitForAbortableDelay(3000" in load_data_source
-    assert poll or poll_legacy
-    assert "force: true" in load_data_source
-    # 2026-08-13: loadData is no longer `async` at declaration — the
-    # recovery/refresh path is awaited internally (line ~46 above).
-    assert "function loadData({ forceRefresh = false } = {})" in source
+def test_structure_page_displays_evidence_before_tracking_background_analysis() -> None:
+    source = STRUCTURE_PAGE.read_text(encoding="utf-8")
+    flow = source[source.index("function loadData({ forceRefresh") :]
+    assert flow.index("display(bundle);") < flow.index("await waitForPrecomputeTask(")
+    assert "refresh_task_key" in flow
+    assert 'candidates: ["structure"]' in flow
+    assert "api.refreshStructure(" not in source
+    assert "force: true" in flow
+    assert "activeController?.abort();" in flow
+    assert "signal: signal" in flow
 
 
-def test_structure_page_manual_refresh_uses_refresh_then_bundle_reload() -> None:
-    source = STRUCTURE_PAGE.read_text(encoding="utf-8", errors="ignore")
-    # 2026-09-04: the refresh button must go refresh -> reload chain; the
-    # callback may be inline or a named function.
-    assert 'listen("#structure-refresh", "click"' in source
-    assert "await api.refreshStructure(" in source
-    assert "await loadData({ forceRefresh: true });" in source
+def test_structure_page_automatic_read_tracks_job_and_keeps_data() -> None:
+    source = STRUCTURE_PAGE.read_text(encoding="utf-8")
+    assert 'id="structure-refresh"' not in source
+    assert "mountAutomaticRead" in source
+    assert "force: forceRefresh || background" in source
+    assert "waitForPrecomputeTask" in source
+    assert "bundles.has(requestKey)" in source
+    assert "setTimeout(r, 3000)" not in source

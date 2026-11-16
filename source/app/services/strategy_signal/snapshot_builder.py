@@ -1,20 +1,26 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Mapping
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.core.timeframes import normalize_instrument_id, normalize_timeframe_for_cache
+from app.quant.directional import DMI_FORMULA_VERSION
 from app.repositories.market_repository import MarketRepository
 from app.services.alerts_bundle import AlertsBundleService
 from app.services.analysis_bundle import AnalysisBundleService
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
+    cache_status,
     expires_at_for_strategy,
     strategy_bundle_cache_key,
     strategy_snapshot_cache_key,
 )
+from app.services.closed_candles import REFERENCE_INPUT_CONTRACT
 from app.services.market_context import MarketContextBuilder
 from app.services.monitoring_dashboard import MonitoringDashboardService
 from app.services.strategy_signal.config_loader import (
@@ -22,6 +28,8 @@ from app.services.strategy_signal.config_loader import (
     detect_mode,
     load_strategy_signal_config,
 )
+from app.services.strategy_signal.errors import StrategyInputUnavailable
+from app.services.strategy_signal.momentum import build_momentum_inputs
 from app.services.strategy_signal.risk_reward import (
     _percentile_rank,
     clamp,
@@ -29,7 +37,8 @@ from app.services.strategy_signal.risk_reward import (
     risk_reward_score,
     round2,
 )
-from app.services.strategy_signal.scoring_engine import weighted_score
+from app.services.strategy_signal.rule_version import SIGNAL_MODEL_VERSION
+from app.services.strategy_signal.scoring_engine import weighted_score, weighted_score_skip
 from app.services.strategy_signal.setup_lifecycle import normalize_direction_metrics
 from app.services.technical_risk import build_divergence_risk, score_divergence_for_snapshot
 
@@ -227,7 +236,7 @@ def _build_trend_score(indicators: dict[str, Any]) -> tuple[float, float]:
     ema200 = _num(indicators.get("ema_200"))
     ema20_prev = _num(indicators.get("ema_20_prev"), ema20)
     ema20_slope = ema20 - ema20_prev
-    adx = _num(indicators.get("adx_14"), 20)
+    adx = _optional_num(indicators.get("adx_14"))
 
     bullish = 50.0
     bearish = 50.0
@@ -247,7 +256,7 @@ def _build_trend_score(indicators: dict[str, Any]) -> tuple[float, float]:
         bullish += 10.0
     elif ema20_slope < 0:
         bearish += 10.0
-    if adx >= 25:
+    if adx is not None and adx >= 25:
         if bullish > bearish:
             bullish += 10.0
         elif bearish > bullish:
@@ -302,61 +311,44 @@ def _compute_momentum_at_scale(
     macd_hist: float | None,
     macd_prev: float | None,
     rsi_history: list[float] | None,
-) -> tuple[float, float]:
+) -> tuple[float | None, float | None]:
     """Compute momentum sub-score at a single time scale.
 
     Returns (bullish, bearish) each in [0, 100]. RSI percentile rank over
     ``rsi_history`` (default 90-bar window) replaces absolute RSI value.
-    MACD histogram delta adds direction-aware bias. Falls back to (50, 50)
-    when inputs are missing.
+    MACD histogram delta adds direction-aware bias. Missing inputs are not
+    observations and cannot be replaced with a synthetic neutral score.
     """
 
-    if rsi is None or macd_hist is None or macd_prev is None:
-        return 50.0, 50.0
+    if (
+        rsi is None
+        or macd_hist is None
+        or macd_prev is None
+        or not rsi_history
+        or len(rsi_history) < 90
+    ):
+        return None, None
+    try:
+        if any(
+            not math.isfinite(float(value)) for value in [rsi, macd_hist, macd_prev, *rsi_history]
+        ):
+            return None, None
+    except (TypeError, ValueError):
+        return None, None
 
     rsi_pct = _percentile_rank(rsi_history, rsi)
     macd_delta_bull = max(0.0, float(macd_hist) - float(macd_prev)) * 3.0
     macd_delta_bear = max(0.0, float(macd_prev) - float(macd_hist)) * 3.0
 
     raw_bullish = 50.0 + (rsi_pct - 50.0) * 0.85 + macd_delta_bull
-    raw_bearish = 50.0 + (100.0 - rsi_pct) * 0.85 + macd_delta_bear
+    raw_bearish = 50.0 + (50.0 - rsi_pct) * 0.85 + macd_delta_bear
 
     return clamp(raw_bullish), clamp(raw_bearish)
 
 
-def _compute_setup_probability(
-    long_score: float,
-    short_score: float,
-    setup_ready: bool,
-    conflict_score: float,
-    base_prior: float = 0.45,
-) -> float:
-    """Bayesian posterior: P(win | setup, regime) = prior × Π(likelihoods) / Z.
-
-    Returns 0-1 win probability.
-    """
-    likelihoods: list[float] = []
-    if max(long_score, short_score) > 60:
-        likelihoods.append(1.4)
-    if setup_ready:
-        likelihoods.append(1.5)
-    if conflict_score < 30:
-        likelihoods.append(1.3)
-    if max(long_score, short_score) > 75:
-        likelihoods.append(1.6)
-    if conflict_score > 70:
-        likelihoods.append(0.6)
-    if max(long_score, short_score) < 50:
-        likelihoods.append(0.5)
-    posterior = base_prior
-    for lik in likelihoods:
-        posterior *= lik
-    return clamp(posterior, 0.01, 0.99)
-
-
 # V1.7.6 funding regime mapping per derivatives_regime.derive funding_state.
 _FUNDING_PRESSURE_MAP: dict[str, tuple[float, float]] = {
-    "positive_hot": (15.0, 85.0),   # (long, short)
+    "positive_hot": (15.0, 85.0),  # (long, short)
     "negative_hot": (85.0, 15.0),
     "neutral": (50.0, 50.0),
 }
@@ -505,7 +497,9 @@ def _build_structure_score(structure_overall: dict[str, Any]) -> tuple[float, fl
     return 50.0, 50.0
 
 
-def _build_regime_fit(structure_overall: dict[str, Any], regime: str | None) -> tuple[float, float, float]:
+def _build_regime_fit(
+    structure_overall: dict[str, Any], regime: str | None
+) -> tuple[float, float, float]:
     """Compute the regime-fit component from the market regime classification.
 
     Pulled out of the direction-metrics piggyback (T04). Trend regimes
@@ -570,9 +564,7 @@ def _compute_futures_risk(
 
     safe_leverage = max(1.0, float(leverage))
     stop_distance_pct = (
-        abs(float(entry) - float(stop)) / max(abs(float(entry)), 1e-9) * 100.0
-        if entry
-        else 0.0
+        abs(float(entry) - float(stop)) / max(abs(float(entry)), 1e-9) * 100.0 if entry else 0.0
     )
     one_atr_impact = float(atr_pct) * safe_leverage
     stop_impact = stop_distance_pct * safe_leverage
@@ -645,6 +637,8 @@ class StrategySnapshotBuilder:
             )
             market_context_payload = market_context.__dict__
         except Exception as exc:
+            if isinstance(exc, SQLAlchemyError):
+                raise  # The owner must roll back and close the failed session.
             logger.debug("strategy market context unavailable: %s", exc)
             market_context_payload = {
                 "instrument_id": instrument,
@@ -666,16 +660,37 @@ class StrategySnapshotBuilder:
         from app.services.market_reference_price import select_reference_price
 
         reference_price = select_reference_price(
-            analysis_payload.get("mark"), analysis_payload.get("candles"), tf
+            analysis_payload.get("mark"),
+            analysis_payload.get("candles"),
+            tf,
+            closed_candles=analysis_payload.get("candle_contract_version")
+            == REFERENCE_INPUT_CONTRACT,
         )
         current_price = _decimal(reference_price["price"])
+        if (
+            analysis_payload.get("cache_state") != "fresh"
+            or analysis_payload.get("decision_state") != "ready"
+            or current_price is None
+            or not current_price.is_finite()
+            or current_price <= 0
+        ):
+            # Missing or stale analysis is a system availability failure,
+            # not a price of zero or a neutral strategy input. The publisher
+            # owns rollback and keeps any previously published snapshot.
+            raise StrategyInputUnavailable(
+                f"strategy_analysis_unavailable:{instrument}:{tf}:"
+                f"{analysis_payload.get('cache_state') or 'missing'}"
+            )
 
         core = analysis_payload.get("core_indicator_series") or {}
         secondary = analysis_payload.get("secondary_indicator_series") or {}
+        if secondary.get("_dmi_formula") != DMI_FORMULA_VERSION:
+            # The old analysis remains available as LKG, but cannot supply a
+            # newly scored ADX contribution under the corrected formula.
+            secondary = {key: value for key, value in secondary.items() if key != "adx_14"}
         final_decision = (
             analysis_payload.get("final_decision") or alerts_payload.get("final_decision") or {}
         )
-        technical_risk_payload = alerts_payload.get("technical_risk") or {}
         macro_overview = monitoring_payload.get("macro_overview") or {}
         structure_overall = (
             (structure_payload.get("snapshot") or {}).get("overall")
@@ -745,17 +760,34 @@ class StrategySnapshotBuilder:
         macro_bias = (
             macro_overview.get("risk_bias") or macro_overview.get("macro_bias") or "neutral"
         )
-        rsi = _num(indicators.get("rsi_14"), 50)
-        macd = _num(indicators.get("macd_hist"))
-        macd_prev = _num(indicators.get("macd_hist_prev"))
-        adx = _num(indicators.get("adx_14"), 20)
-        divergence_risk = (technical_risk_payload.get("divergence") or {}) if isinstance(technical_risk_payload, dict) else {}
-        if not divergence_risk:
-            divergence_risk = build_divergence_risk(
-                alerts_payload.get("divergence_summary"),
-                strategy_bias=final_decision.get("strategy_bias", "neutral"),
-                timeframe=tf,
+        momentum_inputs, momentum_evidence = build_momentum_inputs(
+            analysis_payload,
+            instrument=instrument,
+            timeframe=tf,
+            now=datetime.now(UTC),
+            config=config,
+        )
+        required_scales = {
+            scale
+            for scale in ("short", "mid", "long")
+            if any(
+                float((config.get(side) or {}).get(f"momentum_{scale}{suffix}", 0)) > 0
+                for side, suffix in (("long_weights", ""), ("short_weights", "_bearish"))
             )
+        }
+        momentum_evidence["required_missing"] = sorted(
+            scale
+            for scale in required_scales
+            if momentum_evidence.get("scales", {}).get(scale, {}).get("status") != "ready"
+        )
+        adx = _optional_num(indicators.get("adx_14"))
+        # Rebuild from the source summary: older cached risk projections may
+        # have mislabeled insufficient candles as a valid neutral observation.
+        divergence_risk = build_divergence_risk(
+            alerts_payload.get("divergence_summary"),
+            strategy_bias=final_decision.get("strategy_bias", "neutral"),
+            timeframe=tf,
+        )
         divergence_scores = score_divergence_for_snapshot(divergence_risk)
         trigger_tf = (config.get("timeframe_mapping") or {}).get(tf)
         lower_tf_required = bool(trigger_tf)
@@ -794,6 +826,8 @@ class StrategySnapshotBuilder:
         atr_expansion_score = max(0, min(100, atr_pct * 12))
         volume_confirmation = max(0, min(100, 50 + _num(indicators.get("obv_slope")) * 80))
         missing_inputs: list[str] = []
+        if divergence_risk["status"] == "unavailable":
+            missing_inputs.append("technical_risk:unavailable")
         futures_risk_config = config.get("futures_risk") or {}
         leverage = _num(futures_risk_config.get("default_leverage"), 10) or 10
         thresholds = futures_risk_config.get("margin_pressure_thresholds") or {}
@@ -851,6 +885,7 @@ class StrategySnapshotBuilder:
             },
             "price": {"current": str(current_price) if current_price is not None else None},
             "indicators": indicators,
+            "momentum_evidence": momentum_evidence,
             "vwap_features": vwap_features,
             "levels": levels,
             "macro": {"macro_bias": macro_bias, "event_window_status": macro_status},
@@ -903,19 +938,18 @@ class StrategySnapshotBuilder:
                         regime=structure_overall.get("regime"),
                         direction_metrics=direction_metrics,
                         adx=adx,
-                        # V1.7.6: 3-frame momentum. Multi-frame RSI history is
-                        # a follow-up; reuse the single available RSI(14) and
-                        # MACD histogram across all three frames so the
-                        # public contract is stable now (Layer A transitional).
-                        rsi_short=rsi,
-                        rsi_mid=rsi,
-                        rsi_long=rsi,
-                        macd_short=macd,
-                        macd_mid=macd,
-                        macd_long=macd,
-                        macd_prev_short=macd_prev,
-                        macd_prev_mid=macd_prev,
-                        macd_prev_long=macd_prev,
+                        rsi_short=momentum_inputs.get("rsi_short"),
+                        rsi_mid=momentum_inputs.get("rsi_mid"),
+                        rsi_long=momentum_inputs.get("rsi_long"),
+                        macd_short=momentum_inputs.get("macd_short"),
+                        macd_mid=momentum_inputs.get("macd_mid"),
+                        macd_long=momentum_inputs.get("macd_long"),
+                        macd_prev_short=momentum_inputs.get("macd_prev_short"),
+                        macd_prev_mid=momentum_inputs.get("macd_prev_mid"),
+                        macd_prev_long=momentum_inputs.get("macd_prev_long"),
+                        rsi_history_short=momentum_inputs.get("rsi_history_short"),
+                        rsi_history_mid=momentum_inputs.get("rsi_history_mid"),
+                        rsi_history_long=momentum_inputs.get("rsi_history_long"),
                         # V1.7.6 Layer B: V2 derivatives_regime wiring is
                         # Task 10. Until then, pass None so funding_pressure
                         # slots degrade to neutral via weighted_score_skip.
@@ -944,7 +978,7 @@ class StrategySnapshotBuilder:
                     config=config,
                 ),
                 "low_volume_confirmation": 50,
-                "low_adx": max(0, 60 - adx),
+                "low_adx": max(0, 60 - adx) if adx is not None else 0,
                 "volume_proxy_confirmation": volume_confirmation,
                 "execution_quality": execution_score,
                 "event_risk_score": 85
@@ -959,12 +993,18 @@ class StrategySnapshotBuilder:
                 "short_trigger_ready": bool(levels.get("breakout_down"))
                 or (direction_metrics["bearish"] >= 65 and confidence_score >= 72),
                 "long_entry": long_entry,
-                "long_stop": _num(levels.get("structure_invalid_long"), long_entry - atr * STOP_ATR_MULTIPLE),
+                "long_stop": _num(
+                    levels.get("structure_invalid_long"), long_entry - atr * STOP_ATR_MULTIPLE
+                ),
                 "long_tp1": long_target if long_target is not None else long_entry + tp_distance,
                 "long_tp2": price + atr * 3.6,
                 "short_entry": short_entry,
-                "short_stop": _num(levels.get("structure_invalid_short"), short_entry + atr * STOP_ATR_MULTIPLE),
-                "short_tp1": short_target if short_target is not None else short_entry - tp_distance,
+                "short_stop": _num(
+                    levels.get("structure_invalid_short"), short_entry + atr * STOP_ATR_MULTIPLE
+                ),
+                "short_tp1": short_target
+                if short_target is not None
+                else short_entry - tp_distance,
                 "short_tp2": price - atr * 3.6,
                 "market_regime": str(structure_overall.get("regime") or "unknown"),
                 "atr_14": indicators.get("atr_14"),
@@ -1003,30 +1043,27 @@ class StrategySnapshotBuilder:
         whenever the poisoned row is fresher than the last good decision
         row. The snapshot keeps its own key; same TTL, same reader
         (monitoring dashboard reads ``payload["decision"]`` either way).
-        If the write fails (e.g. transient DB issue), the caller still
-        gets the snapshot in memory; the next refresh will retry.
+        A failed write must abort the transaction: otherwise a partially
+        persisted snapshot or a failed session could be committed by the caller.
         """
 
         now = datetime.now(UTC)
-        try:
-            await self.repository.upsert_page_snapshot_cache(
-                cache_key=strategy_snapshot_cache_key(instrument_id, timeframe),
-                page_type="strategy",
-                instrument_id=instrument_id,
-                timeframe=timeframe,
-                payload_json={"decision": snapshot},
-                status="ready",
-                cache_state="fresh",
-                snapshot_at=now,
-                data_ts=now,
-                expires_at=expires_at_for_strategy(timeframe, now),
-                source_updated_at=now,
-                source_version=CACHE_SOURCE_VERSION,
-                cost_ms=0,
-                meta_json={"source": "strategy_snapshot_builder"},
-            )
-        except Exception as exc:
-            logger.debug("strategy bundle cache write skipped: %s", exc)
+        await self.repository.upsert_page_snapshot_cache(
+            cache_key=strategy_snapshot_cache_key(instrument_id, timeframe),
+            page_type="strategy",
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            payload_json={"decision": snapshot},
+            status="ready",
+            cache_state="fresh",
+            snapshot_at=now,
+            data_ts=now,
+            expires_at=expires_at_for_strategy(timeframe, now),
+            source_updated_at=now,
+            source_version=CACHE_SOURCE_VERSION,
+            cost_ms=0,
+            meta_json={"source": "strategy_snapshot_builder"},
+        )
 
     @staticmethod
     def _feature_components(
@@ -1035,7 +1072,7 @@ class StrategySnapshotBuilder:
         structure_overall: dict[str, Any],
         regime: str | None,
         direction_metrics: dict[str, float],
-        adx: float,
+        adx: float | None,
         rsi_short: float | None,
         rsi_mid: float | None,
         rsi_long: float | None,
@@ -1055,24 +1092,18 @@ class StrategySnapshotBuilder:
         short_entry: float | None = None,
         short_stop: float | None = None,
         short_tp1: float | None = None,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Combine strategy features from trend, structure, regime and momentum.
 
-        V1.7.6: replaces the single ``bullish_momentum`` / ``bearish_momentum``
-        keys with three independent time-frame momentum sub-scores (Layer A)
-        plus funding regime sub-scores (Layer B). Real multi-frame RSI history
-        is a follow-up; this iteration reuses the single available RSI(14)
-        across all three frames so the public contract is stable now.
+        The three momentum horizons are computed from the same verified
+        candle publication; absent inputs remain unavailable.
         """
 
         trend_bullish, trend_bearish = _build_trend_score(indicators)
         struct_bullish, struct_bearish = _build_structure_score(structure_overall)
         regime_long, regime_short, range_score = _build_regime_fit(structure_overall, regime)
 
-        # V1.7.6 Layer A: three independent time-frame momentum sub-scores.
-        # Each frames differs by RSI/MACD window length and percentile history;
-        # in this iteration we reuse the single available RSI(14) across all
-        # three frames (history unavailable → neutral percentile behavior).
+        # Three horizons use separate RSI periods and MACD comparisons.
         short_bullish, short_bearish = _compute_momentum_at_scale(
             rsi=rsi_short,
             macd_hist=macd_short,
@@ -1128,15 +1159,15 @@ class StrategySnapshotBuilder:
             "momentum_mid_bearish": mid_bearish,
             "momentum_long": long_bullish,
             "momentum_long_bearish": long_bearish,
-            "momentum_source": "rsi[14]+macd_hist,5-20-60-frame-reuse",
+            "momentum_source": "closed-candles:rsi-wilder-5-20-60+macd-12-26-9-offset",
             "direction_score_aggregate": direction_metrics["bullish"]
             - direction_metrics["bearish"],
             "low_directional_spread": low_directional_spread,
             "long_risk_reward": long_risk_reward,
             "short_risk_reward": short_risk_reward,
-            "risk_reward_source": "entries+stops+tps" if (
-                rr_long is not None or rr_short is not None
-            ) else "neutral_default",
+            "risk_reward_source": "entries+stops+tps"
+            if (rr_long is not None or rr_short is not None)
+            else "neutral_default",
         }
         # V1.7.6 Layer B: funding regime sub-scores from V2 derivatives_regime.
         # When ``funding_state`` is missing or unrecognized the helper returns
@@ -1144,22 +1175,13 @@ class StrategySnapshotBuilder:
         # ``weighted_score_skip`` so these slots degrade gracefully (skip +
         # renormalize remaining slots) instead of silently zeroing the
         # funding contribution. Real V2 wiring is Task 10.
-        funding_long, funding_short, funding_degraded = _compute_funding_pressure(
-            funding_state
-        )
+        funding_long, funding_short, funding_degraded = _compute_funding_pressure(funding_state)
         features["funding_pressure_long"] = funding_long
         features["funding_pressure_short"] = funding_short
         features["funding_degraded"] = funding_degraded
-        features["funding_source"] = (
-            "derivatives_regime" if not funding_degraded else "missing"
-        )
-        features["funding_regime_state"] = (
-            funding_state if funding_state is not None else "missing"
-        )
-        # V1.7.5 compatibility: surface the legacy bb_width/bb_width_ma_90
-        # ratio bucket and setup_probability on the features dict
-        # so the transition-mode multiplicative gate and downstream consumers
-        # (strategy generator, terminal summary) can read them directly.
+        features["funding_source"] = "derivatives_regime" if not funding_degraded else "missing"
+        features["funding_regime_state"] = funding_state if funding_state is not None else "missing"
+        # Keep the existing width-ratio input for the transition-mode gate.
         # ``_compute_vol_compression`` falls back to 50 when ``bb_width_ma_90``
         # is missing — same neutral fallback the helper exposes for tests.
         features["vol_compression"] = _compute_vol_compression(
@@ -1168,20 +1190,6 @@ class StrategySnapshotBuilder:
         )
         features["vol_compression_formula_version"] = "legacy-bb-width-ratio-v1"
         features["vol_compression_is_empirical_percentile"] = False
-        # Setup-ready proxy mirrors the ``long_setup_ready`` rule applied later
-        # in ``build()`` (``direction_metrics.bullish >= 58``). Conflict score
-        # is not surfaced through ``_feature_components`` yet, so we fall back
-        # to 50 (neutral) — Bayesian posterior with no negative evidence.
-        setup_ready = direction_metrics.get("bullish", 0.0) >= 58
-        conflict_score = 50.0
-        features["setup_ready"] = setup_ready
-        features["conflict_score"] = conflict_score
-        features["setup_probability"] = _compute_setup_probability(
-            long_score=trend_bullish + struct_bullish,
-            short_score=trend_bearish + struct_bearish,
-            setup_ready=setup_ready,
-            conflict_score=conflict_score,
-        )
         return features
 
     @staticmethod
@@ -1223,8 +1231,8 @@ class StrategySnapshotBuilder:
         short_weights = short_weights_by_mode.get(mode) or cfg.get("short_weights") or {}
         neutral_weights = cfg.get("neutral_weights") or {}
 
-        raw_long = weighted_score(feature_dict, long_weights)
-        raw_short = weighted_score(feature_dict, short_weights)
+        raw_long = weighted_score_skip(feature_dict, long_weights)
+        raw_short = weighted_score_skip(feature_dict, short_weights)
         neutral_score = weighted_score(feature_dict, neutral_weights)
 
         # V1.7.5 legacy transition multiplicative gate: scale long/short scores
@@ -1314,7 +1322,8 @@ class StrategySnapshotBuilder:
         }
 
     @staticmethod
-    def _levels(structure_payload: dict[str, Any]) -> dict[str, Any]:        return {
+    def _levels(structure_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
             "support_price": _find_value(structure_payload, "support_price", "support"),
             "resistance_price": _find_value(structure_payload, "resistance_price", "resistance"),
             "poc_price": _find_value(structure_payload, "poc", "poc_price"),
@@ -1370,12 +1379,22 @@ class StrategySnapshotBuilder:
         try:
             cached = await self.repository.get_page_snapshot_cache(cache_key)
         except Exception as exc:
+            if isinstance(exc, SQLAlchemyError):
+                raise
             logger.debug("lower_tf snapshot cache read failed: %s", exc)
             return None
         if cached is None:
             return None
+        if cache_status(cached) != "fresh":
+            return None
         payload = getattr(cached, "payload_json", None) or {}
         if not isinstance(payload, dict):
+            return None
+        prior_snapshot = payload.get("snapshot")
+        prior_config = prior_snapshot.get("config") if isinstance(prior_snapshot, dict) else None
+        versions = prior_config.get("model_versions") if isinstance(prior_config, dict) else None
+        if not isinstance(versions, dict) or versions.get("strategy_model") != SIGNAL_MODEL_VERSION:
+            # Previous scoring rules cannot confirm a current-rule signal.
             return None
         decision = payload.get("decision") or {}
         if not isinstance(decision, dict):
@@ -1405,8 +1424,7 @@ class StrategySnapshotBuilder:
             "short_score": decision.get("short_score"),
             "mtf_trend_bullish": decision.get("mtf_trend_bullish"),
             "mtf_trend_bearish": decision.get("mtf_trend_bearish"),
-            "confidence": decision.get("direction_confidence")
-            or decision.get("confidence_score"),
+            "confidence": decision.get("direction_confidence") or decision.get("confidence_score"),
             "next_trigger": decision.get("next_trigger"),
             "gates": decision.get("gates"),
         }
@@ -1425,23 +1443,13 @@ class StrategySnapshotBuilder:
         higher_bearish = float(higher_direction.get("bearish") or 0)
         higher_diff = higher_bullish - higher_bearish
         higher_label = (
-            "bullish"
-            if higher_diff > 5
-            else "bearish"
-            if higher_diff < -5
-            else "neutral"
+            "bullish" if higher_diff > 5 else "bearish" if higher_diff < -5 else "neutral"
         )
 
         long_score = _num(lower_payload.get("long_score"))
         short_score = _num(lower_payload.get("short_score"))
         lower_diff = long_score - short_score
-        lower_label = (
-            "bullish"
-            if lower_diff > 5
-            else "bearish"
-            if lower_diff < -5
-            else "neutral"
-        )
+        lower_label = "bullish" if lower_diff > 5 else "bearish" if lower_diff < -5 else "neutral"
         if higher_label == "neutral" or lower_label == "neutral":
             status = "neutral"
         elif higher_label == lower_label:
@@ -1481,6 +1489,8 @@ class StrategySnapshotBuilder:
             payload.setdefault("diagnostics", {})
             return payload
         except Exception as exc:
+            if isinstance(exc, SQLAlchemyError):
+                raise
             return {
                 "instrument_id": instrument_id,
                 "timeframe": timeframe,

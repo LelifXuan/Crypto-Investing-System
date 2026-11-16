@@ -7,6 +7,7 @@ dead.
 
 These tests verify the dead code has been removed.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,9 +41,7 @@ def test_market_repository_has_no_structure_snapshot_writer():
 def test_market_repository_does_not_import_structure_models():
     """The deleted ORM classes must not appear in the repository import
     block."""
-    source = (ROOT / "app/repositories/market_repository.py").read_text(
-        encoding="utf-8"
-    )
+    source = (ROOT / "app/repositories/market_repository.py").read_text(encoding="utf-8")
     for name in [
         "StructureSnapshot",
         "StructureSystemJudgement",
@@ -52,9 +51,7 @@ def test_market_repository_does_not_import_structure_models():
         "StructureEvent",
         "StructureAlert",
     ]:
-        assert name not in source, (
-            f"market_repository.py should not import {name}"
-        )
+        assert name not in source, f"market_repository.py should not import {name}"
 
 
 def test_db_models_market_has_no_structure_classes():
@@ -86,9 +83,7 @@ def test_db_models_init_does_not_export_structure_classes():
         "StructureEvent",
         "StructureAlert",
     ]:
-        assert name not in source, (
-            f"app/db/models/__init__.py must not export {name}"
-        )
+        assert name not in source, f"app/db/models/__init__.py must not export {name}"
 
 
 def test_writers_module_deleted():

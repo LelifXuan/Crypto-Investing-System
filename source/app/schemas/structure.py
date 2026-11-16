@@ -168,6 +168,10 @@ class StructureRefreshResponse(BaseModel):
 
 
 class StructureTabBundleRead(BaseModel):
+    refresh_task_key: str | None = Field(
+        default=None,
+        description="Stable background task key; poll /precompute/tasks/{key} then re-read bundle.",
+    )
     snapshot: StructureTabSnapshotRead | None = None
     candles: list[CandleRead] = Field(default_factory=list)
     events: list[StructureEventRead] = Field(default_factory=list)

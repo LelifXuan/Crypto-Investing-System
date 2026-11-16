@@ -1,20 +1,24 @@
 // app/static/pages/strategy/index.js
-import { api } from "../../core/api.js";
+import { api, invalidateCache } from "../../core/api.js";
 import { appState } from "../../core/state.js";
 import {
   escapeHtml, formatNumber, formatDateTime, setRoot,
-  errorState, loadingState,
+  errorState, loadingState, revealContentOnce,
 } from "../../core/dom.js";
 import { normalizeUnifiedStrategy } from "./adapter.js?v=e9-refresh-job-v1";
 import { renderScanMatrix, bindScanMatrix, summarizeMatrixCells } from "./renderScanMatrix.js?v=opportunity-matrix-v2";
 import { renderScanRanked, bindScanRanked } from "./renderScanRanked.js";
+import { hasValidExecutionLevels } from "./executionLevels.js";
 import { openDetailPanel } from "./renderDetailPanel.js";
 import { readOpportunityUrl, writeOpportunityUrl, isRestorableOpportunity } from "./opportunityUrl.js";
 import { mountPageGuide } from "../../ui/pageGuideFab.js";
 import { FRESHNESS_STATUS_TEXT } from "../../core/freshness.js";
+import { waitForAbortableDelay } from "../../core/precompute.js";
 
 let mounted = false;
 let activeController = null;
+let pageLifetime = null;
+let scanPollGeneration = 0;
 let detailLoadController = null; // 2026-08-11: abort previous detail panel requests
 let activeDetailPanelClose = null;
 let scanData = null; // cached ScanResult for resume
@@ -22,16 +26,6 @@ let pendingUrlRestore = null;
 let suppressUrlWrite = false;
 // 2026-08-11: debounce matrix cell clicks to prevent rapid-fire panel opens
 let strategyDebounceTimer = null;
-
-function hasInvalidExecutionLevels(item) {
-  const zone = Array.isArray(item?.entry_zone) ? item.entry_zone.map(Number).filter(Number.isFinite) : [];
-  if (!zone.length) return false;
-  if (item?.stop_loss == null) return true;
-  const stop = Number(item.stop_loss);
-  if (!Number.isFinite(stop)) return true;
-  return item.direction === "LONG" ? stop >= Math.min(...zone)
-    : item.direction === "SHORT" ? stop <= Math.max(...zone) : false;
-}
 
 // UI3-COPY-001: waiting must answer "computing, waiting, or failed?" with
 // real facts only — the published snapshot's age and per-state cell counts.
@@ -57,14 +51,28 @@ function scanStatusLine(data, summary) {
   const age = scanAgeMinutes(data?.scanned_at);
   const ageText = scanAgeText(age);
   if (ageText) parts.push(`快照生成于 ${ageText}`);
-  if (summary?.pending) parts.push(`${summary.pending} 个单元数据准备中`);
+  if (summary?.pending) {
+    const status = data?.cache_meta?.refresh_job?.status;
+    parts.push(status === "failed" ? `${summary.pending} 个单元更新失败`
+      : status === "success" ? `${summary.pending} 个单元数据不足`
+      : `${summary.pending} 个单元数据准备中`);
+  }
   if (summary?.stale) parts.push(`${summary.stale} 个单元快照更新中`);
   if (!parts.length) return "";
   const updating = data?.cache_meta?.source === "stale_revalidating";
-  const tail = updating ? "后台更新完成后自动替换" : "后台按节奏自动更新";
+  const job = data?.cache_meta?.refresh_job;
+  const active = job && ["queued", "running"].includes(job.status);
+  const incomplete = (summary?.pending || 0) + (summary?.stale || 0);
+  if (active && /^building_(btc|eth|hype|bnb|okb)$/.test(job.phase || "")) {
+    parts.push(`正在计算 ${job.phase.slice(9).toUpperCase()}`);
+  }
+  const tail = active ? "正在更新分析"
+    : job?.status === "failed" ? "本轮更新失败，系统将自动重试"
+    : job?.status === "success" && incomplete ? "部分周期数据不足"
+    : updating ? "更新中" : "";
   return `
     <p class="scan-status-line" data-state="${updating ? "updating" : "steady"}">
-      ${escapeHtml(parts.join(" · "))} · ${escapeHtml(tail)}
+      ${escapeHtml([...parts, tail].filter(Boolean).join(" · "))}
     </p>
   `;
 }
@@ -73,34 +81,19 @@ function renderScanShell() {
   setRoot(`
     <section class="strategy-v2-page strategy-scan-page">
       <section class="strategy-v2-toolbar card">
-        <div>
-          <p class="eyebrow">OPPORTUNITY SCANNER</p>
-          <h2 class="page-display-title">跨品种跨周期机会扫描</h2>
-          <p>5 个品种 × 3 个交易级别 · 15 个独立扫描单元 · 仅展示已通过交易门禁的机会</p>
+        <div class="strategy-v2-actions">
+          <div class="strategy-scan-view-toggle" role="group" aria-label="机会展示方式"><button type="button" class="secondary" data-scan-view="matrix" aria-pressed="true">机会矩阵</button><button type="button" class="secondary" data-scan-view="ranked" aria-pressed="false">机会列表</button></div>
+          <span>合约策略快照</span>
         </div>
         <div class="strategy-v2-actions">
-          <button type="button" class="primary-button compact" id="strategy-scan-refresh">刷新扫描</button>
+
         </div>
       </section>
-      <section class="grid cols-2 strategy-scan-grid">
-        <section class="card" id="strategy-scan-matrix-section">
-          <div class="section-head">
-            <div>
-              <p class="eyebrow">MATRIX</p>
-              <h2>交易机会矩阵</h2>
-              <p class="section-summary">仅展示已具备入场、止损、目标、盈亏比及风险许可的机会</p>
-            </div>
-          </div>
+      <section class="grid strategy-scan-grid">
+        <section class="card" id="strategy-scan-matrix-section" aria-label="机会矩阵">
           <div id="strategy-scan-matrix"></div>
         </section>
-        <section class="card" id="strategy-scan-ranked-section">
-          <div class="section-head">
-            <div>
-              <p class="eyebrow">RANKED</p>
-              <h2>交易机会排序</h2>
-              <p class="section-summary">仅排列通过完整交易门禁的机会</p>
-            </div>
-          </div>
+        <section class="card" id="strategy-scan-ranked-section" aria-label="机会列表" hidden>
           <div id="strategy-scan-ranked"></div>
         </section>
       </section>
@@ -114,29 +107,36 @@ function renderScanResults(data) {
   // Status bar removed — strategy page no longer shows a persistent status/banner.
   // Matrix is the canonical scan result. Deriving the ranked list and banner
   // from the same cells prevents stale cached `ranked` data from contradicting
-  // the matrix shown beside it.
+  // the matrix shown in the alternate view.
   const matrix = Array.isArray(data.matrix) ? data.matrix : [];
   const visibleInstrumentIds = new Set(appState.instruments.map((item) => item.id));
-  const visibleMatrix = matrix.filter((item) => visibleInstrumentIds.has(item?.instrument_id));
+  const visibleMatrix = matrix.filter((item) => visibleInstrumentIds.has(item?.instrument_id))
+    .map((item) => ({ ...item, refresh_status: data?.cache_meta?.refresh_job?.status }));
   const ranked = visibleMatrix
     .filter((item) => (
       item?.cache_state === "fresh"
       && item?.qualified === true
-      && !hasInvalidExecutionLevels(item)
+      && hasValidExecutionLevels(item)
       && ["LONG", "SHORT"].includes(item?.direction)
     ))
     .sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
-  const cellsPending = visibleMatrix.filter((item) =>
-    ["missing", "warming", "error"].includes(item?.cache_state)
-  ).length;
+  // The API can omit a cell entirely. Count the same instrument/timeframe
+  // combinations shown by the matrix so an absent cell cannot disappear from
+  // the ranked list's data-availability summary.
+  const summaryMatrix = appState.instruments.flatMap((instrument) =>
+    ["1w", "1d", "4h"].map((timeframe) => visibleMatrix.find((item) =>
+      item.instrument_id === instrument.id && item.timeframe === timeframe
+    ) || { cache_state: "missing" })
+  );
   // UI3-STATE-003 / UI3-COPY-001: one aggregate feeds both the ranked empty
   // panel and the persistent scan status line — counts stay consistent.
-  const cellSummary = summarizeMatrixCells(visibleMatrix);
+  const cellSummary = summarizeMatrixCells(summaryMatrix);
+  const cellsPending = cellSummary.pending;
   const matrixEl = document.getElementById("strategy-scan-matrix");
   if (matrixEl) {
     const staleNotice = data.cache_meta?.source === "stale_revalidating"
       // UI3-COPY-002: 「旧快照」措辞与全站新鲜度口径一致（core/freshness.js）。
-      ? `<div class="data-state data-state-stale">后台正在更新扫描；下方为${FRESHNESS_STATUS_TEXT.expired}，暂不作为交易信号。</div>`
+      ? `<div class="data-state data-state-stale">${FRESHNESS_STATUS_TEXT.expired}，扫描更新中。</div>`
       : "";
     matrixEl.innerHTML = scanStatusLine(data, cellSummary) + staleNotice + renderScanMatrix(visibleMatrix, appState.instruments, onSelectOpportunity);
     bindScanMatrix(onSelectOpportunity);
@@ -151,13 +151,15 @@ function renderScanResults(data) {
     // recommendation when the drawer behind it already moved on.
     // 2026-10-02 (UI3-STATE-003): pass the cell aggregate so the ranked
     // empty panel can show the scan is alive and which gates held cells back.
-    rankedEl.innerHTML = renderScanRanked(ranked, cellsPending > 0, {
+    rankedEl.innerHTML = (ranked.length ? scanStatusLine(data, cellSummary) : "") + renderScanRanked(ranked, cellsPending > 0, {
       scannedAt: data.scanned_at,
       servedAt: data.cache_meta?.served_at,
       cellSummary,
+      refreshStatus: data.cache_meta?.refresh_job?.status,
     });
     bindScanRanked(onSelectOpportunity);
   }
+  revealContentOnce(document.querySelector(".strategy-scan-grid"));
   if (pendingUrlRestore) {
     const requested = pendingUrlRestore;
     pendingUrlRestore = null;
@@ -188,7 +190,7 @@ function renderScanError(message) {
   const matrixEl = document.getElementById("strategy-scan-matrix");
   if (matrixEl) matrixEl.innerHTML = errorState(message);
   const rankedEl = document.getElementById("strategy-scan-ranked");
-  if (rankedEl) rankedEl.innerHTML = `<div class="data-state data-state-empty">点击「刷新扫描」可重试。</div>`;
+  if (rankedEl) rankedEl.innerHTML = `<div class="data-state data-state-empty">系统将自动重新读取。</div>`;
 }
 
 // 2026-07-24: cold-load reliability. Shows a banner distinct from the
@@ -197,7 +199,7 @@ function renderScanError(message) {
 function renderWarmingStatus(message) {
   // UI3-COPY-001: warming must say what the system is doing and that the
   // wait is bounded — not a bare spinner.
-  renderScanLoading(message || "正在准备数据：等待后台发布扫描快照，完成后自动更新。");
+  renderScanLoading(message || "正在扫描机会…");
 }
 
 function onSelectOpportunity(instrumentId, timeframe) {
@@ -218,39 +220,30 @@ function _openStrategyDetail(instrumentId, timeframe) {
     item.instrument_id === instrumentId && item.timeframe === timeframe
   );
   const expectedSnapshotKey = selectedCell?.source_snapshot_key;
-  // 2026-07-25: loadStrategy now accepts an options bag so the detail
-  // panel's "立即重建" button can pass { force: true, timeoutMs: 60000 }.
-  // We forward force to all four backend calls so the panel-level
-  // rebuild avoids serving the cached stale-degraded payload that
-  // triggered the rebuild in the first place.
   // 2026-08-11: AbortController cancels previous detail panel requests
   // when a new cell is clicked before the old one finishes.
   const loadStrategy = async (iid, tf, loadOpts = {}) => {
     // Abort any in-flight detail request from a previous cell click
     detailLoadController?.abort();
     detailLoadController = new AbortController();
-    const signal = detailLoadController.signal;
+    const signal = loadOpts.signal ? AbortSignal.any([detailLoadController.signal, loadOpts.signal]) : detailLoadController.signal;
 
     const force = loadOpts.force ?? false;
-    // `bypassCache` re-reads the server snapshot without rebuilding it. A
-    // plain unforced read is served from the 30 s client-side response cache
-    // (see api.getUnifiedStrategy), so the detail panel's auto-refresh has to
-    // ask for a real round trip — otherwise it re-reads its own stale copy and
-    // can never observe the snapshot it is waiting for.
-    const bypassCache = loadOpts.bypassCache ?? false;
+    // Every opening must reach the server's live-price guard: a cached response
+    // can retain executable levels after the quote crosses the stop. Refresh
+    // reads are distinguished separately so initial snapshot identity is still
+    // checked against the selected matrix cell.
+    const isRefreshRead = loadOpts.bypassCache ?? false;
     const unifiedTimeoutMs = loadOpts.timeoutMs ?? (force ? 60000 : 15000);
-    const otherTimeoutMs = loadOpts.timeoutMs ?? 8000;
-    const [unifiedResult, monitoringResult, derivativesResult, macroResult] =
-      await Promise.allSettled([
-        api.getUnifiedStrategy(iid, { force, bypassCache, timeoutMs: unifiedTimeoutMs, signal }),
-        api.getMonitoringDashboard(iid, tf, { force, timeoutMs: otherTimeoutMs, signal }),
-        api.getBtcDerivativesDashboard({}, { force, timeoutMs: otherTimeoutMs, signal }),
-        api.getMacroOverview({ force, timeoutMs: otherTimeoutMs, signal }),
-      ]);
+    // Only the published strategy contributes to this decision. The three
+    // auxiliary dashboards previously delayed it solely for a health ledger.
+    const payload = await api.getUnifiedStrategy(iid, { force, bypassCache: true, timeoutMs: unifiedTimeoutMs, signal });
+    if (signal.aborted) throw new DOMException("详情已关闭", "AbortError");
 
     const code = appState.instruments.find((i) => i.id === iid)?.code || iid;
-    const payload = unifiedResult.status === "fulfilled" ? unifiedResult.value : null;
-    if (expectedSnapshotKey && payload?.snapshot_key !== expectedSnapshotKey) {
+    // Initial selection must match the matrix. A tracked rebuild can publish
+    // a new identity; its decision must not inherit the old scan gate.
+    if (!force && !isRefreshRead && expectedSnapshotKey && payload?.snapshot_key !== expectedSnapshotKey) {
       activeDetailPanelClose?.();
       pendingUrlRestore = null;
       void loadScan(false, { _skipRetry: true });
@@ -259,20 +252,8 @@ function _openStrategyDetail(instrumentId, timeframe) {
     const model = normalizeUnifiedStrategy(payload || {}, {});
     model.instrument_code = code;
     model.selected_timeframe = tf;
-    model.scan_item = selectedCell || null;
-
-    model.data_access = {
-      unified: payload,
-      monitoring: monitoringResult.status === "fulfilled" ? monitoringResult.value : null,
-      derivatives: derivativesResult.status === "fulfilled" ? derivativesResult.value : null,
-      macro: macroResult.status === "fulfilled" ? macroResult.value : null,
-    };
-    model.data_access_failures = {
-      unified: unifiedResult.status === "rejected" ? (unifiedResult.reason?.message || String(unifiedResult.reason)) : null,
-      monitoring: monitoringResult.status === "rejected" ? (monitoringResult.reason?.message || String(monitoringResult.reason)) : null,
-      derivatives: derivativesResult.status === "rejected" ? (derivativesResult.reason?.message || String(derivativesResult.reason)) : null,
-      macro: macroResult.status === "rejected" ? (macroResult.reason?.message || String(macroResult.reason)) : null,
-    };
+    model.scan_item = payload?.snapshot_key === expectedSnapshotKey ? selectedCell : null;
+    model.data_access = { unified: payload };
     return model;
   };
   activeDetailPanelClose = openDetailPanel(instrumentId, timeframe, loadStrategy, () => {
@@ -293,28 +274,34 @@ const FORCE_SCAN_TIMEOUT_MS = 240000;
 const CACHED_SCAN_TIMEOUT_MS = 15000;
 
 async function loadScan(force = false, opts = {}) {
+  const owner = pageLifetime;
+  if (!owner || owner.signal.aborted) return null;
   activeController?.abort();
-  activeController = new AbortController();
+  const controller = new AbortController();
+  activeController = controller;
+  const isCurrent = () => mounted && pageLifetime === owner && !owner.signal.aborted
+    && activeController === controller && !controller.signal.aborted;
   const timeoutMs = opts.timeoutMs ?? (force ? FORCE_SCAN_TIMEOUT_MS : CACHED_SCAN_TIMEOUT_MS);
   try {
     const data = await api.getStrategyScan({
       force,
-      signal: activeController.signal,
+      signal: controller.signal,
       timeoutMs,
     });
-    if (!mounted) return data;
+    if (!isCurrent()) return null;
     // Backend signals "warming" via cache_meta.source
     // when cache is empty + force=false. The warming response has
     // empty matrix / empty ranked — we must NOT treat that as
     // "no opportunities found". Return a tagged object so
     // pollWhileWarming() can keep the warming banner up and retry.
     if (!force && data?.cache_meta?.source === "warming") {
+      scanData = data;
       return { __state: "warming", payload: data };
     }
     renderScanResults(data);
     return data;
   } catch (err) {
-    if (err?.name === "AbortError") return null;
+    if (err?.name === "AbortError" || !isCurrent()) return null;
     console.error("strategy:scan:error", err);
     const timedOut = err?.name === "TimeoutError";
     // 2026-07-24 v2: one retry for transient failures (network blip /
@@ -322,14 +309,14 @@ async function loadScan(force = false, opts = {}) {
     if (!opts._retried && !opts._skipRetry) {
       console.warn("strategy:scan:retrying once after transient failure");
       renderScanLoading("扫描超时，正在重试...");
-      await new Promise((r) => setTimeout(r, 2000));
-      if (!mounted) return null;
+      try { await waitForAbortableDelay(2000, owner.signal); } catch { return null; }
+      if (!isCurrent()) return null;
       return loadScan(force, { _retried: true, timeoutMs: opts.timeoutMs });
     }
     renderScanError(
       timedOut
-        ? `扫描超时（已等待 ${Math.round(timeoutMs / 1000)} 秒）。后台重算量较大时会超过这个时间。`
-        : "扫描失败，请点击「刷新扫描」重试。"
+        ? `扫描超时（已等待 ${Math.round(timeoutMs / 1000)} 秒），系统将自动重读。`
+        : "扫描失败，系统将自动重试。"
     );
     return null;
   }
@@ -343,22 +330,24 @@ async function loadScan(force = false, opts = {}) {
 const WARMING_RETRY_LIMIT = 6;
 const WARMING_RETRY_DELAY_MS = 5000;
 
-async function pollWhileWarming(attempt = 0) {
-  if (!mounted) return;
+async function pollWhileWarming(attempt = 0, owner = pageLifetime, generation = scanPollGeneration) {
+  const isCurrent = () => mounted && owner && pageLifetime === owner && !owner.signal.aborted
+    && generation === scanPollGeneration;
+  if (!isCurrent()) return;
   if (attempt >= WARMING_RETRY_LIMIT) {
     // Graceful give-up. Distinct from the error state — this means
     // "the system is just slow, please manually retry", NOT a fault.
     renderScanError(
-      "后台仍在预热数据（已等待约 30 秒仍未完成）。请点击「刷新扫描」重试。"
+      "数据准备超时（约30秒），系统将自动重读。"
     );
     return;
   }
-  await new Promise((r) => setTimeout(r, WARMING_RETRY_DELAY_MS));
-  if (!mounted) return;
+  try { await waitForAbortableDelay(WARMING_RETRY_DELAY_MS, owner.signal); } catch { return; }
+  if (!isCurrent()) return;
   const result = await loadScan(false, { timeoutMs: 90000, _skipRetry: true });
-  if (!mounted) return;
+  if (!isCurrent()) return;
   if (result && result.__state === "warming") {
-    pollWhileWarming(attempt + 1);
+    void pollWhileWarming(attempt + 1, owner, generation);
     return;
   }
   // loadScan already rendered real data or the error state.
@@ -373,7 +362,16 @@ export async function renderStrategy({ commands } = {}) {
   renderScanShell();
   const commandDisposers = [];
   const commandLifetime = new AbortController();
-  let refreshBusy = false;
+  pageLifetime?.abort();
+  pageLifetime = commandLifetime;
+  scanPollGeneration += 1;
+  function setScanView(view) {
+    document.getElementById('strategy-scan-matrix-section').hidden=view!=='matrix';
+    document.getElementById('strategy-scan-ranked-section').hidden=view!=='ranked';
+    document.querySelectorAll('[data-scan-view]').forEach(item=>item.setAttribute('aria-pressed',String(item.dataset.scanView===view)));
+  }
+  document.querySelectorAll('[data-scan-view]').forEach(button=>button.addEventListener('click',()=>setScanView(button.dataset.scanView),{signal:commandLifetime.signal}));
+
 
   // 2026-08-17: delayed warming placeholder. When the scan cache is
   // fresh the backend responds in <500ms and we should render results
@@ -395,34 +393,13 @@ export async function renderStrategy({ commands } = {}) {
 
   showWarmingDelayed();
 
-  async function refreshScan() {
-    if (!mounted || commandLifetime.signal.aborted || refreshBusy) return;
-    refreshBusy = true;
-    const button = document.getElementById("strategy-scan-refresh");
-    if (button) button.disabled = true;
-    // Manual refresh always shows loading state — user expects feedback.
-    // A forced scan rebuilds every cell serially (~1-2 min for the full
-    // universe), so say so instead of showing an unbounded spinner.
-    if (warmingTimer) { clearTimeout(warmingTimer); warmingTimer = null; }
-    warmingVisible = true;
-    if (button) button.textContent = "正在重算...";
-    renderScanLoading("正在重新推演全部品种×周期，约需 1-2 分钟...");
-    try { await loadScan(true); }
-    finally {
-      refreshBusy = false;
-      if (!commandLifetime.signal.aborted && button?.isConnected) {
-        button.disabled = false;
-        button.textContent = "刷新扫描";
-      }
-    }
-  }
-  document.getElementById("strategy-scan-refresh")?.addEventListener("click", refreshScan, { signal: commandLifetime.signal });
   const focusSection = (id) => () => {
+    setScanView(id === "strategy-scan-ranked-section" ? "ranked" : "matrix");
     const element = document.getElementById(id);
     if (element) { element.tabIndex = -1; element.focus({ preventScroll: false }); }
   };
   for (const command of [
-    { id: "strategy:refresh-scan", label: "刷新策略扫描", enabled: () => !refreshBusy, run: refreshScan },
+
     { id: "strategy:focus-matrix", label: "聚焦策略矩阵", run: focusSection("strategy-scan-matrix-section") },
     { id: "strategy:focus-ranked", label: "聚焦策略排名", run: focusSection("strategy-scan-ranked-section") },
     { id: "strategy:close-detail", label: "关闭策略详情", enabled: () => Boolean(activeDetailPanelClose), run: () => activeDetailPanelClose?.() },
@@ -438,30 +415,66 @@ export async function renderStrategy({ commands } = {}) {
   // can change without a new scan row, so include its source timestamps in
   // the render key. Visibility changes pause the timer; unmount cancels it.
   const LIVE_REFRESH_MS = 60000;
-  let liveRefreshTimer = null;
-  function scheduleLiveRefresh() {
+  let liveRefreshTimer = null, liveReadBusy = false, initialScanBusy = true;
+  let liveReadController = null;
+  function scheduleLiveRefresh(delay = null) {
+    if (!mounted || commandLifetime.signal.aborted || document.hidden) return;
     if (liveRefreshTimer) clearTimeout(liveRefreshTimer);
     liveRefreshTimer = setTimeout(async () => {
       liveRefreshTimer = null;
       if (!mounted || document.hidden) { scheduleLiveRefresh(); return; }
+      if (initialScanBusy || liveReadBusy) { scheduleLiveRefresh(1500); return; }
+      liveReadBusy = true;
+      liveReadController = new AbortController();
+      const signal = AbortSignal.any([commandLifetime.signal, liveReadController.signal]);
       try {
-        const data = await api.getStrategyScan({ signal: commandLifetime.signal, timeoutMs: 30000 });
-        if (!mounted || !data || data?.cache_meta?.source === "warming") { scheduleLiveRefresh(); return; }
+        const receipt = scanData?.cache_meta?.refresh_job;
         const renderKey = (item) => JSON.stringify([
           item?.scanned_at,
           item?.cache_meta?.source,
+          item?.cache_meta?.refresh_job,
         ]);
-        if (renderKey(data) !== renderKey(scanData)) {
-          renderScanResults(data);
+        // A slow or failed job-status endpoint must not hide assets already
+        // published by the scan. Keep tracking the job and read the scan in
+        // parallel; after a terminal receipt, bypass the cache and read again.
+        const jobRead = receipt?.job_id && ["queued", "running"].includes(receipt.status)
+          ? api.getRefreshJob(receipt.job_id, { signal }).catch((err) => {
+              if (err?.name !== "AbortError") console.warn("strategy:scan:job-status", err?.message || err);
+              return null;
+            })
+          : null;
+        const readPublishedScan = async () => {
+          invalidateCache("/strategy/scan");
+          const data = await api.getStrategyScan({ signal, timeoutMs: 30000 });
+          if (!mounted || signal.aborted || !data) return;
+          if (data?.cache_meta?.source === "warming") {
+            scanData = data;
+            renderWarmingStatus(data?.cache_meta?.message);
+          } else if (renderKey(data) !== renderKey(scanData)) {
+            renderScanResults(data);
+          }
+        };
+        await readPublishedScan();
+        const job = await jobRead;
+        if (!signal.aborted && ["success", "failed"].includes(job?.status)) {
+          await readPublishedScan();
         }
       } catch (err) {
         if (err?.name !== "AbortError") console.warn("strategy:scan:live-refresh", err?.message || err);
+      } finally {
+        // Abort the parallel status request if the scan failed or the page left.
+        liveReadController?.abort();
+        liveReadBusy = false;
+        liveReadController = null;
+        scheduleLiveRefresh();
       }
-      scheduleLiveRefresh();
-    }, LIVE_REFRESH_MS);
+    }, delay ?? (["queued", "running"].includes(scanData?.cache_meta?.refresh_job?.status)
+      ? 1500 : LIVE_REFRESH_MS));
   }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && mounted && !liveRefreshTimer) scheduleLiveRefresh();
+    if (document.hidden) {
+      clearTimeout(liveRefreshTimer); liveRefreshTimer = null; liveReadController?.abort();
+    } else if (mounted) scheduleLiveRefresh(0);
   }, { signal: commandLifetime.signal });
   window.addEventListener("popstate", () => {
     if (!mounted || window.location.pathname !== "/strategy-page") return;
@@ -475,8 +488,11 @@ export async function renderStrategy({ commands } = {}) {
     if (scanData && pendingUrlRestore) renderScanResults(scanData);
   }, { signal: commandLifetime.signal });
   scheduleLiveRefresh();
+  window.addEventListener("online", () => scheduleLiveRefresh(0), {signal: commandLifetime.signal});
   const scanPromise = (async () => {
-    const first = await loadScan(false);
+    let first;
+    try { first = await loadScan(false); } finally { initialScanBusy = false; }
+    if (commandLifetime.signal.aborted || pageLifetime !== commandLifetime) return null;
     // Data arrived — cancel the delayed-warming timer so the banner
     // never flashes if it hasn't appeared yet.
     if (warmingTimer) { clearTimeout(warmingTimer); warmingTimer = null; }
@@ -485,8 +501,9 @@ export async function renderStrategy({ commands } = {}) {
       // once the poll loop gets a real result).
       warmingVisible = true;
       renderWarmingStatus(first.payload?.cache_meta?.message);
-      pollWhileWarming(0);
+      if (!first.payload?.cache_meta?.refresh_job) void pollWhileWarming(0);
     }
+    scheduleLiveRefresh();
     return first;
   })();
 
@@ -506,6 +523,10 @@ export async function renderStrategy({ commands } = {}) {
     },
     unmount: async () => {
       commandLifetime.abort();
+      if (pageLifetime === commandLifetime) {
+        pageLifetime = null;
+        scanPollGeneration += 1;
+      }
       commandDisposers.forEach((dispose) => dispose());
       guideFab.unmount();
       mounted = false;
@@ -522,7 +543,7 @@ export async function renderStrategy({ commands } = {}) {
     },
     pause: async () => {},
     resume: async () => {
-      if (mounted && !scanData) await loadScan(false);
+      if (mounted) scheduleLiveRefresh(0);
     },
   };
 }

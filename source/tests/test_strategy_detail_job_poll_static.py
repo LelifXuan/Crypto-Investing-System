@@ -32,17 +32,24 @@ def test_detail_panel_aborts_job_poll_on_close():
     )
 
 
-def test_detail_panel_force_rebuild_is_two_phase():
-    """triggerRebuild reads the quick receipt, then tracks the job to
-    completion — it must not block on a long timeout rebuild any more."""
-    start = PANEL.index("async function triggerRebuild")
-    end = PANEL.index("await pollRefreshJob", start)
-    rebuild_block = PANEL[start : PANEL.index("\n  }", end)]
-    assert "force: true" in rebuild_block
-    assert "pollRefreshJob(receipt)" in rebuild_block
-    assert "timeoutMs: 60000" not in rebuild_block, (
-        "the forced rebuild no longer needs a 60 s blocking request timeout"
-    )
+def test_detail_panel_tracks_the_job_before_reading_the_new_publication():
+    """An ordinary read discovers the job; the drawer tracks it automatically."""
+    schedule = PANEL.split("function scheduleRefreshPoll()", 1)[1].split(
+        "async function pollRefreshJob", 1
+    )[0]
+    assert '["queued", "running"]' in schedule
+    assert "pollRefreshJob(receipt)" in schedule
+    poll = PANEL.split("async function pollRefreshJob(receipt)", 1)[1].split(
+        "async function refreshDetail", 1
+    )[0]
+    success = poll.split('if (String(state.status) === "success")', 1)[1].split(
+        'if (state.status === "failed"', 1
+    )[0]
+    assert "awaitingPublication = true" in success
+    assert "await refreshDetail()" in success
+    assert "bypassCache: true" in PANEL
+    assert "triggerRebuild" not in PANEL
+    assert "timeoutMs: 60000" not in PANEL
 
 
 def test_adapter_forwards_refresh_job_receipt():

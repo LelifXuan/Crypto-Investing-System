@@ -85,7 +85,13 @@ def test_same_direction_divergence_supports_strategy_without_entry_signal_langua
 
 
 def test_no_divergence_is_observe_only() -> None:
-    risk = build_divergence_risk(None, strategy_bias="short")
+    risk = build_divergence_risk(
+        {
+            "overall": {"tone": "neutral", "score": 0, "confidence": 0, "message": "无背离"},
+            "signals": [],
+        },
+        strategy_bias="short",
+    )
 
     assert risk["status"] == "none"
     assert risk["direction"] == "neutral"

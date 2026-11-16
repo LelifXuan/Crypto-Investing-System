@@ -60,9 +60,7 @@ class OnchainFeatureEngine:
         latest_ts = max(self._aware(item.observation_ts) for item in observations)
         age_seconds = max(0, int((now - latest_ts).total_seconds()))
         missing = sorted(CORE_ONCHAIN_KEYS - set(latest_by_key))
-        metrics = {
-            key: self._metric_payload(item, now) for key, item in latest_by_key.items()
-        }
+        metrics = {key: self._metric_payload(item, now) for key, item in latest_by_key.items()}
         stale = age_seconds > int(ONCHAIN_TTL.total_seconds())
         cache_state = "stale" if stale else "fresh"
         bias, score, confidence, summary = self._infer_state(
@@ -222,10 +220,10 @@ class OnchainFeatureEngine:
             "NEUTRAL",
             score,
             confidence,
-                (
-                    f"监控链上数据{status_text}，覆盖 "
-                    f"{len(usable)}/{len(CORE_ONCHAIN_KEYS)} 个核心指标{missing_text}。"
-                ),
+            (
+                f"监控链上数据{status_text}，覆盖 "
+                f"{len(usable)}/{len(CORE_ONCHAIN_KEYS)} 个核心指标{missing_text}。"
+            ),
         )
 
     @staticmethod

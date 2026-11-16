@@ -18,11 +18,16 @@ from .common import (
     event_name,
     isoformat,
     parse_timeframe_hours,
-    safe_mean,
     to_decimal,
-    to_float,
 )
 from .pivots import detect_pivots
+from .swing_math import (
+    SWING_FORMULA_VERSION,
+    candle_close_at,
+    measure,
+    price_text,
+    validated_pivot_point,
+)
 
 UTC = timezone.utc
 
@@ -46,40 +51,58 @@ class SwingScorer:
     ) -> DetectionBundle:
         generated_at = candles[-1].ts_open if candles else datetime.now(timezone.utc)
         if pivots is None:
-            pivots = detect_pivots(candles)
-        highs = [pivot for pivot in pivots if pivot.kind == "high"]
-        lows = [pivot for pivot in pivots if pivot.kind == "low"]
-        higher_highs = sum(
-            1 for idx in range(1, len(highs)) if highs[idx].price > highs[idx - 1].price
+            preflight = measure(candles, [], timeframe)
+            pivots = (
+                detect_pivots(candles) if preflight["availability"] == "insufficient_sample" else []
+            )
+        measured = measure(candles, pivots, timeframe)
+        availability = measured["availability"]
+        metadata = {
+            "availability": availability,
+            "formula_version": SWING_FORMULA_VERSION,
+            "status": "observed" if availability == "ready" else "unavailable",
+            "pivot_count": len(measured["points"]),
+            "score_uses_provisional_tail": False,
+            "anchor_basis": "source_candle_validated_detector_pivots",
+            "measurement_is_break_confirmation": False,
+        }
+        geometry = (
+            self._build_geometry(instrument_id, timeframe, candles, pivots, generated_at)
+            if availability
+            in {
+                "ready",
+                "insufficient_sample",
+                "invalid_anchors",
+                "degenerate_range",
+            }
+            else []
         )
-        lower_highs = sum(
-            1 for idx in range(1, len(highs)) if highs[idx].price < highs[idx - 1].price
-        )
-        higher_lows = sum(1 for idx in range(1, len(lows)) if lows[idx].price > lows[idx - 1].price)
-        lower_lows = sum(1 for idx in range(1, len(lows)) if lows[idx].price < lows[idx - 1].price)
-        trend_sequence = clamp(
-            (higher_highs + higher_lows - lower_highs - lower_lows) / max(len(pivots), 1),
-            -1.0,
-            1.0,
-        )
-        close_values = [to_float(candle.close) for candle in candles[-8:]]
-        range_size = max(close_values) - min(close_values) if close_values else 0.0
-        break_strength = (
-            0.0
-            if len(close_values) < 2
-            else clamp((close_values[-1] - close_values[0]) / max(range_size, 1.0), -1.0, 1.0)
-        )
-        direction_score = clamp(0.65 * trend_sequence + 0.35 * break_strength, -1.0, 1.0)
+        if availability != "ready":
+            reason = {
+                "insufficient_sample": "已确认摆动锚点或完整K线不足，暂不判断摆动方向。",
+                "degenerate_range": "近期价格区间退化，暂不判断摆动方向。",
+                "discontinuous_history": "K线历史不连续，暂不比较摆动结构。",
+                "invalid_anchors": "摆动锚点尚不能完整核对，暂不判断方向。",
+                "ambiguous_anchor_order": "摆动锚点先后关系不明确，暂不判断方向。",
+            }.get(availability, "摆动数据暂不可核验，方向待确认。")
+            return DetectionBundle(
+                score=ScoreBundle(
+                    system="swing",
+                    direction="unavailable",
+                    direction_score=0.0,
+                    confidence=0.0,
+                    quality=0.0,
+                    freshness=0.0,
+                    top_reasons=[reason],
+                    metadata=metadata,
+                ),
+                geometry=geometry,
+            )
+        direction_score = measured["direction_score"]
         confidence = clamp(
-            0.40 + min(len(pivots), 10) * 0.04 + abs(direction_score) * 0.20,
-            0.05,
-            0.95,
+            0.40 + min(len(pivots), 10) * 0.04 + abs(direction_score) * 0.20, 0.05, 0.95
         )
-        quality = clamp(
-            0.45 + self._symmetry_score(pivots) * 0.20 + self._invalidation_room(candles) * 0.35,
-            0.10,
-            1.0,
-        )
+        quality = clamp(0.45 + measured["symmetry"] * 0.20 + measured["room"] * 0.35, 0.10, 1.0)
         freshness = self._freshness(
             timeframe,
             pivots[-1].ts if pivots else generated_at,
@@ -96,11 +119,11 @@ class SwingScorer:
         bias = direction_from_score(direction_score)
         top_reasons = self._top_reasons(
             bias,
-            higher_highs,
-            higher_lows,
-            lower_highs,
-            lower_lows,
-            break_strength,
+            measured["higher_highs"],
+            measured["higher_lows"],
+            measured["lower_highs"],
+            measured["lower_lows"],
+            measured["displacement"],
         )
         score = ScoreBundle(
             system="swing",
@@ -109,10 +132,12 @@ class SwingScorer:
             confidence=confidence,
             quality=quality,
             freshness=freshness,
-            evidence_count=max(len(pivots), 1),
+            evidence_count=len(pivots),
             top_reasons=top_reasons,
             conflict_flags=["swing_range"] if abs(direction_score) < 0.12 else [],
             metadata={
+                **metadata,
+                "close_displacement_state": measured["close_displacement_state"],
                 "regime_hint": "trend" if abs(direction_score) >= 0.35 else "balance",
                 "pivot_count": len(pivots),
                 "lag_bars": lag_bars,
@@ -120,13 +145,22 @@ class SwingScorer:
                 "score_uses_provisional_tail": False,
             },
         )
-        geometry = self._build_geometry(instrument_id, timeframe, candles, pivots, generated_at)
         structure_type = (
             "trend_up" if bias == "bullish" else "trend_down" if bias == "bearish" else "range"
         )
+        # The observed sequence is not a closed break/retest confirmation.
+        # Identity follows exact anchors, never a transient score or random ID.
+        structure_id = build_structure_id(
+            "swing",
+            SWING_FORMULA_VERSION,
+            instrument_id,
+            timeframe,
+            *[f"{point['ts']}:{point['label']}:{point['price']}" for point in measured["points"]],
+        )
+        observed_at = candle_close_at(generated_at, timeframe)
         active_items = [
             StructureActiveItem(
-                structure_id=build_structure_id("swing", timeframe, "trend"),
+                structure_id=structure_id,
                 instrument_id=instrument_id,
                 timeframe=timeframe,
                 snapshot_version="pending",
@@ -136,16 +170,20 @@ class SwingScorer:
                     bias,
                     "震荡摆动",
                 ),
-                lifecycle_status="confirmed",
+                lifecycle_status="observed",
                 directional_bias=bias,
                 confidence=to_decimal(confidence),
-                event_ts=generated_at,
-                confirmation_ts=generated_at,
+                event_ts=observed_at,
+                confirmation_ts=None,
                 invalidation_ts=None,
                 summary=top_reasons[0] if top_reasons else "摆动结构待确认",
                 reasoning_json=top_reasons,
-                key_levels_json={"last_close": close_values[-1] if close_values else 0.0},
-                payload_json={"pivot_count": len(pivots)},
+                key_levels_json={"last_close": price_text(candles[-1].close)},
+                payload_json={
+                    "pivot_count": len(pivots),
+                    "formula_version": SWING_FORMULA_VERSION,
+                    "anchors": measured["points"],
+                },
                 is_active=True,
             )
         ]
@@ -155,17 +193,20 @@ class SwingScorer:
                 instrument_id=instrument_id,
                 timeframe=timeframe,
                 system="swing",
-                event_name=event_name("swing", structure_type, "confirmed"),
+                event_name=event_name("swing", structure_type, "observed"),
                 structure_id=active_items[0].structure_id,
                 bias=bias,
-                status="confirmed",
+                status="observed",
                 confidence=to_decimal(confidence),
                 anchor_bar_ts=pivots[-1].ts if pivots else generated_at,
-                confirmation_bar_ts=generated_at,
-                event_ts=generated_at,
+                confirmation_bar_ts=None,
+                event_ts=observed_at,
                 detection_ts=datetime.now(timezone.utc),
                 dedupe_key=build_structure_dedupe_key(
                     "swing",
+                    SWING_FORMULA_VERSION,
+                    structure_id,
+                    isoformat(observed_at),
                     instrument_id,
                     timeframe,
                     structure_type,
@@ -200,6 +241,8 @@ class SwingScorer:
                 validated_points.append(point)
             elif error is not None:
                 validation_errors.append(error)
+        if len(validated_points) < 2:
+            return []
         geometry = [
             StructureGeometry(
                 geometry_id=build_structure_id("swing", timeframe, "zigzag"),
@@ -245,7 +288,7 @@ class SwingScorer:
                             validated_last_pivot,
                             {
                                 "ts": latest.ts_open.isoformat(),
-                                "price": float(latest.close),
+                                "price": price_text(latest.close),
                                 "label": "latest_close",
                                 "index": latest_idx,
                                 "confirmed": False,
@@ -274,69 +317,7 @@ class SwingScorer:
         pivot: Pivot,
         candles: list,
     ) -> tuple[dict | None, dict[str, object] | None]:
-        if not 0 <= pivot.index < len(candles):
-            return None, {
-                "index": pivot.index,
-                "ts": pivot.ts.isoformat(),
-                "reason": "index_out_of_range",
-            }
-        candle = candles[pivot.index]
-        if pivot.ts != candle.ts_open:
-            return None, {
-                "index": pivot.index,
-                "ts": pivot.ts.isoformat(),
-                "candle_ts": candle.ts_open.isoformat(),
-                "reason": "timestamp_index_mismatch",
-            }
-        high = to_float(candle.high)
-        low = to_float(candle.low)
-        expected_price = high if pivot.kind == "high" else low if pivot.kind == "low" else None
-        if expected_price is None:
-            return None, {
-                "index": pivot.index,
-                "ts": pivot.ts.isoformat(),
-                "reason": "invalid_pivot_kind",
-            }
-        if pivot.price != expected_price:
-            return None, {
-                "index": pivot.index,
-                "ts": pivot.ts.isoformat(),
-                "reason": "price_candle_mismatch",
-                "pivot_price": pivot.price,
-                "expected_price": expected_price,
-            }
-        point = {
-            "ts": pivot.ts.isoformat(),
-            "price": pivot.price,
-            "label": pivot.kind,
-            "index": pivot.index,
-            "confirmed": True,
-            "candle_high": high,
-            "candle_low": low,
-        }
-        return point, None
-
-    def _symmetry_score(self, pivots: list[Pivot]) -> float:
-        if len(pivots) < 4:
-            return 0.55
-        distances = [
-            abs(pivots[idx].price - pivots[idx - 1].price) for idx in range(1, len(pivots[-6:]))
-        ]
-        if not distances:
-            return 0.55
-        avg = safe_mean(distances)
-        variance = safe_mean([abs(item - avg) for item in distances])
-        return clamp(1.0 - variance / max(avg, 1.0), 0.2, 1.0)
-
-    def _invalidation_room(self, candles: list) -> float:
-        if len(candles) < 6:
-            return 0.5
-        latest = to_float(candles[-1].close)
-        recent_lows = min(to_float(candle.low) for candle in candles[-6:])
-        recent_highs = max(to_float(candle.high) for candle in candles[-6:])
-        room = min(abs(latest - recent_lows), abs(recent_highs - latest))
-        width = max(recent_highs - recent_lows, 1.0)
-        return clamp(room / width, 0.2, 1.0)
+        return validated_pivot_point(pivot, candles)
 
     def _freshness(self, timeframe: str, signal_ts: datetime, latest_ts: datetime) -> float:
         age_hours = max((latest_ts - signal_ts).total_seconds() / 3600.0, 0.0)
@@ -355,14 +336,12 @@ class SwingScorer:
         if bias == "bullish":
             return [
                 f"更高高点 {higher_highs} 次，更高低点 {higher_lows} 次。",
-                "摆动序列偏向上行，结构仍需后续 K 线确认。",
-                f"突破强度为 {break_strength:.2f}。",
+                f"近期收盘净位移/区间为 {break_strength:.2f}；摆动偏上行，不代表已确认突破。",
             ]
         if bias == "bearish":
             return [
                 f"更低高点 {lower_highs} 次，更低低点 {lower_lows} 次。",
-                "摆动序列偏向下行，结构仍需后续 K 线确认。",
-                f"突破强度为 {break_strength:.2f}。",
+                f"近期收盘净位移/区间为 {break_strength:.2f}；摆动偏下行，不代表已确认跌破。",
             ]
         return [
             "摆动高低点暂未形成清晰趋势。",

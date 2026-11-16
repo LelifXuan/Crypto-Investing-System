@@ -476,9 +476,7 @@ class TradeDecisionEngine:
             return self._decision(
                 side=side,
                 status="BLOCKED",
-                primary=self._reason(
-                    "MARKET_PRICE_PROTECTION_FAILED", price_protection["reason"]
-                ),
+                primary=self._reason("MARKET_PRICE_PROTECTION_FAILED", price_protection["reason"]),
                 permission="observe",
                 order_type="NONE",
                 order_status="BLOCKED",
@@ -570,9 +568,7 @@ class TradeDecisionEngine:
             stop_distance_pct=float(stop_distance_pct or 0.0),
             atr_pct=atr_pct,
             risk_budget_pct=float(sizing_cfg.get("risk_budget_pct", 15.0)),
-            liquidation_buffer_min_pct=float(
-                sizing_cfg.get("liquidation_buffer_min_pct", 1.5)
-            ),
+            liquidation_buffer_min_pct=float(sizing_cfg.get("liquidation_buffer_min_pct", 1.5)),
             atr_buffer_min_pct=float(sizing_cfg.get("atr_buffer_min_pct", 0.0)),
             hard_cap=float(upstream_max_leverage or 0.0),
         )
@@ -584,8 +580,7 @@ class TradeDecisionEngine:
                     "max_leverage": 0.0,
                     "leverage_status": "blocked",
                     "leverage_reason": (
-                        "止损几何不支持当前杠杆档位，已降为 0×："
-                        + sizing.leverage_reason
+                        "止损几何不支持当前杠杆档位，已降为 0×：" + sizing.leverage_reason
                     ),
                 }
             else:
@@ -647,9 +642,7 @@ class TradeDecisionEngine:
                 "tp1_ratio": None,
                 "tp2_ratio": None,
                 "minimum_required": float(
-                    load_strategy_signal_config()
-                    .get("thresholds", {})
-                    .get("min_rr_trade", 1.5)
+                    load_strategy_signal_config().get("thresholds", {}).get("min_rr_trade", 1.5)
                 ),
                 "valid": False,
                 "invalid_reason": "missing_plan_levels",
@@ -866,7 +859,7 @@ class TradeDecisionEngine:
 
     @staticmethod
     def _invalidation_crossed(
-        side: str, price: float | None, stop: float | None
+        side: str, price: float | Decimal | None, stop: float | Decimal | None
     ) -> bool:
         if price is None or stop is None:
             return False
@@ -889,8 +882,7 @@ class TradeDecisionEngine:
                 value
                 for row in rows
                 if isinstance(row, Mapping)
-                and (value := first_float(row.get("price"), row.get("value")))
-                is not None
+                and (value := first_float(row.get("price"), row.get("value"))) is not None
             )
         return list(dict.fromkeys(targets))
 
@@ -906,11 +898,7 @@ class TradeDecisionEngine:
         threshold: float,
     ) -> dict[str, Any]:
         """Calculate plan R:R from the least favourable fill in an entry zone."""
-        valid_zone = [
-            value
-            for raw in entry_zone
-            if (value := cls._as_decimal(raw)) is not None
-        ]
+        valid_zone = [value for raw in entry_zone if (value := cls._as_decimal(raw)) is not None]
         if valid_zone:
             entry = max(valid_zone) if side == "LONG" else min(valid_zone)
             basis = "conservative_entry_zone_edge"
@@ -969,11 +957,7 @@ class TradeDecisionEngine:
             "evaluable": valid,
             "passed": valid and tp1_rr >= threshold,
             "label": (
-                "合格"
-                if valid and tp1_rr >= threshold
-                else "低于门槛"
-                if valid
-                else "计划价位无效"
+                "合格" if valid and tp1_rr >= threshold else "低于门槛" if valid else "计划价位无效"
             ),
             "basis": basis,
             "entry_price_used": cls._decimal_string(entry),
@@ -1006,9 +990,7 @@ class TradeDecisionEngine:
     @staticmethod
     def _price_protection(plan: Mapping[str, Any], thresholds: Mapping[str, Any]) -> dict[str, Any]:
         execution = as_mapping(plan.get("execution_quality"))
-        chase = first_float(
-            plan.get("chase_distance_atr"), execution.get("chase_distance_atr")
-        )
+        chase = first_float(plan.get("chase_distance_atr"), execution.get("chase_distance_atr"))
         spread = first_float(plan.get("spread_bps"), execution.get("spread_bps"))
         slippage = first_float(plan.get("slippage_bps"), execution.get("slippage_bps"))
         limits = {
@@ -1022,9 +1004,7 @@ class TradeDecisionEngine:
             "slippage_bps": slippage,
         }
         missing = [key for key, value in values.items() if value is None]
-        failed = [
-            key for key, value in values.items() if value is not None and value > limits[key]
-        ]
+        failed = [key for key, value in values.items() if value is not None and value > limits[key]]
         if missing:
             reason = f"缺少市价保护数据：{', '.join(missing)}。"
         elif failed:
@@ -1044,9 +1024,7 @@ class TradeDecisionEngine:
         return plans[0] if plans else {}
 
     @staticmethod
-    def _legacy_plans(
-        bundles: Mapping[str, Mapping[str, Any]], side: str
-    ) -> list[dict[str, Any]]:
+    def _legacy_plans(bundles: Mapping[str, Mapping[str, Any]], side: str) -> list[dict[str, Any]]:
         plan_key = "short_plan" if side == "SHORT" else "long_plan"
         plans: list[dict[str, Any]] = []
         for timeframe in ("4h", "1d", "1h"):
@@ -1072,6 +1050,62 @@ class TradeDecisionEngine:
         )
 
 
+def _invalidate_crossed_period_opportunities(
+    result: dict[str, Any], live_price: Decimal | None, price_as_of: str
+) -> bool:
+    """Withdraw each period's own plan when its structural stop is crossed.
+
+    These are independent opportunities, so the overall trade decision may
+    have a different side or no direction at all. A crossed plan says nothing
+    about an actual fill or position; it only removes its execution permission.
+    """
+    opportunities = result.get("opportunity_decisions")
+    if not isinstance(opportunities, dict):
+        return False
+    invalidated = False
+    for opportunity in opportunities.values():
+        if not isinstance(opportunity, dict):
+            continue
+        if not opportunity.get("levels_active") or opportunity.get("permission") not in {
+            "allow",
+            "conditional",
+        }:
+            continue
+        side = str(opportunity.get("side") or "").upper()
+        if side not in {"LONG", "SHORT"}:
+            continue
+        stop = TradeDecisionEngine._as_decimal(opportunity.get("invalidation_price"))
+        if not TradeDecisionEngine._invalidation_crossed(side, live_price, stop):
+            continue
+        reason = "实时价格已触及或越过该周期计划失效位，原计划已暂停。"
+        opportunity.update(
+            {
+                "status": "SETUP_INVALIDATED",
+                "permission": "observe",
+                "position_cap": "observe",
+                "order_type": "NONE",
+                "order_status": "INVALIDATED",
+                "levels_active": False,
+                "invalidated_at": price_as_of,
+                "primary_reason": {"code": "SETUP_INVALIDATED", "message": reason},
+                "entry_zone": [],
+                "invalidation_price": None,
+                "take_profit_1": None,
+                "horizon_target": None,
+                "first_risk_reward": None,
+                "risk_reward": {"value": None, "passed": False},
+                "expected_move_pct": None,
+                "stop_distance_pct": None,
+                "recommended_leverage": 0,
+                "planned_leverage": 0,
+                "max_leverage": 0,
+                "leverage_reason": reason,
+            }
+        )
+        invalidated = True
+    return invalidated
+
+
 def reconcile_cached_strategy(
     payload: Mapping[str, Any],
     *,
@@ -1089,25 +1123,26 @@ def reconcile_cached_strategy(
     result = deepcopy(dict(payload or {}))
     result["price_as_of"] = price_as_of
     result["price_source"] = price_source
-    latest_decimal = TradeDecisionEngine._as_decimal(latest_price)
-    snapshot = result.get("market_decision_snapshot")
-    if isinstance(snapshot, dict):
-        snapshot.update(
-            {
-                "price": TradeDecisionEngine._decimal_string(latest_decimal),
-                "price_as_of": price_as_of,
-                "price_source": price_source,
-            }
-        )
+    # Keep the published decision snapshot and its identity immutable. This
+    # live quote is an execution-time overlay, identified by the top-level
+    # price source and timestamp rather than a rewritten historical input.
     latest_float = first_float(latest_price)
     state = result.setdefault("unified_state", {})
     state["current_price"] = latest_float
+    # Compare exact provider values before converting the display price to a
+    # float, including when the overall decision has no directional plan.
+    live_price_decimal = TradeDecisionEngine._as_decimal(latest_price)
+    period_invalidated = _invalidate_crossed_period_opportunities(
+        result, live_price_decimal, price_as_of
+    )
     decision = result.get("trade_decision")
     if not isinstance(decision, dict):
-        return result, False
+        return result, period_invalidated
     decision["execution_price"] = latest_float
     side = str(decision.get("side") or "").upper()
-    stop = first_float(decision.get("invalidation"))
+    # Compare the provider's and plan's exact decimal values; binary float can
+    # collapse distinct prices at the stop boundary into the same number.
+    stop = TradeDecisionEngine._as_decimal(decision.get("invalidation"))
     lifecycle = str(decision.get("lifecycle_state") or "SETUP_DETECTED").upper()
     terminal = {
         "SETUP_INVALIDATED",
@@ -1117,9 +1152,9 @@ def reconcile_cached_strategy(
         "INVALID_PLAN_LEVELS",
     }
     if side not in {"LONG", "SHORT"} or lifecycle in terminal:
-        return result, False
-    if not TradeDecisionEngine._invalidation_crossed(side, latest_float, stop):
-        return result, False
+        return result, period_invalidated
+    if not TradeDecisionEngine._invalidation_crossed(side, live_price_decimal, stop):
+        return result, period_invalidated
 
     active_states = {
         "LONG_TRIGGERED",

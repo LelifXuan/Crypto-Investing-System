@@ -65,6 +65,7 @@ async def test_missing_payload_propagates_unavailable_through_final_decision(mon
     - trade_permission='unavailable' (不再误为 observe)
     - conflicts=[] (不再误为 [risk_score_extreme])
     """
+
     # 构造 stub repository: market_data.get_bundle 返回空 candles, 触发 missing 分支
     class _StubMarketData:
         async def get_bundle(self, *args, **kwargs):
@@ -78,10 +79,12 @@ async def test_missing_payload_propagates_unavailable_through_final_decision(mon
     monkeypatch.setattr(
         "app.services.final_decision.MarketContextBuilder",
         lambda *a, **kw: SimpleNamespace(
-            get_context=lambda *a, **kw: _async_return({
-                "chip_structure": _build_missing(),
-                "macro_overview": {},
-            })
+            get_context=lambda *a, **kw: _async_return(
+                {
+                    "chip_structure": _build_missing(),
+                    "macro_overview": {},
+                }
+            )
         ),
     )
 

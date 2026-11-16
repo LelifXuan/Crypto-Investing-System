@@ -16,19 +16,26 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 
 from app.repositories.market_repository import MarketRepository
 from app.services.market import MarketService
 from app.services.strategy_unified.trade_decision import reconcile_cached_strategy
 
 logger = logging.getLogger(__name__)
+PRICE_VALIDITY_SECONDS = 60
 
 
 def _block_cached_strategy_for_price(
     payload: dict[str, object], *, status: str, message: str
 ) -> dict[str, object]:
+    # Only project an availability restriction onto the response. Nested
+    # plans may still be referenced by the published snapshot's ORM object.
+    payload = deepcopy(payload)
     payload["price_freshness"] = status.lower()
+    payload["price_valid_until"] = None
     payload["recompute_status"] = "enqueued"
     state = payload.setdefault("unified_state", {})
     if isinstance(state, dict):
@@ -101,8 +108,15 @@ async def _guard_cached_strategy(
     payload: dict[str, object],
 ) -> tuple[dict[str, object], bool]:
     """Reconcile an otherwise valid page cache with the freshest mark price."""
+    service = MarketService(repository)
     try:
-        mark = await MarketService(repository).get_best_mark(instrument_id, prefer_live=True)
+        try:
+            # The request owns a read session, not the SQLite writer gate.
+            # Fetch a live quote when needed, but never persist it here.
+            mark = await service.get_best_mark(instrument_id, prefer_live=True, persist_live=False)
+        finally:
+            # A fallback provider request can open pooled direct/proxy clients.
+            await service.gate_client.aclose()
     except Exception as exc:
         logger.warning("strategy_price_guard_unavailable: %s", exc)
         return (
@@ -122,20 +136,43 @@ async def _guard_cached_strategy(
             ),
             False,
         )
-    ts = mark.ts_event
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    age_seconds = max(0, int((datetime.now(timezone.utc) - ts).total_seconds()))
-    if age_seconds > 60:
-        payload["price_as_of"] = ts.isoformat()
-        payload["price_source"] = str(mark.source or "market_mark")
-        payload["price_age_seconds"] = age_seconds
+    try:
+        price = Decimal(str(mark.mark_price))
+        ts = mark.ts_event
+        if not price.is_finite() or price <= 0 or not isinstance(ts, datetime):
+            raise ValueError("invalid quote")
+        ts = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+        age = (datetime.now(timezone.utc) - ts).total_seconds()
+    except (AttributeError, InvalidOperation, TypeError, ValueError):
         return (
             _block_cached_strategy_for_price(
                 payload,
-                status="PRICE_STALE",
-                message="实时价格超过 60 秒未更新，暂停执行并等待重新推演。",
+                status="PRICE_UNAVAILABLE",
+                message="实时价格或时间无效，旧策略已暂停执行。",
             ),
+            False,
+        )
+    if age < 0:
+        return (
+            _block_cached_strategy_for_price(
+                payload,
+                status="PRICE_UNAVAILABLE",
+                message="实时价格时间处于未来，旧策略已暂停执行。",
+            ),
+            False,
+        )
+    age_seconds = int(age)
+    if age > PRICE_VALIDITY_SECONDS:
+        blocked = _block_cached_strategy_for_price(
+            payload,
+            status="PRICE_STALE",
+            message="实时价格超过 60 秒未更新，暂停执行并等待重新推演。",
+        )
+        blocked["price_as_of"] = ts.isoformat()
+        blocked["price_source"] = str(mark.source or "market_mark")
+        blocked["price_age_seconds"] = age_seconds
+        return (
+            blocked,
             False,
         )
     guarded, invalidated = reconcile_cached_strategy(
@@ -146,4 +183,5 @@ async def _guard_cached_strategy(
     )
     guarded["price_freshness"] = "fresh"
     guarded["price_age_seconds"] = age_seconds
+    guarded["price_valid_until"] = (ts + timedelta(seconds=PRICE_VALIDITY_SECONDS)).isoformat()
     return guarded, invalidated

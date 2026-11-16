@@ -14,11 +14,21 @@ def _row(index: int, *, mode: str, direction: str, return_value: str):
         confidence_score=Decimal("70"),
         payload_json={"evaluation_mode": mode, "safety_gate_passed": True},
     )
-    outcome = SimpleNamespace(slippage_adjusted_return=Decimal(return_value))
+    outcome = SimpleNamespace(
+        bars_6_return=Decimal(return_value) + Decimal("0.001"),
+        attribution_json={
+            "outcome_version": "shadow-outcome-v3",
+            "cost_assumption": {
+                "kind": "combined_round_trip_fraction",
+                "fraction": "0.001",
+                "net_return": return_value,
+            },
+        },
+    )
     return decision, outcome
 
 
-def test_shadow_metrics_are_ordered_and_include_calibration_drawdown_and_reversals() -> None:
+def test_shadow_metrics_do_not_treat_overlapping_observations_as_equity() -> None:
     rows = [
         _row(0, mode="shadow", direction="LONG", return_value="0.02"),
         _row(1, mode="shadow", direction="SHORT", return_value="-0.01"),
@@ -29,6 +39,14 @@ def test_shadow_metrics_are_ordered_and_include_calibration_drawdown_and_reversa
 
     assert metrics["evaluated_decisions"] == 3
     assert metrics["direction_hit_rate"] == 0.666667
-    assert metrics["brier_score"] >= 0
-    assert metrics["max_drawdown"] > 0
+    assert metrics["brier_score"] is None  # Evidence quality is not a probability.
+    assert metrics["max_drawdown"] is None
     assert metrics["reversal_count"] == 1
+
+
+def test_direction_hit_uses_gross_price_move_not_assumed_cost() -> None:
+    metrics = ShadowValidationService._metrics(
+        [_row(0, mode="shadow", direction="LONG", return_value="-0.0005")]
+    )
+    assert metrics["direction_hit_rate"] == 1
+    assert metrics["net_expected_return"] == -0.0005

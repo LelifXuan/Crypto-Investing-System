@@ -1,4 +1,5 @@
 """Execute real renderer helpers against mismatched detection/chart windows."""
+
 import subprocess
 from pathlib import Path
 
@@ -8,14 +9,17 @@ def test_geometry_uses_candle_time_before_detection_index():
         encoding="utf-8"
     )
     helpers = source[
-        source.index("function normalizeTs("):
-        source.index("function shouldExtendToLatest(")
+        source.index("function normalizeTs(") : source.index("function shouldExtendToLatest(")
     ]
     viewport = source[
-        source.index("function visibleGeometryForViewport("):
-        source.index("function legendAvailability(")
+        source.index("function visibleGeometryForViewport(") : source.index(
+            "function legendAvailability("
+        )
     ]
-    script = helpers + viewport + r"""
+    script = (
+        helpers
+        + viewport
+        + r"""
 const assert = require('node:assert/strict');
 for (const days of [7, 1, 1/6]) {
   const start = Date.UTC(2026, 0, 1);
@@ -35,4 +39,5 @@ for (const days of [7, 1, 1/6]) {
   assert.equal(localIndexForPoint({index:7},candles,4),3);
 }
 """
+    )
     subprocess.run(["node", "-e", script], check=True, capture_output=True, text=True)

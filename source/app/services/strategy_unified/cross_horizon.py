@@ -24,17 +24,39 @@ UTC = timezone.utc
 
 class CrossHorizonSynthesisEngine:
     def build_horizon_views(self, nodes: Sequence[TimeframeNode]) -> dict[str, HorizonView]:
-        strategic = self._view("strategic", "战略方向", "1Y-3Y", [n for n in nodes if n.timeframe in STRATEGIC_WEIGHTS], STRATEGIC_WEIGHTS)
-        tactical = self._view("tactical", "战术方向", "1W-8W", [n for n in nodes if n.timeframe in TACTICAL_WEIGHTS], TACTICAL_WEIGHTS)
-        execution = self._view("execution", "执行触发", "1D-5D", [n for n in nodes if n.timeframe in EXECUTION_WEIGHTS], EXECUTION_WEIGHTS)
+        strategic = self._view(
+            "strategic",
+            "战略方向",
+            "1Y-3Y",
+            [n for n in nodes if n.timeframe in STRATEGIC_WEIGHTS],
+            STRATEGIC_WEIGHTS,
+        )
+        tactical = self._view(
+            "tactical",
+            "战术方向",
+            "1W-8W",
+            [n for n in nodes if n.timeframe in TACTICAL_WEIGHTS],
+            TACTICAL_WEIGHTS,
+        )
+        execution = self._view(
+            "execution",
+            "执行触发",
+            "1D-5D",
+            [n for n in nodes if n.timeframe in EXECUTION_WEIGHTS],
+            EXECUTION_WEIGHTS,
+        )
         if execution.direction == "LONG":
             execution.direction = "WAIT_LONG_TRIGGER"
             execution.state = "EXECUTION_WAIT_LONG_TRIGGER"
-            execution.instruction = "执行层等待多头触发；1H/15M 只用于突破回踩、支撑反转与追价过滤。"
+            execution.instruction = (
+                "执行层等待多头触发；1H/15M 只用于突破回踩、支撑反转与追价过滤。"
+            )
         elif execution.direction == "SHORT":
             execution.direction = "WAIT_SHORT_TRIGGER"
             execution.state = "EXECUTION_WAIT_SHORT_TRIGGER"
-            execution.instruction = "执行层等待空头触发；1H/15M 只用于反抽失败、破位确认与追空过滤。"
+            execution.instruction = (
+                "执行层等待空头触发；1H/15M 只用于反抽失败、破位确认与追空过滤。"
+            )
         else:
             execution.direction = "WAIT"
             execution.state = "EXECUTION_WAIT"
@@ -49,7 +71,11 @@ class CrossHorizonSynthesisEngine:
         strategic = horizon_views["strategic"]
         tactical = horizon_views["tactical"]
         execution = horizon_views["execution"]
-        conflict = strategic.direction in {"LONG", "SHORT"} and tactical.direction in {"LONG", "SHORT"} and strategic.direction != tactical.direction
+        conflict = (
+            strategic.direction in {"LONG", "SHORT"}
+            and tactical.direction in {"LONG", "SHORT"}
+            and strategic.direction != tactical.direction
+        )
         if conflict:
             position_cap = "reduced"
             allowed_sides = [strategic.direction, tactical.direction]
@@ -87,7 +113,9 @@ class CrossHorizonSynthesisEngine:
         execution: HorizonView,
         nodes: Sequence[TimeframeNode],
     ) -> list[str]:
-        direction = self._active_direction(execution.direction, tactical.direction, strategic.direction)
+        direction = self._active_direction(
+            execution.direction, tactical.direction, strategic.direction
+        )
         h1 = self._node(nodes, "1h")
         h4 = self._node(nodes, "4h")
         daily = self._node(nodes, "1d")
@@ -104,7 +132,9 @@ class CrossHorizonSynthesisEngine:
         execution: HorizonView,
         nodes: Sequence[TimeframeNode],
     ) -> list[str]:
-        direction = self._active_direction(execution.direction, tactical.direction, strategic.direction)
+        direction = self._active_direction(
+            execution.direction, tactical.direction, strategic.direction
+        )
         opposite = "SHORT" if direction == "LONG" else "LONG"
         h1 = self._node(nodes, "1h")
         h4 = self._node(nodes, "4h")
@@ -228,9 +258,13 @@ class CrossHorizonSynthesisEngine:
     ) -> dict[str, Any]:
         strategic = horizon_views["strategic"]
         tactical = horizon_views["tactical"]
-        if any(item["severity"] == "blocker" and item["category"] == "event" for item in risk_alerts):
+        if any(
+            item["severity"] == "blocker" and item["category"] == "event" for item in risk_alerts
+        ):
             code = "EVENT_LOCKED"
-        elif any(item["severity"] == "blocker" and item["category"] == "data" for item in risk_alerts):
+        elif any(
+            item["severity"] == "blocker" and item["category"] == "data" for item in risk_alerts
+        ):
             code = "DATA_DEGRADED"
         elif any(item["severity"] == "blocker" for item in risk_alerts):
             code = "RISK_OFF"
@@ -264,16 +298,27 @@ class CrossHorizonSynthesisEngine:
             "DATA_DEGRADED": "关键数据缺失或过期，策略权限下调，禁止输出强执行计划。",
             "RISK_OFF": "风险门禁触发，暂停新交易计划。",
         }
-        permission = "no_trade" if code in {"EVENT_LOCKED", "DATA_DEGRADED", "RISK_OFF"} or governance.position_cap == "no_trade" else "conditional"
+        permission = (
+            "no_trade"
+            if code in {"EVENT_LOCKED", "DATA_DEGRADED", "RISK_OFF"}
+            or governance.position_cap == "no_trade"
+            else "conditional"
+        )
         if code == "RANGE_NO_EDGE":
             permission = "observe"
-        risk_level = "high" if permission == "no_trade" else "medium" if governance.position_cap == "reduced" else "low"
-        current_price = next((node.current_price for node in nodes if node.current_price is not None), None)
+        risk_level = (
+            "high"
+            if permission == "no_trade"
+            else "medium"
+            if governance.position_cap == "reduced"
+            else "low"
+        )
+        current_price = next(
+            (node.current_price for node in nodes if node.current_price is not None), None
+        )
         range_classification = RangeClassification()
         if code == "RANGE_NO_EDGE":
-            direction_nodes = [
-                node for node in nodes if node.timeframe in {"1d", "4h"}
-            ]
+            direction_nodes = [node for node in nodes if node.timeframe in {"1d", "4h"}]
             range_classification = classify_range(
                 regime="range",
                 long_score=sum(node.long_score for node in direction_nodes),

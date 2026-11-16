@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from automatic_read_support import wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_analysis_workbench import capture_errors
 from test_command_palette_browser_contract import fixture_api
@@ -56,9 +57,7 @@ def structure_payload(*, score=62):
         "renderable": True,
         "display_range": {"start_index": 80, "start_time": at(80), "end_index": 220},
         "region": {
-            "polygon_points": [
-                point(80, 110), point(220, 110), point(220, 130), point(80, 130)
-            ],
+            "polygon_points": [point(80, 110), point(220, 110), point(220, 130), point(80, 130)],
             "fill_token": "patternNeutral",
             "fill_alpha": 0.12,
         },
@@ -140,7 +139,15 @@ def install_structure_fixture(page, state):
     def route_api(route):
         if "/structure/tab/bundle" in route.request.url:
             state["reads"] = state.get("reads", 0) + 1
-            _json(route, structure_payload(score=state.get("score", 62)))
+            payload = structure_payload(score=state.get("score", 62))
+            payload["snapshot"]["snapshot_version"] = state.get("version", "fixture-v1")
+            payload["snapshot"]["overall"]["meaning"] = state.get("meaning", "已发布结构摘要")
+            explanation = payload["snapshot"]["classic_patterns"]["primary"]["explanation"]
+            if not state.get("without_pattern_evidence"):
+                explanation["evidence"] = [state.get("meaning", "已发布矩形证据")]
+            if state.get("without_pattern_explanation"):
+                payload["snapshot"]["classic_patterns"]["primary"].pop("explanation")
+            _json(route, payload)
         elif "/structure/tab/refresh" in route.request.url:
             state["refreshes"] = state.get("refreshes", 0) + 1
             _json(route, {"refreshed": True})
@@ -184,17 +191,33 @@ def test_structure_filters_and_refresh_keep_primary_workspace():
 
         page.locator('[data-dropdown-id="structure-system"]').click()
         page.get_by_role("option", name="摆动结构", exact=True).click()
-        expect(page.locator('[data-dropdown-id="structure-system"]')).to_contain_text(
-            "摆动结构"
-        )
+        expect(page.locator('[data-dropdown-id="structure-system"]')).to_contain_text("摆动结构")
         expect(page.locator(".structure-chart-svg")).to_be_visible()
 
         state["score"] = 75
-        page.locator("#structure-refresh").click()
-        expect(page.locator(".structure-summary-card")).to_contain_text("75")
+        state.update(version="fixture-v2", meaning="刷新后发布的结构摘要")
+        wake_reader(page)
+        expect(page.locator(".structure-summary-card")).to_contain_text("刷新后发布的结构摘要")
+        expect(page.locator("#structure-chart-panel")).to_have_attribute(
+            "data-snapshot-version", "fixture-v2"
+        )
         assert page.locator("#structure-inspector").count() == 0
         assert state["reads"] >= 2
         assert errors == []
+        browser.close()
+
+
+@pytest.mark.parametrize("missing", ["without_pattern_evidence", "without_pattern_explanation"])
+def test_primary_shape_without_explanation_is_not_reported_as_absent(missing):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_structure_fixture(page, {missing: True})
+        page.goto(f"{BASE_URL}/structure-page")
+        card = page.locator(".structure-system-merge").nth(1)
+        expect(card).to_contain_text("矩形区间")
+        expect(card).to_contain_text("详细依据尚未收录")
+        expect(card).not_to_contain_text("没有通过筛选")
         browser.close()
 
 

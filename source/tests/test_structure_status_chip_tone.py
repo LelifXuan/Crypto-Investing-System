@@ -4,6 +4,7 @@ The right-side system cards (摆动结构 / 经典图形 / 成交量·市场轮�
 show a '已确认' chip. We want its background to follow the system's
 direction (偏多 / 偏空) so users can read the verdict at a glance.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -35,9 +36,7 @@ def test_chip_tone_for_direction_maps_bullish_variants() -> None:
     assert "chip-bearish" in body, (
         "chipToneForDirection must map bearish / weak_bearish to chip-bearish"
     )
-    assert "chip-neutral" in body, (
-        "chipToneForDirection must fall back to chip-neutral"
-    )
+    assert "chip-neutral" in body, "chipToneForDirection must fall back to chip-neutral"
 
 
 def test_system_card_invokes_chip_tone() -> None:
@@ -45,7 +44,7 @@ def test_system_card_invokes_chip_tone() -> None:
     source = _read()
     # The system tile renders `statusChip(labelFor(...))` — assert the
     # call now also passes a class derived from the system direction.
-    assert "chipToneForDirection(system.direction" in source, (
-        "system tile must derive its chip class from system.direction via "
-        "chipToneForDirection()"
-    )
+    assert "chipToneForDirection(direction)" in source
+    # Classic explanations follow the screened main shape; other groups keep
+    # their own direction. A legacy candidate must not colour the main shape.
+    assert "mainShape?.direction_bias : system.direction || system.bias" in source

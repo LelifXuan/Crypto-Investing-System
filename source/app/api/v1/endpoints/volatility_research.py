@@ -69,9 +69,7 @@ async def latest_volatility_research_snapshot(
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> VolatilityResearchSnapshotRead:
     repository = MarketRepository(session)
-    snapshot = await VolatilityResearchService(repository).latest_snapshot(
-        instrument_id, timeframe
-    )
+    snapshot = await VolatilityResearchService(repository).latest_snapshot(instrument_id, timeframe)
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

@@ -109,8 +109,7 @@ def normalize_direction_metrics(
 
     if scale not in {"signed", "legacy_0_100"}:
         raise ValueError(
-            "normalize_direction_metrics: scale must be 'signed' or 'legacy_0_100',"
-            f" got {scale!r}"
+            f"normalize_direction_metrics: scale must be 'signed' or 'legacy_0_100', got {scale!r}"
         )
     if scale == "signed":
         default_score = 0.0
@@ -374,8 +373,22 @@ def evaluate_setup_lifecycle(
             "moved_atr": round(moved_atr, 4),
         }
 
+    last_state = setup.get("last_lifecycle_state") or "SETUP_DETECTED"
+    minimum_rr = to_float(thresholds.get("min_rr_trade"), 1.5)
+    # levels.rr1 is rounded for display; threshold comparisons use the
+    # unrounded frozen prices so 1.49996 cannot round up into permission.
+    frozen_rr = abs(tp1 - entry) / abs(entry - stop)
+    if str(last_state).endswith("TRIGGERED") and frozen_rr < minimum_rr:
+        return {
+            "state": "WAIT_PULLBACK_CONFIRMATION",
+            "reason": "冻结计划的风险收益比低于当前最低要求",
+            "is_terminal": False,
+            "levels": levels,
+            "moved_r": round(moved_r, 4),
+            "moved_atr": round(moved_atr, 4),
+        }
     return {
-        "state": setup.get("last_lifecycle_state") or "SETUP_DETECTED",
+        "state": last_state,
         "reason": "setup remains active",
         "is_terminal": False,
         "levels": levels,
@@ -425,6 +438,16 @@ def evaluate_strong_trend_follow(
     atr = max(to_float(snapshot.get("atr_14"), price * 0.02), price * 0.002, 1e-9)
     adx = clamp(snapshot.get("adx_14"))
     atr_expansion = clamp(snapshot.get("atr_expansion_score"))
+    suffix = "" if side == "long" else "_bearish"
+    momentum_keys = [f"momentum_{scale}{suffix}" for scale in ("short", "mid", "long")]
+    momentum_missing = snapshot.get("momentum_evidence") is not None and any(
+        snapshot.get(key) is None for key in momentum_keys
+    )
+    momentum = (
+        None
+        if momentum_missing
+        else clamp(max(to_float(snapshot.get(key), 50.0) for key in momentum_keys))
+    )
     if side == "long":
         trend_ok = (
             to_float(snapshot.get("ema_20")) >= to_float(snapshot.get("ema_50"))
@@ -432,13 +455,6 @@ def evaluate_strong_trend_follow(
         )
         breakout = bool(
             snapshot.get("breakout_up") or snapshot.get("levels", {}).get("breakout_up")
-        )
-        momentum = clamp(
-            max(
-                snapshot.get("momentum_short", 50.0),
-                snapshot.get("momentum_mid", 50.0),
-                snapshot.get("momentum_long", 50.0),
-            )
         )
         flow = clamp(
             max(
@@ -456,13 +472,6 @@ def evaluate_strong_trend_follow(
         )
         breakout = bool(
             snapshot.get("breakout_down") or snapshot.get("levels", {}).get("breakout_down")
-        )
-        momentum = clamp(
-            max(
-                snapshot.get("momentum_short_bearish", 50.0),
-                snapshot.get("momentum_mid_bearish", 50.0),
-                snapshot.get("momentum_long_bearish", 50.0),
-            )
         )
         flow = clamp(
             max(
@@ -487,9 +496,9 @@ def evaluate_strong_trend_follow(
         ).to_dict(),
         GateDiagnostic(
             "strong_trend_momentum",
-            "pass" if momentum >= momentum_min else "fail",
-            "动量强度",
-            round(momentum, 2),
+            "missing" if momentum is None else "pass" if momentum >= momentum_min else "fail",
+            "动量历史不足" if momentum is None else "动量强度",
+            round(momentum, 2) if momentum is not None else None,
             momentum_min,
         ).to_dict(),
         GateDiagnostic(
@@ -519,6 +528,7 @@ def evaluate_strong_trend_follow(
     strong = (
         adx >= adx_min
         and trend_ok
+        and momentum is not None
         and momentum >= momentum_min
         and atr_expansion >= atr_expansion_min
     )
@@ -551,11 +561,37 @@ def evaluate_strong_trend_follow(
 
 
 def apply_lifecycle_to_decision(
-    decision: dict[str, Any], setup: dict[str, Any], lifecycle: dict[str, Any]
+    decision: dict[str, Any],
+    setup: dict[str, Any],
+    lifecycle: dict[str, Any],
+    config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     output = dict(decision)
     state = lifecycle.get("state") or output.get("strategy_state")
+    current_permission = str(output.get("strategy_permission") or "observe_only")
     side = setup.get("direction") or output.get("strategy_bias") or "neutral"
+    current_bias = output.get("strategy_bias")
+    if current_bias and side != current_bias:
+        # A prior plan cannot replace an opposite or risk-off current decision.
+        output["setup_lifecycle"] = lifecycle
+        output["historical_setup"] = setup
+        output["active_setup"] = None
+        return output
+    # A frozen plan supplies historical levels, not permission to bypass the
+    # current strategy's trigger and risk/reward gates.
+    if str(state).endswith("TRIGGERED") and current_permission != "allow":
+        state = output.get("strategy_state") or "OBSERVE"
+    state_permission = ((config or {}).get("state_permissions") or {}).get(state)
+    ranks = {"blocked": 0, "observe_only": 1, "conditional": 2, "allow": 3}
+    if state_permission in ranks and current_permission in ranks:
+        permission = min((current_permission, state_permission), key=ranks.get)
+        output["strategy_permission"] = permission
+        output["strategy_permission_label"] = {
+            "blocked": "禁止交易",
+            "observe_only": "仅观察",
+            "conditional": "条件允许",
+            "allow": "允许执行",
+        }[permission]
     output["strategy_state"] = state
     output["strategy_state_label"] = state
     output["strategy_bias"] = side

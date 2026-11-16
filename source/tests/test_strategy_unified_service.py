@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.strategy_signal.rule_version import UNIFIED_MODEL_VERSION
+
 
 def _context(timeframe: str, *, event_status: str = "normal") -> SimpleNamespace:
     return SimpleNamespace(
@@ -239,19 +241,16 @@ async def test_unified_loader_cold_read_does_not_compute_missing_strategy_bundle
         FakeStrategyService,
     )
 
-    payload = await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy(
-        "btc-usdt-perp"
-    )
+    from app.services.strategy_signal.errors import StrategyInputUnavailable
 
-    assert payload["refresh_state"] == "computed_with_context_fallback"
-    assert all(
-        node["raw_status"]["cache_state"] == "context_fallback"
-        for node in payload["timeframe_stack"]
-    )
+    with pytest.raises(StrategyInputUnavailable, match="strategy_bundle_unavailable"):
+        await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy("btc-usdt-perp")
 
 
 @pytest.mark.asyncio
-async def test_unified_strategy_uses_market_context_when_legacy_bundle_missing(monkeypatch) -> None:
+async def test_unified_strategy_does_not_replace_missing_bundle_with_context_scores(
+    monkeypatch,
+) -> None:
     from app.services.strategy_unified.unified_service import UnifiedStrategyService
 
     class FakeContextBuilder:
@@ -305,24 +304,14 @@ async def test_unified_strategy_uses_market_context_when_legacy_bundle_missing(m
         FakeStrategyService,
     )
 
-    payload = await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy(
-        "btc-usdt-perp"
-    )
+    from app.services.strategy_signal.errors import StrategyInputUnavailable
 
-    assert payload["unified_state"]["code"] == "STRATEGIC_LONG_TACTICAL_SHORT"
-    assert payload["unified_state"]["permission"] == "no_trade"
-    assert payload["trade_decision"]["status"] == "INVALID_PLAN_LEVELS"
-    assert all(
-        "MarketContextBuilder" in node["source_modules"] for node in payload["timeframe_stack"]
-    )
-    assert all(
-        node["raw_status"]["cache_state"] == "context_fallback"
-        for node in payload["timeframe_stack"]
-    )
+    with pytest.raises(StrategyInputUnavailable, match="strategy_bundle_unavailable"):
+        await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy("btc-usdt-perp")
 
 
 @pytest.mark.asyncio
-async def test_force_unified_strategy_preserves_usable_cache_when_recompute_fails(
+async def test_force_unified_strategy_aborts_when_recompute_fails(
     monkeypatch,
 ) -> None:
     from app.services.strategy_unified.unified_service import UnifiedStrategyService
@@ -355,15 +344,13 @@ async def test_force_unified_strategy_preserves_usable_cache_when_recompute_fail
         FakeStrategyService,
     )
 
-    payload = await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy(
-        "btc-usdt-perp",
-        force=True,
-    )
-
-    assert payload["refresh_state"] == "requested"
-    assert payload["unified_state"]["code"] != "DATA_DEGRADED"
-    assert all(node["raw_status"]["cache_state"] == "fresh" for node in payload["timeframe_stack"])
-    assert all(node["long_score"] == 65 for node in payload["timeframe_stack"])
+    # The job owns the transaction; it must fail rather than publish a mix of
+    # old cached horizons and a partially completed recomputation.
+    with pytest.raises(RuntimeError, match="upstream recompute failed"):
+        await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy(
+            "btc-usdt-perp",
+            force=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -397,7 +384,7 @@ async def test_unified_strategy_builds_short_term_short_long_term_long(monkeypat
                 "1w": (76, 32),
                 "1d": (35, 74),
                 "4h": (32, 78),
-                "1h": (42, 62),
+                "1h": (47, 55),
                 "15m": (48, 56),
             }
             long_score, short_score = scores[timeframe]
@@ -435,7 +422,7 @@ async def test_unified_strategy_builds_short_term_short_long_term_long(monkeypat
     assert payload["unified_state"]["label"] == "短空长多"
     assert payload["unified_state"]["risk_level"] in {"low", "medium", "high"}
     assert payload["unified_state"]["next_check_time"]
-    assert payload["active_model_version"] == "legacy-cross-horizon-v2"
+    assert payload["active_model_version"] == UNIFIED_MODEL_VERSION
     assert payload["candidate_model_version"] == "auditable-rules-v3-shadow"
     assert payload["shadow_evaluation"]["affects_active_decision"] is False
     assert payload["direction_resolution"]["evaluation_mode"] == "shadow"
@@ -557,7 +544,9 @@ async def test_unified_strategy_builds_short_term_short_long_term_long(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_unified_strategy_marks_data_degraded_when_core_cycles_missing(monkeypatch) -> None:
+async def test_unified_strategy_reports_unavailability_when_core_cycles_missing(
+    monkeypatch,
+) -> None:
     from app.services.strategy_unified.unified_service import UnifiedStrategyService
 
     class FakeContextBuilder:
@@ -592,19 +581,10 @@ async def test_unified_strategy_marks_data_degraded_when_core_cycles_missing(mon
         FakeStrategyService,
     )
 
-    payload = await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy(
-        "btc-usdt-perp"
-    )
+    from app.services.strategy_signal.errors import StrategyInputUnavailable
 
-    assert payload["unified_state"]["code"] == "DATA_DEGRADED"
-    assert payload["unified_state"]["permission"] == "no_trade"
-    assert any(
-        item["category"] == "data"
-        and item["label"]
-        and item["action"]
-        and item["affected_horizons"]
-        for item in payload["risk_alerts"]
-    )
+    with pytest.raises(StrategyInputUnavailable, match="strategy_bundle_unavailable"):
+        await UnifiedStrategyService(SimpleNamespace()).build_unified_strategy("btc-usdt-perp")
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.refresh import RefreshReceipt
+
 
 class StrategyPositionInput(BaseModel):
     side: str = Field(default="flat")
@@ -75,7 +77,7 @@ class StrategyDecisionRead(BaseModel):
     risk_score: float
     data_quality_score: float
     conflict_score: float = 0.0
-    components: dict[str, float] = Field(default_factory=dict)
+    components: dict[str, float | None] = Field(default_factory=dict)
     risk_reward: dict[str, Any] = Field(default_factory=dict)
     long_plan: StrategyPlanRead
     short_plan: StrategyPlanRead
@@ -102,6 +104,12 @@ class StrategyBundleRead(BaseModel):
     status: str = "ready"
     cache_state: str = "fresh"
     status_message: str = "策略信号已就绪"
+    rule_version_state: str | None = Field(
+        default=None, description="Historical rules are read-only and cannot be saved as current."
+    )
+    historical_decision: dict[str, Any] | None = Field(
+        default=None, description="Original prior-rule decision, for historical review only."
+    )
     refresh_enqueued: bool = False
     snapshot_at: datetime | None = None
     data_ts: datetime | None = None
@@ -130,12 +138,39 @@ class StrategySnapshotSaveRead(BaseModel):
     payload: StrategyBundleRead
 
 
+class StrategyReviewSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    statistics_version: str
+    metrics_scope: str
+    sample_status: str
+    total_signals: int
+    closed_signals: int
+    active_signals: int
+    pending_signals: int
+    insufficient_data_signals: int
+    ambiguous_signals: int
+    unverified_signals: int
+    unknown_outcome_signals: int
+    tp1_hit_rate: float | None
+    stop_hit_rate: float | None
+    expectation_match_rate: float | None
+    avg_mfe: float | None
+    avg_mae: float | None
+
+
 class StrategyReviewRead(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     instrument_id: str | None = None
     timeframe: str | None = None
     generated_at: datetime
+    refresh_job: RefreshReceipt | None = Field(
+        default=None,
+        description="Tracked background update; read the review again after it finishes.",
+    )
+    summary: StrategyReviewSummary | None = None
+    review_warnings: list[str] = Field(default_factory=list)
     total_signals: int = 0
     total_decisions: int = 0
     state_counts: dict[str, Any] = Field(default_factory=dict)

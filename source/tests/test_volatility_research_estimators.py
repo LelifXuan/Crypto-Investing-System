@@ -101,14 +101,18 @@ class _FakeHttp:
         assert provider.key == "deribit_dvol"
         assert endpoint.params["currency"] == "BTC"
         assert kwargs["decimal_json"] is True
-        return {
-            "result": {
-                "data": [
-                    [1724457600000, 50.1, 51.2, 49.8, 50.7],
-                    [1724461200000, None, 52, 50, 51],
-                ]
-            }
-        }, 12.5, 200
+        return (
+            {
+                "result": {
+                    "data": [
+                        [1724457600000, 50.1, 51.2, 49.8, 50.7],
+                        [1724461200000, None, 52, 50, 51],
+                    ]
+                }
+            },
+            12.5,
+            200,
+        )
 
     def record_success(self, provider: str, latency_ms: float) -> None:
         self.success = provider, latency_ms
@@ -117,9 +121,7 @@ class _FakeHttp:
 @pytest.mark.asyncio
 async def test_deribit_dvol_adapter_preserves_decimal_and_timestamp() -> None:
     http = _FakeHttp()
-    rows = await DeribitDvolClient(http=http).fetch(
-        start_ms=1724457600000, end_ms=1724461200000
-    )
+    rows = await DeribitDvolClient(http=http).fetch(start_ms=1724457600000, end_ms=1724461200000)
     assert len(rows) == 1
     assert rows[0].close == Decimal("50.7")
     assert rows[0].timestamp.tzinfo is UTC
@@ -131,14 +133,18 @@ class _FakeVolmexHttp(_FakeHttp):
         assert provider.key == "volmex"
         assert endpoint.params["symbol"] == "BVIV"
         assert kwargs["decimal_json"] is True
-        return {
-            "s": "ok",
-            "t": [1724457600, 1724461200],
-            "o": [50.1, None],
-            "h": [51.2, 52.0],
-            "l": [49.8, 50.0],
-            "c": [50.7, 51.0],
-        }, 10.0, 200
+        return (
+            {
+                "s": "ok",
+                "t": [1724457600, 1724461200],
+                "o": [50.1, None],
+                "h": [51.2, 52.0],
+                "l": [49.8, 50.0],
+                "c": [50.7, 51.0],
+            },
+            10.0,
+            200,
+        )
 
 
 @pytest.mark.asyncio

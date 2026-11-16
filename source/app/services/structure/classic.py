@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -19,8 +21,7 @@ from .common import (
 )
 
 UTC = timezone.utc
-CLASSIC_PATTERN_CONTRACT_VERSION = "classic-pattern-region-v1"
-MAX_CLASSIC_PROJECTION_BARS = 6
+CLASSIC_PATTERN_CONTRACT_VERSION = "classic-pattern-region-v2"
 MAX_SECONDARY_CLASSIC_PATTERNS = 3
 MIN_TOTAL_TOUCHES = 4
 PRIMARY_FILL_ALPHA = 0.12
@@ -109,16 +110,23 @@ def linear_fit(points: list[Pivot]) -> tuple[float, float, float]:
     slope = num / den if den != 0 else 0.0
     intercept = mean_y - slope * mean_x
     errors = [
-        abs(y - (slope * x + intercept)) / max(abs(y), 0.0001) for x, y in zip(xs, ys, strict=True)
+        abs(y - (slope * x + intercept)) / (abs(y) or 1.0) for x, y in zip(xs, ys, strict=True)
     ]
     mean_error = sum(errors) / n
     return slope, intercept, mean_error
 
 
 def detect_classic_patterns(
-    candles: list, pivots: list[Pivot], *, max_candidates: int = 4
+    candles: list, pivots: list[Pivot], *, max_candidates: int = 4, multiscale_channels: bool = True
 ) -> list[dict]:
     if len(candles) < 40 or len(pivots) < 4:
+        return []
+    if any(
+        not isfinite(to_float(getattr(candle, key, None)))
+        or to_float(getattr(candle, key, None)) <= 0
+        for candle in candles
+        for key in ("high", "low", "close")
+    ):
         return []
     highs = [p for p in pivots if p.kind == "high"]
     lows = [p for p in pivots if p.kind == "low"]
@@ -129,7 +137,11 @@ def detect_classic_patterns(
         lambda: detect_rectangles(candles, highs, lows),
         lambda: detect_triangles(candles, highs, lows),
         lambda: detect_wedges(candles, highs, lows),
-        lambda: detect_channels(candles, highs, lows),
+        lambda: (
+            detect_channels(candles, highs, lows)
+            if multiscale_channels
+            else _detect_channel_fit(candles, highs, lows)
+        ),
         lambda: detect_double_top_bottom(candles, highs, lows),
     ]
     all_candidates: list[dict] = []
@@ -191,10 +203,10 @@ def _make_region_geometry(
     }
     fill_token = fill_map.get(pattern_type, "patternNeutral")
     points_json = [
-        {"index": x1, "time": ts_for(x1), "price": round(y1, 2)},
-        {"index": x2, "time": ts_for(x2), "price": round(y2, 2)},
-        {"index": x3, "time": ts_for(x3), "price": round(y3, 2)},
-        {"index": x4, "time": ts_for(x4), "price": round(y4, 2)},
+        {"index": x1, "time": ts_for(x1), "price": y1},
+        {"index": x2, "time": ts_for(x2), "price": y2},
+        {"index": x3, "time": ts_for(x3), "price": y3},
+        {"index": x4, "time": ts_for(x4), "price": y4},
     ]
     return {
         "system": "classic",
@@ -243,8 +255,13 @@ def _touch_score(points: list[Pivot]) -> float:
     return round(min((upper + lower) / 6.0, 1.0), 4)
 
 
-def _normalized_slope(slope: float, avg_price: float) -> float:
-    return slope / max(abs(avg_price), 1.0)
+def _normalized_slope(slope: float, avg_price: float, span: int) -> float:
+    """End-to-end relative drift; compare a price fraction with a price fraction.
+
+    A dollar-per-bar slope cannot be compared with a percentage tolerance.
+    Using the observed span also avoids calling a long, slowly rising band flat.
+    """
+    return slope * max(span, 1) / (abs(avg_price) or 1.0)
 
 
 def detect_rectangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[dict]:
@@ -268,7 +285,16 @@ def detect_rectangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> l
 
         resistance = sum(p.price for p in hs) / len(hs)
         support = sum(p.price for p in ls) / len(ls)
-        avg_price = max((resistance + support) / 2, 1.0)
+        avg_price = (resistance + support) / 2 or 1.0
+
+        span = max(hs[-1].index, ls[-1].index) - min(hs[0].index, ls[0].index)
+        # A box requires two approximately horizontal boundaries, rather than
+        # merely a small cluster of rising highs/lows around their mean prices.
+        if any(
+            abs(_normalized_slope(linear_fit(points)[0], avg_price, span)) > tol * 0.3
+            for points in (hs, ls)
+        ):
+            continue
 
         high_range = (max(p.price for p in hs) - min(p.price for p in hs)) / avg_price
         low_range = (max(p.price for p in ls) - min(p.price for p in ls)) / avg_price
@@ -289,26 +315,47 @@ def detect_rectangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> l
             best_breakout_score = breakout_score
             if last_close > resistance:
                 best = {
-                    "hs": hs, "ls": ls, "resistance": resistance, "support": support,
-                    "pattern_type": "rectangle_breakout", "display_name": "矩形突破",
-                    "status": "confirmed", "bias": "bullish", "direction_score": 0.58,
-                    "confidence_val": 0.72, "quality_val": 0.72,
+                    "hs": hs,
+                    "ls": ls,
+                    "resistance": resistance,
+                    "support": support,
+                    "pattern_type": "rectangle_breakout",
+                    "display_name": "矩形突破",
+                    "status": "confirmed",
+                    "bias": "bullish",
+                    "direction_score": 0.58,
+                    "confidence_val": 0.72,
+                    "quality_val": 0.72,
                     "reasons": ["价格向上突破矩形整理区间上沿。"],
                 }
             elif last_close < support:
                 best = {
-                    "hs": hs, "ls": ls, "resistance": resistance, "support": support,
-                    "pattern_type": "rectangle_breakdown", "display_name": "矩形跌破",
-                    "status": "confirmed", "bias": "bearish", "direction_score": -0.58,
-                    "confidence_val": 0.72, "quality_val": 0.72,
+                    "hs": hs,
+                    "ls": ls,
+                    "resistance": resistance,
+                    "support": support,
+                    "pattern_type": "rectangle_breakdown",
+                    "display_name": "矩形跌破",
+                    "status": "confirmed",
+                    "bias": "bearish",
+                    "direction_score": -0.58,
+                    "confidence_val": 0.72,
+                    "quality_val": 0.72,
                     "reasons": ["价格向下跌破矩形整理区间下沿。"],
                 }
             else:
                 best = {
-                    "hs": hs, "ls": ls, "resistance": resistance, "support": support,
-                    "pattern_type": "rectangle_range", "display_name": "矩形整理",
-                    "status": "candidate", "bias": "neutral", "direction_score": 0.0,
-                    "confidence_val": 0.48, "quality_val": 0.55,
+                    "hs": hs,
+                    "ls": ls,
+                    "resistance": resistance,
+                    "support": support,
+                    "pattern_type": "rectangle_range",
+                    "display_name": "矩形整理",
+                    "status": "candidate",
+                    "bias": "neutral",
+                    "direction_score": 0.0,
+                    "confidence_val": 0.48,
+                    "quality_val": 0.55,
                     "reasons": ["价格在矩形箱体内运行，关注突破方向。"],
                 }
 
@@ -329,7 +376,7 @@ def detect_rectangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> l
     reasons = best["reasons"]
 
     # Recompute high_range and low_range for the selected window
-    avg_price = max((resistance + support) / 2, 1.0)
+    avg_price = (resistance + support) / 2 or 1.0
     high_range = (max(p.price for p in hs) - min(p.price for p in hs)) / avg_price
     low_range = (max(p.price for p in ls) - min(p.price for p in ls)) / avg_price
 
@@ -441,10 +488,14 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
     if max_err > tol * 2.0:
         return results
 
-    upper_flat = abs(upper_slope) < tol * 0.3
-    lower_flat = abs(lower_slope) < tol * 0.3
-    upper_falling = upper_slope < -tol * 0.2
-    lower_rising = lower_slope > tol * 0.2
+    span = max(hs[-1].index, ls[-1].index) - min(hs[0].index, ls[0].index)
+    avg_price = sum(p.price for p in hs + ls) / len(hs + ls)
+    upper_drift = _normalized_slope(upper_slope, avg_price, span)
+    lower_drift = _normalized_slope(lower_slope, avg_price, span)
+    upper_flat = abs(upper_drift) < tol * 0.3
+    lower_flat = abs(lower_drift) < tol * 0.3
+    upper_falling = upper_drift < -tol * 0.2
+    lower_rising = lower_drift > tol * 0.2
 
     if upper_flat and lower_rising:
         pattern_type = "ascending_triangle"
@@ -468,8 +519,8 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
     lower_left_price = lower_intercept + lower_slope * left_idx
     lower_right_price = lower_intercept + lower_slope * right_idx
 
-    resistance_line_price = upper_intercept + upper_slope * hs[-1].index
-    support_line_price = lower_intercept + lower_slope * ls[-1].index
+    resistance_line_price = upper_intercept + upper_slope * (len(candles) - 1)
+    support_line_price = lower_intercept + lower_slope * (len(candles) - 1)
 
     all_points = list(hs) + list(ls)
 
@@ -488,11 +539,22 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
             "收盘跌破支撑线，形态确认。" if confirmed else "尚未跌破支撑线，等待放量确认。",
         ]
     else:
-        confirmed = False
-        direction_score = 0.0
+        confirmed = last_close > resistance_line_price or last_close < support_line_price
+        bias = (
+            "bullish"
+            if last_close > resistance_line_price
+            else "bearish"
+            if last_close < support_line_price
+            else "neutral"
+        )
+        direction_score = (0.64 if bias == "bullish" else -0.64) if confirmed else 0.0
         reasons = [
-            "对称三角形：高点和低点同时收敛，等待方向选择。",
-            "尚未突破任何边界，当前作为候选观察。",
+            "对称三角形：高点和低点同时收敛。",
+            "收盘向上越过上边界。"
+            if confirmed and bias == "bullish"
+            else "收盘向下越过下边界。"
+            if confirmed
+            else "尚未突破任何边界，当前作为候选观察。",
         ]
 
     status = "confirmed" if confirmed else "candidate"
@@ -515,8 +577,8 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
         _pt(hs[-1], "三角形上边界", upper_right_price),
     ]
     lower_line_points = [
-        _pt(ls[0], "三角形下边界", lower_left_price),
-        _pt(ls[-1], "三角形下边界", lower_right_price),
+        _point_at_index(candles, left_idx, lower_left_price, "三角形下边界"),
+        _point_at_index(candles, right_idx, lower_right_price, "三角形下边界"),
     ]
 
     geometry = [
@@ -607,8 +669,12 @@ def detect_wedges(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[
     if max_err > tol * 2.0:
         return results
 
-    both_rising = upper_slope > tol * 0.2 and lower_slope > tol * 0.2
-    both_falling = upper_slope < -tol * 0.2 and lower_slope < -tol * 0.2
+    span = max(hs[-1].index, ls[-1].index) - min(hs[0].index, ls[0].index)
+    avg_price = sum(p.price for p in hs + ls) / len(hs + ls)
+    upper_drift = _normalized_slope(upper_slope, avg_price, span)
+    lower_drift = _normalized_slope(lower_slope, avg_price, span)
+    both_rising = upper_drift > tol * 0.2 and lower_drift > tol * 0.2
+    both_falling = upper_drift < -tol * 0.2 and lower_drift < -tol * 0.2
 
     if both_rising and lower_slope > upper_slope * 1.2:
         pattern_type = "rising_wedge"
@@ -631,8 +697,8 @@ def detect_wedges(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[
     all_points = list(hs) + list(ls)
     bar_age = max(p.index for p in all_points)
 
-    resistance_line_price = upper_intercept + upper_slope * hs[-1].index
-    support_line_price = lower_intercept + lower_slope * ls[-1].index
+    resistance_line_price = upper_intercept + upper_slope * (len(candles) - 1)
+    support_line_price = lower_intercept + lower_slope * (len(candles) - 1)
 
     if bias == "bearish":
         confirmed = last_close < support_line_price
@@ -668,8 +734,8 @@ def detect_wedges(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[
         _pt(hs[-1], "楔形上边界", upper_right_price),
     ]
     lower_line_points = [
-        _pt(ls[0], "楔形下边界", lower_left_price),
-        _pt(ls[-1], "楔形下边界", lower_right_price),
+        _point_at_index(candles, left_idx, lower_left_price, "楔形下边界"),
+        _point_at_index(candles, right_idx, lower_right_price, "楔形下边界"),
     ]
 
     geometry = [
@@ -745,8 +811,53 @@ def detect_wedges(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[
 
 
 def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> list[dict]:
+    """Keep distinct channel scales without letting a prior impulse force one fit.
+
+    At most nine recent anchor windows plus the original expanding fit are tested.
+    Existing parallelism, touch, containment and rendering gates still apply.
+    Scale is observed time span, not a promise that one polygon contains another.
+    """
+    legacy = _detect_channel_fit(candles, highs, lows) if len(highs) >= 4 and len(lows) >= 4 else []
+    candidates = list(legacy)
+    for high_count in range(2, min(len(highs), 4) + 1):
+        for low_count in range(2, min(len(lows), 4) + 1):
+            candidates.extend(
+                _detect_channel_fit(candles, highs[-high_count:], lows[-low_count:], expand=False)
+            )
+    valid = [item for item in candidates if _classic_quality_gate(candles, item)["renderable"]]
+    if not valid:
+        return legacy
+
+    def span(item):
+        indices = _candidate_indices(item)
+        return max(indices) - min(indices)
+
+    valid.sort(key=lambda item: (span(item), item["confidence"]), reverse=True)
+    broad = valid[0]
+    broad["channel_scale"] = "broad"
+    result = [broad]
+    upper, lower = broad["levels"]["resistance_line"], broad["levels"]["support_line"]
+    width = max(abs(upper - lower), abs(upper) * 0.008)
+    for item in sorted(
+        valid[1:], key=lambda value: (value["confidence"], -span(value)), reverse=True
+    ):
+        levels = item["levels"]
+        deviation = (
+            max(abs(levels["resistance_line"] - upper), abs(levels["support_line"] - lower)) / width
+        )
+        if item["bias"] != broad["bias"] or span(item) > span(broad) * 0.9 or deviation < 0.10:
+            continue
+        item["channel_scale"] = "local"
+        result.append(item)
+        break
+    return result
+
+
+def _detect_channel_fit(
+    candles: list, highs: list[Pivot], lows: list[Pivot], *, expand: bool = True
+) -> list[dict]:
     results: list[dict] = []
-    if len(highs) < 4 or len(lows) < 4:
+    if len(highs) < 2 or len(lows) < 2:
         return results
 
     # 2026-07-28: walk the pivot window backwards from the most-recent
@@ -765,19 +876,32 @@ def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> lis
     tol = _adaptive_tolerance(candles)
     max_err_threshold = tol * 2.0
 
+    def parallel_over_span(high_points, low_points, upper, lower):
+        # Slopes are price/bar; tolerance is dimensionless. Compare the full
+        # observed drift, not a per-bar gap that shrinks on longer windows.
+        average = sum(p.price for p in high_points + low_points) / (
+            len(high_points) + len(low_points)
+        )
+        span = max(high_points[-1].index, low_points[-1].index) - min(
+            high_points[0].index, low_points[0].index
+        )
+        return _normalized_slope(abs(upper - lower), average, span) <= tol * 0.45
+
     hs = list(initial_hs)
     ls = list(initial_ls)
     # Greedy expansion: for each older high/low pair (one at a time,
     # in reverse chronological order), prepend them and re-fit. If
     # the regression error stays below threshold, keep the expansion.
-    older_highs = list(reversed(highs[:-4]))
-    older_lows = list(reversed(lows[:-4]))
+    older_highs = list(reversed(highs[:-4])) if expand else []
+    older_lows = list(reversed(lows[:-4])) if expand else []
     while older_highs or older_lows:
         candidate_hs = ([older_highs[0]] if older_highs else []) + hs
         candidate_ls = ([older_lows[0]] if older_lows else []) + ls
         u_slope, u_int, u_err = linear_fit(candidate_hs)
         l_slope, l_int, l_err = linear_fit(candidate_ls)
-        if max(u_err, l_err) <= max_err_threshold:
+        if max(u_err, l_err) <= max_err_threshold and parallel_over_span(
+            candidate_hs, candidate_ls, u_slope, l_slope
+        ):
             hs = candidate_hs
             ls = candidate_ls
             upper_slope, upper_intercept = u_slope, u_int
@@ -795,9 +919,8 @@ def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> lis
     if max_err > tol * 2.0:
         return results
 
-    avg_price = max(sum(p.price for p in hs + ls) / len(hs + ls), 1.0)
-    slope_gap = abs(upper_slope - lower_slope) / avg_price
-    if slope_gap > tol * 0.45:
+    avg_price = sum(p.price for p in hs + ls) / len(hs + ls) or 1.0
+    if not parallel_over_span(hs, ls, upper_slope, lower_slope):
         return results
 
     left_idx = min(hs[0].index, ls[0].index)
@@ -815,12 +938,13 @@ def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> lis
     if channel_width / avg_price < 0.008:
         return results
 
-    if upper_slope > tol * avg_price * 0.2:
+    drift = _normalized_slope(upper_slope, avg_price, right_idx - left_idx)
+    if drift > tol * 0.2:
         bias = "bullish"
         direction_score = 0.26
         display_name = "上升通道"
         reasons = ["高低点沿近似平行的上行边界运行，当前以趋势通道候选观察。"]
-    elif upper_slope < -tol * avg_price * 0.2:
+    elif drift < -tol * 0.2:
         bias = "bearish"
         direction_score = -0.26
         display_name = "下降通道"
@@ -906,8 +1030,8 @@ def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> lis
             "levels": {
                 "upper_slope": upper_slope,
                 "lower_slope": lower_slope,
-                "resistance_line": upper_right_price,
-                "support_line": lower_right_price,
+                "resistance_line": upper_intercept + upper_slope * (len(candles) - 1),
+                "support_line": lower_intercept + lower_slope * (len(candles) - 1),
             },
             "reasons": reasons,
             "geometry": geometry,
@@ -915,6 +1039,17 @@ def detect_channels(candles: list, highs: list[Pivot], lows: list[Pivot]) -> lis
             "score_breakdown": score_breakdown,
         }
     )
+    # Detection owns the observed price event. Rendering quality must stay
+    # pure and cannot secretly alter phase, bias or score after fusion reads it.
+    candidate = results[-1]
+    position = _channel_containment_check(candles, candidate)["latest_position"]
+    if position in {"above", "below"}:
+        candidate.update(
+            status="confirmed",
+            bias="bullish" if position == "above" else "bearish",
+            direction_score=0.55 if position == "above" else -0.55,
+            reasons=["收盘向上越过通道上沿。" if position == "above" else "收盘向下越过通道下沿。"],
+        )
     return results
 
 
@@ -928,7 +1063,7 @@ def detect_double_top_bottom(candles: list, highs: list[Pivot], lows: list[Pivot
             continue
         neckline_pivot = min(mids, key=lambda p: p.price)
         neckline = neckline_pivot.price
-        delta = abs(left.price - right.price) / max((left.price + right.price) / 2.0, 1.0)
+        delta = abs(left.price - right.price) / ((left.price + right.price) / 2.0 or 1.0)
         tolerance = _local_tolerance(left.price, right.price, neckline)
         if delta > tolerance:
             continue
@@ -1002,7 +1137,7 @@ def detect_double_top_bottom(candles: list, highs: list[Pivot], lows: list[Pivot
             continue
         neckline_pivot = max(mids, key=lambda p: p.price)
         neckline = neckline_pivot.price
-        delta = abs(left.price - right.price) / max((left.price + right.price) / 2.0, 1.0)
+        delta = abs(left.price - right.price) / ((left.price + right.price) / 2.0 or 1.0)
         tolerance = _local_tolerance(left.price, right.price, neckline)
         if delta > tolerance:
             continue
@@ -1124,7 +1259,7 @@ def build_classic_patterns_payload(
             "instrument_id": instrument_id,
             "timeframe": timeframe,
             "candidate_count": len(region_candidates),
-            "max_projection_bars": MAX_CLASSIC_PROJECTION_BARS,
+            "max_projection_bars": 0,
         },
     }
 
@@ -1159,6 +1294,9 @@ def _classic_quality_gate(candles: list, candidate: dict) -> dict[str, Any]:
         reasons.append("触碰证据不足")
     if touch_score < 0.45 and pattern_type not in {"double_top", "double_bottom"}:
         reasons.append("上下边界触点不足")
+    boundaries = _observed_boundary_check(candles, candidate)
+    if boundaries is not None and not boundaries["ordered"]:
+        reasons.append("上下边界交叉或价格无效")
     if confidence < 0.35:
         reasons.append("置信度过低")
     if quality < 0.25:
@@ -1170,7 +1308,11 @@ def _classic_quality_gate(candles: list, candidate: dict) -> dict[str, Any]:
         span_bars = max(unique_indices) - min(unique_indices) + 1
         if span_bars < MIN_SPAN_BARS:
             reasons.append("形态跨度过短")
-        if candles and span_bars / max(len(candles), 1) > MAX_SPAN_RATIO_OF_WINDOW:
+        if (
+            boundaries is None
+            and candles
+            and span_bars / max(len(candles), 1) > MAX_SPAN_RATIO_OF_WINDOW
+        ):
             reasons.append("形态覆盖窗口过大")
         latest_index = len(candles) - 1
         recent_touch_age = latest_index - max(unique_indices)
@@ -1186,11 +1328,19 @@ def _classic_quality_gate(candles: list, candidate: dict) -> dict[str, Any]:
         pattern_span = max(polygon_prices) - min(polygon_prices)
         candle_span = max(candle_prices) - min(candle_prices)
         avg_price = sum(candle_prices) / max(len(candle_prices), 1)
-        if avg_price > 0 and pattern_span / avg_price > MAX_VERTICAL_RANGE_PCT:
+        # A rising channel's total height includes its trend. Gate its local
+        # width instead of rejecting a valid narrow channel for having risen.
+        if boundaries is not None and boundaries["max_width_ratio"] > MAX_VERTICAL_RANGE_PCT:
+            reasons.append("形态垂直高度过大")
+        elif (
+            boundaries is None
+            and avg_price > 0
+            and pattern_span / avg_price > MAX_VERTICAL_RANGE_PCT
+        ):
             reasons.append("形态垂直高度过大")
         if candle_span > 0 and pattern_span / candle_span > 1.35:
             reasons.append("形态区域过宽")
-        if latest_close is not None:
+        if latest_close is not None and boundaries is None:
             margin = max(pattern_span * 0.25, avg_price * 0.005)
             if (
                 latest_close < min(polygon_prices) - margin
@@ -1199,30 +1349,16 @@ def _classic_quality_gate(candles: list, candidate: dict) -> dict[str, Any]:
                 reasons.append("最新价格已明显脱离形态区域")
 
     channel_check: dict[str, Any] | None = None
-    if pattern_type == "channel":
+    if boundaries is not None:
         channel_check = _channel_containment_check(candles, candidate)
-        if channel_check["latest_position"] == "above":
-            # Price broke above the channel — treat as bullish breakout
-            candidate["status"] = "confirmed"
-            candidate["direction_bias"] = "bullish"
-            candidate["direction_score"] = 0.55
-            candidate["reasons"] = ["价格向上突破通道上沿。"]
-        elif channel_check["latest_position"] == "below":
-            candidate["status"] = "confirmed"
-            candidate["direction_bias"] = "bearish"
-            candidate["direction_score"] = -0.55
-            candidate["reasons"] = ["价格向下跌破通道下沿。"]
         if channel_check["containment_ratio"] < 0.55:
-            reasons.append("通道对历史走势覆盖不足")
+            reasons.append("边界对历史走势覆盖不足")
         if channel_check["recent_containment_ratio"] < 0.45:
-            reasons.append("最近价格不再沿通道运行")
+            reasons.append("最近价格不再沿边界运行")
 
     display_range = _display_range_for_candidate(candles, candidate)
-    if (
-        display_range["projection_end_index"] - display_range["end_index"]
-        > MAX_CLASSIC_PROJECTION_BARS
-    ):
-        reasons.append("投影超出限制")
+    if display_range["projection_end_index"] >= len(candles):
+        reasons.append("投影超出已观察窗口")
 
     composite_score = confidence * 0.45 + quality * 0.35 + touch_score * 0.20
     if composite_score < MIN_RENDER_SCORE:
@@ -1239,7 +1375,12 @@ def _classic_quality_gate(candles: list, candidate: dict) -> dict[str, Any]:
             "fit_score": round(fit_score, 4),
             "composite_score": round(composite_score, 4),
             "touch_count": len(unique_indices),
-            **({"channel": channel_check} if channel_check is not None else {}),
+            **(
+                {"channel" if pattern_type == "channel" else "boundaries": channel_check}
+                if channel_check is not None
+                else {}
+            ),
+            **({"boundary_shape": boundaries} if boundaries is not None else {}),
         },
     }
 
@@ -1248,7 +1389,7 @@ def _boundary_line(candidate: dict, role_name: str) -> tuple[float, float, int, 
     for geometry in candidate.get("geometry", []):
         meta = geometry.get("meta_json") or {}
         role = meta.get("role") or geometry.get("kind")
-        if role != role_name:
+        if _contract_line_role(role) != role_name:
             continue
         points = geometry.get("points", [])
         if len(points) < 2:
@@ -1264,6 +1405,23 @@ def _boundary_line(candidate: dict, role_name: str) -> tuple[float, float, int, 
         intercept = left_price - slope * left_index
         return slope, intercept, left_index, right_index
     return None
+
+
+def _observed_boundary_check(candles: list, candidate: dict) -> dict | None:
+    """Validate the two model lines without changing the candidate's verdict."""
+    upper = _boundary_line(candidate, "upper_boundary")
+    lower = _boundary_line(candidate, "lower_boundary")
+    if upper is None or lower is None or not candles:
+        return None
+    first = min(upper[2], lower[2])
+    widths, ordered = [], True
+    for index in (first, len(candles) - 1):
+        high, low = upper[0] * index + upper[1], lower[0] * index + lower[1]
+        if not all(isfinite(value) and value > 0 for value in (high, low)) or high <= low:
+            ordered = False
+        else:
+            widths.append((high - low) / ((high + low) / 2))
+    return {"ordered": ordered, "max_width_ratio": max(widths, default=0.0)}
 
 
 def _channel_containment_check(candles: list, candidate: dict) -> dict[str, Any]:
@@ -1288,14 +1446,11 @@ def _channel_containment_check(candles: list, candidate: dict) -> dict[str, Any]
             "latest_position": "unknown",
         }
 
-    price_values = [
-        value
-        for candle in window
-        for value in (_candle_value(candle, "high"), _candle_value(candle, "low"))
-        if value is not None and value > 0
-    ]
-    span = max(price_values) - min(price_values) if price_values else 0.0
-    margin = max(span * 0.035, max(price_values or [1.0]) * 0.0025)
+    # Tolerance is local to the channel width/price; a long price trend must
+    # not create an ever larger tolerance merely by covering more history.
+    high = upper_intercept + upper_slope * latest_index
+    low = lower_intercept + lower_slope * latest_index
+    margin = max(abs(high - low) * 0.05, abs((high + low) / 2) * 0.0025)
 
     def position_at(index: int, close: float, margin_value: float) -> str:
         upper_price = upper_intercept + upper_slope * index
@@ -1332,7 +1487,7 @@ def _channel_containment_check(candles: list, candidate: dict) -> dict[str, Any]
         "containment_ratio": round(inside_count / max(len(positions), 1), 4),
         "recent_containment_ratio": round(recent_inside_count / max(len(recent_positions), 1), 4),
         "latest_position": latest_position,
-        "margin": round(margin, 4),
+        "margin": _price_text(margin),
     }
 
 
@@ -1350,10 +1505,35 @@ def _classic_candidate_payload(
     pattern_type = _contract_pattern_type(candidate.get("pattern_type"))
     bias = _contract_bias(candidate.get("bias"))
     display_range = _display_range_for_candidate(candles, candidate)
-    region_payload = _region_payload(candidate, region, status, role)
     lines = _line_payloads(candidate, candles, display_range)
-    levels = _contract_levels(candidate)
+    region_payload = _region_payload(candidate, region, status, role, candles, display_range)
+    # Use the very same serialized endpoints for stroke and fill. Two separate
+    # fits/interpolations can otherwise disagree even before pixel projection.
+    if len(region_payload["polygon_points"]) == 4:
+        for line in lines:
+            if line["role"] == "upper_boundary":
+                region_payload["polygon_points"][0] = dict(line["points"][0])
+                region_payload["polygon_points"][1] = dict(line["points"][-1])
+            elif line["role"] == "lower_boundary":
+                region_payload["polygon_points"][2] = dict(line["points"][-1])
+                region_payload["polygon_points"][3] = dict(line["points"][0])
+    level_candidate = {**candidate, "levels": dict(candidate.get("levels") or {})}
+    for line in lines:
+        if line["role"] in {"upper_boundary", "lower_boundary"}:
+            base = "resistance" if line["role"] == "upper_boundary" else "support"
+            key = base if base in level_candidate["levels"] else base + "_line"
+            level_candidate["levels"][key] = line["points"][-1]["price"]
+    levels = _contract_levels(level_candidate)
     confidence = round(float(candidate.get("confidence") or 0.0), 4)
+    channel_scale = candidate.get("channel_scale")
+    context_visible = (
+        role != "primary"
+        and pattern_type == "channel"
+        and bias != "neutral"
+        and channel_scale in {"broad", "local"}
+        and bool(quality_gate.get("renderable"))
+        and _channel_containment_check(candles, candidate)["latest_position"] == "inside"
+    )
     return {
         "id": build_structure_id(
             "classic-pattern", timeframe, pattern_type, display_range["start_index"], index
@@ -1367,6 +1547,8 @@ def _classic_candidate_payload(
         "direction_bias": bias,
         "confidence": confidence,
         "display_role": role,
+        "channel_scale": channel_scale,
+        "context_visible": context_visible,
         "renderable": bool(quality_gate.get("renderable")),
         "hidden_reason": quality_gate.get("hidden_reason"),
         "quality_gate": quality_gate,
@@ -1374,6 +1556,7 @@ def _classic_candidate_payload(
         "region": region_payload,
         "lines": lines,
         "levels": levels,
+        "level_as_of": display_range["projection_end_time"],
         "score_breakdown": candidate.get("score_breakdown") or {},
         "explanation": _contract_explanation(candidate, status, bias, levels),
     }
@@ -1434,9 +1617,29 @@ def _display_range_for_candidate(candles: list, candidate: dict) -> dict[str, An
     point_indices = _candidate_indices(candidate)
     start_index = max(0, min(point_indices) if point_indices else 0)
     end_index = max(point_indices) if point_indices else max(len(candles) - 1, 0)
-    projection_end_index = min(
-        max(len(candles) - 1, end_index), end_index + MAX_CLASSIC_PROJECTION_BARS
-    )
+    # This extension covers already observed closed candles, never future bars.
+    # Long, still-contained channels need not stop six candles after a pivot.
+    # The quality gate separately checks recent containment and touch age.
+    projection_end_index = max(len(candles) - 1, 0)
+    upper = _boundary_line(candidate, "upper_boundary")
+    lower = _boundary_line(candidate, "lower_boundary")
+    if upper and lower and candidate.get("status") == "confirmed":
+        margin = (
+            float(_channel_containment_check(candles, candidate)["margin"])
+            if candidate.get("pattern_type") == "channel"
+            else 0.0
+        )
+        side = candidate.get("bias")
+        for index in range(end_index + 1, len(candles)):
+            close = _candle_value(candles[index], "close")
+            if close is not None and (
+                side == "bullish"
+                and close > upper[0] * index + upper[1] + margin
+                or side == "bearish"
+                and close < lower[0] * index + lower[1] - margin
+            ):
+                projection_end_index = index
+                break
     return {
         "start_index": start_index,
         "end_index": end_index,
@@ -1444,8 +1647,8 @@ def _display_range_for_candidate(candles: list, candidate: dict) -> dict[str, An
         "start_time": _candle_time(candles, start_index),
         "end_time": _candle_time(candles, end_index),
         "projection_end_time": _candle_time(candles, projection_end_index),
-        "extend_policy": "right_limited",
-        "max_projection_bars": MAX_CLASSIC_PROJECTION_BARS,
+        "extend_policy": "observed_candles_only",
+        "max_projection_bars": 0,
     }
 
 
@@ -1463,11 +1666,20 @@ def _candidate_indices(candidate: dict) -> list[int]:
     return indices
 
 
-def _region_payload(candidate: dict, region: dict, status: str, role: str) -> dict[str, Any]:
+def _region_payload(
+    candidate: dict, region: dict, status: str, role: str, candles, display_range
+) -> dict[str, Any]:
     fill_alpha, boundary_alpha = _alphas_for(role, status)
     meta = region.get("meta_json") or {}
+    points = [_contract_point(point) for point in region.get("points", [])]
+    if len(points) == 4:
+        # Preserve sloping edges: both the fill and its boundary lines are
+        # evaluated at the same observed endpoint, rather than sliding x only.
+        top = _project_line_points(points[:2], candles, display_range)
+        bottom = _project_line_points([points[3], points[2]], candles, display_range)
+        points = [top[0], top[-1], bottom[-1], bottom[0]]
     return {
-        "polygon_points": [_contract_point(point) for point in region.get("points", [])],
+        "polygon_points": points,
         "fill_token": meta.get("fill_token") or _fill_token_for(candidate.get("bias")),
         "fill_alpha": fill_alpha,
         "boundary_alpha": boundary_alpha,
@@ -1484,17 +1696,21 @@ def _line_payloads(
         role = meta.get("role") or geometry.get("kind")
         if role == "pattern_region" or geometry.get("kind") == "region":
             continue
+        if _contract_line_role(role) not in {"upper_boundary", "lower_boundary", "neckline"}:
+            continue
         points = [_contract_point(point) for point in geometry.get("points", [])]
         if len(points) < 2:
             continue
-        projected_points = _project_line_points(points, candles, display_range)
+        projected_points = _project_line_points(
+            points, candles, display_range, start_index=display_range["start_index"]
+        )
         lines.append(
             {
                 "role": _contract_line_role(role),
                 "label": _line_label(role),
                 "points": projected_points,
                 "style": "solid" if candidate.get("display_role") == "primary" else "dashed",
-                "extend_policy": "right_limited",
+                "extend_policy": "observed_candles_only",
                 "confidence": round(float(candidate.get("confidence") or 0.0), 4),
             }
         )
@@ -1502,26 +1718,35 @@ def _line_payloads(
 
 
 def _project_line_points(
-    points: list[dict[str, Any]], candles: list, display_range: dict[str, Any]
+    points: list[dict[str, Any]], candles: list, display_range: dict[str, Any], *, start_index=None
 ) -> list[dict[str, Any]]:
     if len(points) < 2:
         return points
     first, last = points[0], points[-1]
     target_index = display_range["projection_end_index"]
-    if target_index <= int(last.get("index") or 0):
+    if start_index is None and target_index <= int(last.get("index") or 0):
         return points
     first_index = int(first.get("index") or 0)
     last_index = int(last.get("index") or first_index)
     if last_index == first_index:
         return points
-    slope = (float(last["price"]) - float(first["price"])) / (last_index - first_index)
-    projected_price = float(last["price"]) + slope * (target_index - last_index)
+    with localcontext() as context:
+        context.prec = 34
+        start, finish = Decimal(str(first["price"])), Decimal(str(last["price"]))
+        slope = (finish - start) / (last_index - first_index)
+        projected_price = finish + slope * (target_index - last_index)
+        left_index = first_index if start_index is None else start_index
+        left_price = start + slope * (left_index - first_index)
     return [
-        points[0],
+        {
+            "index": left_index,
+            "time": _candle_time(candles, left_index),
+            "price": _price_text(left_price),
+        },
         {
             "index": target_index,
             "time": _candle_time(candles, target_index),
-            "price": round(projected_price, 2),
+            "price": _price_text(projected_price),
         },
     ]
 
@@ -1542,20 +1767,24 @@ def _contract_levels(candidate: dict) -> dict[str, Any]:
         else:
             levels.setdefault("breakdown_confirm", levels["neckline"])
     if "breakout_confirm" in levels and "breakdown_confirm" in levels:
-        height = abs(float(levels["breakout_confirm"]) - float(levels["breakdown_confirm"]))
-        if candidate.get("bias") == "bullish":
-            levels.setdefault("invalidation", levels["breakdown_confirm"])
-            levels.setdefault("stop_loss", levels["breakdown_confirm"])
-            levels.setdefault("take_profit_1", float(levels["breakout_confirm"]) + height)
-            levels.setdefault("take_profit_2", float(levels["breakout_confirm"]) + height * 1.618)
-        elif candidate.get("bias") == "bearish":
-            levels.setdefault("invalidation", levels["breakout_confirm"])
-            levels.setdefault("stop_loss", levels["breakout_confirm"])
-            levels.setdefault("take_profit_1", float(levels["breakdown_confirm"]) - height)
-            levels.setdefault("take_profit_2", float(levels["breakdown_confirm"]) - height * 1.618)
-    return {
-        key: round(value, 4) if isinstance(value, float) else value for key, value in levels.items()
-    }
+        with localcontext() as context:
+            context.prec = 34
+            high, low = (
+                Decimal(str(levels["breakout_confirm"])),
+                Decimal(str(levels["breakdown_confirm"])),
+            )
+            height = abs(high - low)
+            if candidate.get("bias") == "bullish":
+                levels.setdefault("invalidation", low)
+                levels.setdefault("stop_loss", low)
+                levels.setdefault("take_profit_1", high + height)
+                levels.setdefault("take_profit_2", high + height * Decimal("1.618"))
+            elif candidate.get("bias") == "bearish":
+                levels.setdefault("invalidation", high)
+                levels.setdefault("stop_loss", high)
+                levels.setdefault("take_profit_1", low - height)
+                levels.setdefault("take_profit_2", low - height * Decimal("1.618"))
+    return _decimal_levels(levels)
 
 
 def _contract_explanation(
@@ -1614,6 +1843,8 @@ def _tooltip_text(
 
 
 def _contract_display_name(candidate: dict) -> str:
+    if candidate.get("pattern_type") == "channel" and candidate.get("display_name"):
+        return str(candidate["display_name"])
     pattern_type = _contract_pattern_type(candidate.get("pattern_type"))
     mapping = {
         "rectangle": "\u77e9\u5f62\u6574\u7406",
@@ -1636,7 +1867,7 @@ def _contract_point(point: dict[str, Any]) -> dict[str, Any]:
         or point.get("ts")
         or point.get("timestamp")
         or point.get("ts_open"),
-        "price": round(float(point.get("price") or point.get("value") or 0.0), 2),
+        "price": _price_text(point.get("price", point.get("value", 0))),
     }
 
 
@@ -1740,7 +1971,9 @@ def _make_structure_geometry(
         kind=geo_dict.get("kind", pattern_type),
         status=status,
         visible=True,
-        points_json=geo_dict.get("points", []),
+        points_json=[
+            {**point, "price": _price_text(point["price"])} for point in geo_dict.get("points", [])
+        ],
         labels_json=geo_dict.get("labels", [pattern_dict.get("display_name", "")]),
         meta_json=meta_json,
         created_at=datetime.now(timezone.utc),
@@ -1772,7 +2005,7 @@ def _make_active_item(
         invalidation_ts=None,
         summary=pattern_dict["reasons"][0] if pattern_dict["reasons"] else "",
         reasoning_json=pattern_dict["reasons"],
-        key_levels_json=pattern_dict["levels"],
+        key_levels_json=_decimal_levels(pattern_dict["levels"]),
         payload_json={"pattern": pattern_type},
         is_active=True,
     )
@@ -1787,6 +2020,26 @@ def _pt(p: Pivot, label: str | None = None, price: float | None = None) -> dict:
     }
 
 
+def _price_text(value) -> str:
+    """Serialize estimated geometry as decimal text, without a cent-size tick.
+
+    The legacy line fit remains approximate. This preserves its available
+    precision; it does not turn a fitted boundary into an exact traded price.
+    """
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError("classic_geometry_price_not_finite")
+    text = format(number, "f")
+    return (text.rstrip("0").rstrip(".") if "." in text else text) if number else "0"
+
+
+def _decimal_levels(levels: dict) -> dict:
+    return {
+        key: _price_text(value) if isinstance(value, (float, int, Decimal)) else value
+        for key, value in levels.items()
+    }
+
+
 def _line_points(left: Pivot, right: Pivot, price: float, label: str) -> list[dict]:
     return [_pt(left, label, price), _pt(right, label, price)]
 
@@ -1797,20 +2050,20 @@ def _adaptive_tolerance(candles: list) -> float:
     if len(closes) < 5:
         return 0.018
     near_range = (
-        (max(closes[-20:]) - min(closes[-20:])) / max(sum(closes[-20:]) / 20, 1.0)
+        (max(closes[-20:]) - min(closes[-20:])) / (sum(closes[-20:]) / 20)
         if len(closes) >= 20
         else 0.0
     )
-    ranges = [(to_float(c.high) - to_float(c.low)) / max(to_float(c.close), 1.0) for c in recent]
+    ranges = [(to_float(c.high) - to_float(c.low)) / (to_float(c.close) or 1.0) for c in recent]
     avg_range = sum(ranges) / max(len(ranges), 1)
-    window_range = (max(closes) - min(closes)) / max(sum(closes) / len(closes), 1.0)
+    window_range = (max(closes) - min(closes)) / (sum(closes) / len(closes))
     base = max(0.012, avg_range * 0.8, window_range * 0.12)
     relaxed = clamp(base * 1.20 if near_range > 0.04 else base, 0.012, 0.040)
     return relaxed
 
 
 def _local_tolerance(price_a: float, price_b: float, neckline: float) -> float:
-    avg_price = max((abs(price_a) + abs(price_b) + abs(neckline)) / 3.0, 1.0)
+    avg_price = (abs(price_a) + abs(price_b) + abs(neckline)) / 3.0 or 1.0
     pattern_height = abs(((price_a + price_b) / 2.0) - neckline) / avg_price
     return clamp(max(0.006, min(0.035, pattern_height * 0.35)), 0.006, 0.035)
 

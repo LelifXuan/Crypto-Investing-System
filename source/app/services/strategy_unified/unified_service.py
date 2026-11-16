@@ -6,9 +6,12 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.core.timeframes import BTC_REFERENCE_INSTRUMENT, normalize_instrument_id
 from app.db.models.market import StrategyDecision
 from app.repositories.market_repository import MarketRepository
+from app.services.strategy_signal.rule_version import UNIFIED_MODEL_VERSION
 
 from .capital_flow import CapitalFlowEngine
 from .contracts import TIMEFRAME_SPECS, dict_payload, first_float, now_iso, payload_hash
@@ -41,6 +44,7 @@ def TIMEFRAME_STACK_LIST() -> list[str]:
 def _make_fallback_dimension(key: str, label: str) -> "MarketDimension":  # noqa: F821
     """Build a per-dimension fallback MarketDimension with correct key/label."""
     from .contracts import MarketDimension
+
     return MarketDimension(
         key=key,
         label=label,
@@ -112,13 +116,19 @@ class UnifiedStrategyService:
                 self.macro_engine, "macro_regime", _make_fallback_dimension("macro_regime", "宏观")
             ),
             "capital_flow": _safe_dimension(
-                self.capital_engine, "capital_flow", _make_fallback_dimension("capital_flow", "资金")
+                self.capital_engine,
+                "capital_flow",
+                _make_fallback_dimension("capital_flow", "资金"),
             ),
             "derivatives_regime": _safe_dimension(
-                self.derivatives_engine, "derivatives_regime", _make_fallback_dimension("derivatives_regime", "衍生品")
+                self.derivatives_engine,
+                "derivatives_regime",
+                _make_fallback_dimension("derivatives_regime", "衍生品"),
             ),
             "onchain_regime": _safe_dimension(
-                self.onchain_engine, "onchain_regime", _make_fallback_dimension("onchain_regime", "链上")
+                self.onchain_engine,
+                "onchain_regime",
+                _make_fallback_dimension("onchain_regime", "链上"),
             ),
             "price_structure": self._safe_price_structure(
                 nodes, _make_fallback_dimension("price_structure", "价格结构"), degraded_components
@@ -152,9 +162,7 @@ class UnifiedStrategyService:
         direction_signals.extend(self._technical_signals(contexts, instrument))
         for signal in direction_signals:
             signal.metadata.setdefault("snapshot_id", decision_snapshot["snapshot_id"])
-            self._annotate_signal_provenance(
-                signal, contexts, decision_snapshot["observed_at"]
-            )
+            self._annotate_signal_provenance(signal, contexts, decision_snapshot["observed_at"])
         direction_resolution = self.direction_resolution_engine.resolve(
             signals=direction_signals,
             target_instrument_id=instrument,
@@ -177,7 +185,11 @@ class UnifiedStrategyService:
             direction_resolution.permission = "conditional"
             direction_resolution.risk_level = "medium"
         unified_state = self.cross_horizon_engine.build_unified_state(
-            horizon_views, governance, [r.as_dict() for r in risk_alerts], nodes, next_check_time,
+            horizon_views,
+            governance,
+            [r.as_dict() for r in risk_alerts],
+            nodes,
+            next_check_time,
         )
 
         trade_decision = self.trade_decision_engine.build(
@@ -187,9 +199,7 @@ class UnifiedStrategyService:
             position_cap=governance.position_cap,
             next_check=next_check_time,
         )
-        opportunity_decisions = build_period_opportunities(
-            instrument, nodes, bundles, risk_alerts
-        )
+        opportunity_decisions = build_period_opportunities(instrument, nodes, bundles, risk_alerts)
         unified_state["permission"] = trade_decision.permission
         unified_state["position_cap"] = trade_decision.position_cap
         unified_state["instruction"] = trade_decision.primary_reason["message"]
@@ -219,7 +229,11 @@ class UnifiedStrategyService:
         # Evidence trace
         try:
             evidence_trace = self.evidence_builder.build(
-                unified_state, horizon_views, market_dimensions, governance, nodes,
+                unified_state,
+                horizon_views,
+                market_dimensions,
+                governance,
+                nodes,
             )
         except Exception as exc:
             logger.warning("evidence_builder_failed: %s", exc, exc_info=True)
@@ -229,11 +243,21 @@ class UnifiedStrategyService:
         # Narrative
         try:
             narrative = self.narrative_renderer.render(
-                unified_state, horizon_views, trade_plans, risk_alerts, market_operation, nodes,
+                unified_state,
+                horizon_views,
+                trade_plans,
+                risk_alerts,
+                market_operation,
+                nodes,
             )
         except Exception as exc:
             logger.warning("narrative_failed: %s", exc, exc_info=True)
-            narrative = {"headline": "", "layers": [], "watchlist": [], "action": "策略推演部分组件异常，等待后台预热。"}
+            narrative = {
+                "headline": "",
+                "layers": [],
+                "watchlist": [],
+                "action": "策略推演部分组件异常，等待后台预热。",
+            }
             degraded_components.append("narrative")
 
         is_degraded = bool(degraded_components)
@@ -247,8 +271,8 @@ class UnifiedStrategyService:
             "prewarm_status": "idle",
             "refresh_state": loaded["refresh_state"],
             "refresh_limitations": loaded["refresh_limitations"],
-            "model_version": "legacy-cross-horizon-v2",
-            "active_model_version": "legacy-cross-horizon-v2",
+            "model_version": UNIFIED_MODEL_VERSION,
+            "active_model_version": UNIFIED_MODEL_VERSION,
             "candidate_model_version": "auditable-rules-v3-shadow",
             "strategy_as_of": strategy_as_of,
             "price_as_of": decision_snapshot["price_as_of"],
@@ -269,7 +293,9 @@ class UnifiedStrategyService:
             "recompute_status": "complete",
             "unified_state": unified_state,
             "horizon_views": dict_payload(horizon_views),
-            "horizon_governance": self._horizon_governance_payload(governance, direction_resolution),
+            "horizon_governance": self._horizon_governance_payload(
+                governance, direction_resolution
+            ),
             "market_operation": market_operation,
             "direction_resolution": {
                 **direction_resolution.as_dict(),
@@ -300,8 +326,8 @@ class UnifiedStrategyService:
             ),
             shadow_confidence=self._shadow_confidence(direction_signals),
         )
-        base_payload["shadow_evaluation"]["validation"] = (
-            await self._shadow_validation_summary(instrument)
+        base_payload["shadow_evaluation"]["validation"] = await self._shadow_validation_summary(
+            instrument
         )
         digest = payload_hash(base_payload)
         base_payload["payload_hash"] = digest
@@ -319,6 +345,10 @@ class UnifiedStrategyService:
                 instrument,
                 update_outcomes=False,
             )
+        except SQLAlchemyError:
+            # A poisoned database session belongs to the enclosing writer;
+            # it must roll back instead of publishing a synthetic status.
+            raise
         except Exception as exc:
             logger.warning("shadow_validation_summary_failed: %s", exc, exc_info=True)
             return {"status": "collecting", "reason": type(exc).__name__}
@@ -350,7 +380,7 @@ class UnifiedStrategyService:
         rows = [
             {
                 "mode": "active",
-                "model_version": "legacy-cross-horizon-v2",
+                "model_version": UNIFIED_MODEL_VERSION,
                 "action": str(trade_decision.get("status") or "NO_DIRECTION"),
                 "direction": str(trade_decision.get("side") or "NONE"),
                 "payload": {
@@ -380,9 +410,7 @@ class UnifiedStrategyService:
         decision_ids: list[str] = []
         try:
             for row in rows:
-                decision_id = (
-                    f"strategy:{row['mode']}:{payload_hash({'input': input_hash, 'model': row['model_version']})[:24]}"
-                )
+                decision_id = f"strategy:{row['mode']}:{payload_hash({'input': input_hash, 'model': row['model_version']})[:24]}"
                 decision_ids.append(decision_id)
                 if await self.repository.get_strategy_decision(decision_id) is not None:
                     continue
@@ -409,9 +437,7 @@ class UnifiedStrategyService:
                         action_plan_json=dict(trade_decision),
                         payload_json={
                             "evaluation_mode": row["mode"],
-                            "safety_gate_passed": self._safety_gate_consistent(
-                                trade_decision
-                            ),
+                            "safety_gate_passed": self._safety_gate_consistent(trade_decision),
                             "market_decision_snapshot": dict(snapshot),
                             **row["payload"],
                         },
@@ -419,11 +445,10 @@ class UnifiedStrategyService:
                 )
         except Exception as exc:
             logger.warning("strategy_decision_audit_persist_failed: %s", exc, exc_info=True)
-            return {
-                "status": "failed",
-                "decision_ids": decision_ids,
-                "reason": type(exc).__name__,
-            }
+            # The first fact may already have been flushed. The enclosing
+            # transaction must roll back the whole publication rather than
+            # commit an unmatched active/shadow audit pair.
+            raise
         return {"status": "recorded", "decision_ids": decision_ids}
 
     @staticmethod
@@ -487,9 +512,18 @@ class UnifiedStrategyService:
     @staticmethod
     def _empty_governance():
         from .contracts import HorizonGovernance
+
         return HorizonGovernance(
-            higher_timeframe_constraint={"direction": "NEUTRAL", "rule": "上游数据缺失", "source_timeframes": []},
-            lower_timeframe_driver={"direction": "NEUTRAL", "rule": "上游数据缺失", "source_timeframes": []},
+            higher_timeframe_constraint={
+                "direction": "NEUTRAL",
+                "rule": "上游数据缺失",
+                "source_timeframes": [],
+            },
+            lower_timeframe_driver={
+                "direction": "NEUTRAL",
+                "rule": "上游数据缺失",
+                "source_timeframes": [],
+            },
             position_cap="0%",
             allowed_sides=[],
             upgrade_path=[],
@@ -520,7 +554,9 @@ class UnifiedStrategyService:
         }
 
     @staticmethod
-    def _apply_direction_resolution_to_state(state: Mapping[str, Any], direction_resolution: Any) -> dict[str, Any]:
+    def _apply_direction_resolution_to_state(
+        state: Mapping[str, Any], direction_resolution: Any
+    ) -> dict[str, Any]:
         payload = dict(state or {})
         payload["code"] = direction_resolution.unified_code
         payload["permission"] = direction_resolution.permission
@@ -618,7 +654,9 @@ class UnifiedStrategyService:
         }
         for timeframe, context in contexts.items():
             cache_meta = getattr(context, "cache_meta", {}) or {}
-            dependencies = cache_meta.get("dependencies", {}) if isinstance(cache_meta, Mapping) else {}
+            dependencies = (
+                cache_meta.get("dependencies", {}) if isinstance(cache_meta, Mapping) else {}
+            )
             dependency_states[timeframe] = dependencies
             for dependency_name, dependency in (
                 dependencies.items() if isinstance(dependencies, Mapping) else []
@@ -714,9 +752,7 @@ class UnifiedStrategyService:
             if isinstance(cache_meta, Mapping):
                 candidate = (cache_meta.get("dependencies") or {}).get(dependency_name, {})
                 dependency = candidate if isinstance(candidate, Mapping) else {}
-        signal.metadata.setdefault(
-            "input_snapshot_id", str(dependency.get("snapshot_id") or "")
-        )
+        signal.metadata.setdefault("input_snapshot_id", str(dependency.get("snapshot_id") or ""))
         signal.metadata.setdefault(
             "observed_at",
             str(dependency.get("source_updated_at") or fallback_observed_at),
@@ -734,10 +770,7 @@ class UnifiedStrategyService:
         snapshot: Mapping[str, Any],
     ) -> list[dict[str, Any]]:
         coverage = [signal.as_dict() for signal in signals]
-        composite_usage = {
-            (item["window"], item["indicator_key"]): item
-            for item in coverage
-        }
+        composite_usage = {(item["window"], item["indicator_key"]): item for item in coverage}
         rows: list[dict[str, Any]] = []
 
         def add_inputs(
@@ -763,9 +796,7 @@ class UnifiedStrategyService:
                     key,
                     ("diagnostic", "identity", ""),
                 )
-                resolved_parent = (
-                    f"{timeframe}_structure" if parent == "__structure__" else parent
-                )
+                resolved_parent = f"{timeframe}_structure" if parent == "__structure__" else parent
                 parent_signal = composite_usage.get((timeframe, resolved_parent), {})
                 parent_status = str(parent_signal.get("usage_status") or "diagnostic")
                 used = parent_status in {"used", "downgrade", "block"} and bool(parent)
@@ -886,9 +917,7 @@ class UnifiedStrategyService:
                 source_page="btc_derivatives",
                 source_module="BtcDerivativesService",
                 values={
-                    key: value
-                    for key, value in derivatives.items()
-                    if key in derivatives_mapping
+                    key: value for key, value in derivatives.items() if key in derivatives_mapping
                 },
                 dependency_name="btc_derivatives",
                 mappings=derivatives_mapping,
@@ -970,9 +999,19 @@ class UnifiedStrategyService:
             momentum_effect = "observe"
             percentile_ready = rsi_percentile is not None and macd_percentile is not None
             if percentile_ready and macd is not None:
-                if 0.55 <= rsi_percentile < 0.90 and macd_percentile >= 0.55 and macd > 0 and (macd_change or 0) >= 0:
+                if (
+                    0.55 <= rsi_percentile < 0.90
+                    and macd_percentile >= 0.55
+                    and macd > 0
+                    and (macd_change or 0) >= 0
+                ):
                     momentum_direction, momentum_effect = "LONG", "confirm"
-                elif 0.10 < rsi_percentile <= 0.45 and macd_percentile <= 0.45 and macd < 0 and (macd_change or 0) <= 0:
+                elif (
+                    0.10 < rsi_percentile <= 0.45
+                    and macd_percentile <= 0.45
+                    and macd < 0
+                    and (macd_change or 0) <= 0
+                ):
                     momentum_direction, momentum_effect = "SHORT", "confirm"
                 elif rsi_percentile >= 0.90 or rsi_percentile <= 0.10:
                     momentum_effect = "downgrade"
@@ -995,7 +1034,9 @@ class UnifiedStrategyService:
                     horizon=horizon,
                     window=timeframe,
                     direction=momentum_direction,
-                    signal_role="momentum" if momentum_effect != "downgrade" else "overbought_oversold",
+                    signal_role="momentum"
+                    if momentum_effect != "downgrade"
+                    else "overbought_oversold",
                     action_effect=momentum_effect,
                     score=momentum_strength if momentum_direction != "NEUTRAL" else 45.0,
                     confidence=68.0 if rsi is not None and macd is not None else 0.0,
@@ -1062,7 +1103,9 @@ class UnifiedStrategyService:
                         "observed_at": observed_at,
                         "expires_at": expires_at,
                         "input_snapshot_id": input_snapshot_id,
-                        "usage_status": "used" if volatility_effect == "downgrade" else "diagnostic",
+                        "usage_status": "used"
+                        if volatility_effect == "downgrade"
+                        else "diagnostic",
                         "usage_reason": (
                             "high_volatility_percentile_reduces_execution_quality"
                             if volatility_effect == "downgrade"
@@ -1081,9 +1124,7 @@ class UnifiedStrategyService:
                 continue
             if signal.direction not in {"LONG", "SHORT"} or signal.confidence <= 0:
                 continue
-            row = module_votes.setdefault(
-                signal.module, {"long": 0.0, "short": 0.0, "signals": []}
-            )
+            row = module_votes.setdefault(signal.module, {"long": 0.0, "short": 0.0, "signals": []})
             key = "long" if signal.direction == "LONG" else "short"
             row[key] += signal.score * signal.confidence / 100.0
             row["signals"].append(signal.indicator_key)
@@ -1118,7 +1159,13 @@ class UnifiedStrategyService:
 
     @staticmethod
     def _signal_from_node(node: Any, instrument_id: str = "") -> ModuleSignal:
-        horizon = "strategic" if node.timeframe in {"1M", "1w"} else "tactical" if node.timeframe in {"1d", "4h"} else "execution"
+        horizon = (
+            "strategic"
+            if node.timeframe in {"1M", "1w"}
+            else "tactical"
+            if node.timeframe in {"1d", "4h"}
+            else "execution"
+        )
         score = max(float(node.long_score or 0), float(node.short_score or 0), 50.0)
         direction = str(node.direction or "NEUTRAL")
         if horizon == "execution":
@@ -1202,7 +1249,9 @@ class UnifiedStrategyService:
         state = str(getattr(dimension, "state", "") or "").lower()
         confidence = float(getattr(dimension, "confidence", 0) or 0)
         direction = str(getattr(dimension, "bias", "NEUTRAL") or "NEUTRAL").upper()
-        action_effect = "support" if direction in {"LONG", "SHORT"} and confidence > 0 else "observe"
+        action_effect = (
+            "support" if direction in {"LONG", "SHORT"} and confidence > 0 else "observe"
+        )
         if "missing" in state or "degraded" in state or confidence <= 0:
             action_effect = "observe"
             direction = "NEUTRAL"
@@ -1304,23 +1353,37 @@ class UnifiedStrategyService:
             status = event_features.get("event_window_status")
             events = event_features.get("events") or []
             if status and not UnifiedStrategyService._is_routine_event_status(status):
-                items.append({
-                    "timeframe": tf,
-                    "event_window_status": status,
-                    "events": events,
-                    "impact_layer": "tactical/execution",
-                    "trading_rule": "事件窗口内暂停新开高杠杆仓位。",
-                    "next_check_time": event_features.get("next_check_time"),
-                })
+                items.append(
+                    {
+                        "timeframe": tf,
+                        "event_window_status": status,
+                        "events": events,
+                        "impact_layer": "tactical/execution",
+                        "trading_rule": "事件窗口内暂停新开高杠杆仓位。",
+                        "next_check_time": event_features.get("next_check_time"),
+                    }
+                )
         return items
 
     @staticmethod
     def _is_routine_event_status(status: Any) -> bool:
         normalized = str(status or "").strip().lower()
-        return normalized in {"", "normal", "clear", "none", "ready", "no_event", "no-event", "qingxi", "清晰"}
+        return normalized in {
+            "",
+            "normal",
+            "clear",
+            "none",
+            "ready",
+            "no_event",
+            "no-event",
+            "qingxi",
+            "清晰",
+        }
 
     @staticmethod
-    def _monitoring_focus(state: Mapping[str, Any], horizon_views: Mapping[str, Any], nodes: list[Any]) -> list[dict[str, Any]]:
+    def _monitoring_focus(
+        state: Mapping[str, Any], horizon_views: Mapping[str, Any], nodes: list[Any]
+    ) -> list[dict[str, Any]]:
         focus = [
             {
                 "label": "统一策略权限",
@@ -1346,11 +1409,13 @@ class UnifiedStrategyService:
                     "TRANSITION": "转换中",
                     "DATA_UNAVAILABLE": "数据不足",
                 }.get(node.timeframe_state, node.range_label or "状态待确认")
-                focus.append({
-                    "label": f"{node.timeframe} 关键结构",
-                    "reason": f"当前方向：{direction_label}；结构：{structure_label}。",
-                    "source_module": "MultiTimeframeStructureEngine",
-                    "priority": "medium",
-                    "horizon": node.timeframe,
-                })
+                focus.append(
+                    {
+                        "label": f"{node.timeframe} 关键结构",
+                        "reason": f"当前方向：{direction_label}；结构：{structure_label}。",
+                        "source_module": "MultiTimeframeStructureEngine",
+                        "priority": "medium",
+                        "horizon": node.timeframe,
+                    }
+                )
         return focus[:5]

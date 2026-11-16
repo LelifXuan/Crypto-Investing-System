@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .common import (
     SYSTEMS,
     FusionResult,
@@ -36,6 +38,31 @@ class RegimeClassifier:
 
         profile = bundles["profile"]
 
+        if (
+            swing.direction == "unavailable"
+            or swing.metadata.get("availability", "ready") != "ready"
+        ):
+            # An absent swing sequence cannot establish a range merely because
+            # the masked numeric score is zero. Volume balance alone is not a
+            # verified price-range structure.
+            if (
+                classic.direction != "unavailable"
+                and classic.metadata.get("candidate_weight", 0.0) >= 0.50
+            ):
+                return "transition"
+            return "unknown"
+
+        if (
+            profile.metadata.get("availability", "ready") != "ready"
+            or profile.metadata.get("direction_availability", "ready") != "ready"
+        ):
+            # Missing volume cannot establish balance or an absence of imbalance.
+            if abs(swing.effective_score) >= 0.35:
+                return "trend"
+            if classic.metadata.get("candidate_weight", 0.0) >= 0.50:
+                return "transition"
+            return "unknown"
+
         if abs(swing.direction_score) >= 0.45 and profile.metadata.get("balance_score", 0.0) < 0.45:
             return "trend"
 
@@ -62,9 +89,34 @@ class StructureFusionEngine:
 
     def fuse(self, timeframe: str, bundles: dict[str, ScoreBundle]) -> FusionResult:
 
+        bundles = {
+            name: bundle
+            if (
+                bundle.metadata.get("availability", "ready") == "ready"
+                and bundle.metadata.get("direction_availability", "ready") == "ready"
+            )
+            else replace(
+                bundle,
+                direction="unavailable",
+                direction_score=0.0,
+                confidence=0.0,
+                quality=0.0,
+                freshness=0.0,
+                evidence_count=0,
+                conflict_flags=[],
+            )
+            for name, bundle in bundles.items()
+        }
+
         regime = self.regime_classifier.classify(bundles)
 
         weight_template, weights = self.weight_resolver.resolve(timeframe, regime)
+
+        # Keep the missing share empty, rather than amplifying the other systems.
+        weights = {
+            name: value if bundles[name].direction != "unavailable" else 0.0
+            for name, value in weights.items()
+        }
 
         contributions = {
             system: weights[system] * bundle.effective_score for system, bundle in bundles.items()
@@ -97,6 +149,9 @@ class StructureFusionEngine:
 
         for system in sorted(SYSTEMS, key=lambda item: abs(contributions[item]), reverse=True):
             bundle = bundles[system]
+
+            if bundle.direction == "unavailable":
+                continue
 
             if contributions[system] >= 0:
                 primary.extend(bundle.top_reasons[:2])

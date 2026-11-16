@@ -1,14 +1,18 @@
-import { escapeHtml, loadingState, errorState, formatNumber, formatDateTime, emptyState } from "../../core/dom.js";
+import { mountAutomaticRead } from "../../ui/automaticRead.js";
+import { escapeHtml, loadingState, errorState, formatDateTime } from "../../core/dom.js";
 import { api } from "../../core/api.js";
 import { renderEventWatch } from "./renderEventWatch.js?v=compact-v3";
 import { renderTimeframeFocus } from "./renderTimeframeFocus.js?v=period-v1";
 import { renderPeriodOpportunity } from "./renderPeriodOpportunity.js?v=period-v1";
-import { buildDataDegradedCard } from "./adapter.js?v=e9-refresh-job-v1";
 import { registerOverlay, LAYER, isTopOverlay } from "../../ui/overlayCoordinator.js";
 
 const helpers = {
   escapeHtml,
-  formatNumber: (v, d) => { const n = Number(v); return Number.isNaN(n) ? "-" : n.toFixed(d ?? 2); },
+  formatNumber: (v, d) => {
+    if (v == null || v === "") return "—";
+    const n = Number(v);
+    return Number.isFinite(n) ? n.toFixed(d ?? 2) : "—";
+  },
   // The drawer used to re-stub this as a pass-through, so the overview printed
   // raw ISO strings ("2026-09-22T09:20:45.583117+00:00") for 生成时间 /
   // 策略时间 / 价格时间. core/dom.js owns the user-facing time policy
@@ -20,21 +24,20 @@ const helpers = {
 
 let dismissActiveDetailPanel = null;
 
-// 2026-07-25: when the unified strategy payload is degraded (status
-// 'degraded', degraded_components non-empty), the user used to see a
-// stack of empty-state cards ("暂无周期证据 / 数据不足 / 状态待确认")
-// and not realise anything was actually missing. This banner surfaces
-// the situation explicitly: what's missing, why, and what they can do.
-//
-// `onForce` is the user-triggered "立即重建" handler. The panel attaches
-// it to a button. We don't render the button if the caller didn't supply
-// the hook (kept for testing/SSR safety).
+function renderSnapshotNote(model) {
+  const utc = (value) => {
+    const date = value ? new Date(value) : null;
+    return date && Number.isFinite(date.getTime()) ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : "时间未提供";
+  };
+  return `<footer class="strategy-detail-provenance"><span>策略快照 ${escapeHtml(utc(model.strategy_as_of || model.generated_at))}</span>${model.price_as_of ? `<span>价格截至 ${escapeHtml(utc(model.price_as_of))}</span>` : ""}</footer>`;
+}
+
+// Availability remains separate from the market conclusion; internal cache
+// codes do not belong in the decision reading path.
 function renderDegradedBanner(model) {
   const components = Array.isArray(model.degraded_components) && model.degraded_components.length
     ? model.degraded_components
     : ["strategy_unified_cache_missing"];
-  const limitations = Array.isArray(model.refresh_limitations) ? model.refresh_limitations : [];
-  const instruction = model.unified_state?.instruction || "策略数据正在重新计算中。";
   const reasonLabel = {
     strategy_unified_cache_missing: "统一策略缓存尚未生成",
     structure: "形态结构数据缺失",
@@ -45,34 +48,17 @@ function renderDegradedBanner(model) {
     narrative: "叙事生成失败",
     price_structure: "价格结构维度缺失",
   };
-  const reasons = components.map((c) => reasonLabel[c] || c).join("；");
-  const refreshState = model.refresh_state || "missing";
-  const prewarmStatus = model.prewarm_status || "enqueued";
-  const limitHtml = limitations.length
-    ? `<p class="strategy-degraded-banner-meta">${escapeHtml(limitations.join(" · "))}</p>`
-    : "";
+  const reasons = [...new Set(components.map((c) => reasonLabel[c] || "部分周期证据缺失"))].join("；");
   return `
-    <aside class="strategy-degraded-banner card" data-tone="warn" role="status">
-      <div class="strategy-degraded-banner-head">
-        <span class="eyebrow">数据预热中</span>
-        <strong>当前多周期推演链路尚未就绪</strong>
-      </div>
-      <p class="strategy-degraded-banner-body">${escapeHtml(instruction)}</p>
-      <ul class="strategy-degraded-banner-reasons">
-        <li><span>原因</span><strong>${escapeHtml(reasons)}</strong></li>
-        <li><span>缓存状态</span><strong>${escapeHtml(refreshState)}</strong></li>
-        <li><span>预热进度</span><strong>${escapeHtml(prewarmStatus)}</strong></li>
-      </ul>
-      ${limitHtml}
-      <div class="strategy-degraded-banner-actions">
-        <button type="button" class="primary-button" data-strategy-rebuild>立即重建本单元</button>
-        <small>首次访问或后台异常时会触发；重建完成后数据自动刷新。</small>
-      </div>
+    <aside class="strategy-detail-availability" role="status">
+      <p><strong>证据不完整</strong> · ${escapeHtml(reasons)}</p>
+
     </aside>
   `;
 }
 
 function hasPublishedDetail(model) {
+  if (!model) return false;
   if (model?.selected_timeframe) return Boolean(model.opportunity_decisions?.[model.selected_timeframe]);
   const snapshotId = String(model.market_decision_snapshot?.snapshot_id || "");
   const hasSnapshot = Boolean(snapshotId && snapshotId !== "-" && !snapshotId.startsWith("missing:"));
@@ -97,7 +83,7 @@ function hasPublishedDetail(model) {
 function detailRebuildPending(model) {
   if (!model) return true;
   const cacheState = String(model.cache_state || "").toLowerCase();
-  if (["missing", "warming", "error", "stale"].includes(cacheState)) return true;
+  if (["missing", "warming", "error", "stale", "stale_revalidating"].includes(cacheState)) return true;
   return !cacheState && !hasPublishedDetail(model);
 }
 
@@ -115,29 +101,22 @@ function renderPendingDetail(model) {
     narrative: "研究摘要尚未生成",
     price_structure: "价格结构尚未生成",
   };
-  const reason = components.map((key) => reasonLabel[key] || key).join("、");
+  const reason = [...new Set(components.map((key) => reasonLabel[key] || "部分周期输入未就绪"))].join("、");
   const refreshState = String(model.refresh_state || "missing").toLowerCase();
   const prewarmStatus = String(model.prewarm_status || "enqueued").toLowerCase();
   const queued = ["enqueued", "queued", "running", "requested"].includes(prewarmStatus)
     || ["enqueued", "requested", "warming", "stale_revalidating"].includes(refreshState);
-  const buildLabel = queued ? "后台任务已排队" : "等待后台任务";
-  const buildTone = queued ? "is-active" : "";
+  const buildLabel = queued ? "分析更新中，完成后自动显示" : "等待生成分析";
 
   return `
-    <section class="strategy-degraded-banner strategy-detail-pending card" role="status">
+    <section class="strategy-detail-pending card" role="status">
       <div class="strategy-detail-pending-copy">
-        <p class="eyebrow">DETAIL NOT PUBLISHED</p>
         <h2>策略详情尚未形成</h2>
-        <p>扫描层只负责发现候选。当前单元格还没有可审计的统一策略快照，因此暂不展示方向、风险门禁、执行计划和跨维度结论。</p>
+        <p>${escapeHtml(buildLabel)}</p>
+        <small>${escapeHtml(reason)}</small>
       </div>
-      <ol class="strategy-detail-build-flow" aria-label="策略详情生成进度">
-        <li class="is-active"><span>01</span><div><strong>候选已选定</strong><small>标的与周期已确认</small></div></li>
-        <li class="${buildTone}"><span>02</span><div><strong>${escapeHtml(buildLabel)}</strong><small>${escapeHtml(reason)}</small></div></li>
-        <li><span>03</span><div><strong>发布可审计快照</strong><small>完成后才展示完整策略详情</small></div></li>
-      </ol>
       <div class="strategy-detail-pending-actions">
-        <button type="button" class="primary-button" data-strategy-rebuild>立即生成详情</button>
-        <p>生成期间可返回扫描页继续浏览；后台任务不会阻塞页面切换。</p>
+
       </div>
     </section>
   `;
@@ -148,8 +127,7 @@ function renderPendingDetail(model) {
  * @param {string} instrumentId
  * @param {string} timeframe
  * @param {Function} loadStrategy - async (instrumentId, timeframe, options?) => normalized model
- *        When the user clicks "立即重建", the panel calls
- *        `loadStrategy(iid, tf, { force: true, timeoutMs: 60000 })`.
+ *        Automatic reads bypass the client cache; source jobs retain their own dedupe.
  * @param {Function} onClose - callback when panel is dismissed
  */
 export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) {
@@ -180,16 +158,15 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     <div class="strategy-detail-header">
       <button class="strategy-detail-back secondary-button" id="strategy-detail-close">返回扫描</button>
       <div class="strategy-detail-breadcrumb">
-        <span class="eyebrow">STRATEGY DETAIL</span>
         <h2 id="strategy-detail-title">加载中...</h2>
       </div>
       <div class="strategy-detail-header-actions">
         <span class="strategy-detail-refresh" id="strategy-detail-refresh" role="status" hidden></span>
-        <button type="button" class="secondary-button" id="strategy-detail-rebuild">重新推演</button>
+
       </div>
     </div>
     <div class="strategy-detail-body" id="strategy-detail-body">
-      ${loadingState("正在加载完整策略推演...")}
+      ${loadingState("正在读取策略快照…")}
     </div>
   `;
   document.body.appendChild(panel);
@@ -229,10 +206,14 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
 
   // 2026-07-25: Track panel mounted + latest model so async rebuild
   // responses don't fight with a stale close timer.
-  let mountedAt = Date.now();
   let lastModel = null;
-  let forcePending = false;
+  let initialReadPending = true;
   let refreshTimer = null;
+  let priceExpiryTimer = null;
+  let jobPollBusy = false;
+  let refreshNoteTimer = null;
+  let awaitingPublication = false;
+  let publicationBaseKey = null;
   let refreshAttempts = 0;
   // 2026-10-11 (E9): AbortController for the tracked rebuild-job poll. The
   // backend returns a refresh_job receipt on cold/stale/forced reads; the
@@ -242,12 +223,14 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   // A stale/unpublished snapshot resolves on its own once the queued precompute
   // finishes, so the panel re-reads instead of leaving the user to guess
   // whether anything is happening. Bounded: after the attempts are spent the
-  // panel stops polling and points at the manual rebuild.
+  // panel returns to the slower visible-page reader.
   const REFRESH_INTERVAL_MS = 5000;
   const REFRESH_MAX_ATTEMPTS = 9;
 
   function setRefreshNote(text) {
-    const note = document.getElementById("strategy-detail-refresh");
+    if (refreshNoteTimer) clearTimeout(refreshNoteTimer);
+    refreshNoteTimer = null;
+    const note = panel.querySelector("#strategy-detail-refresh");
     if (!note) return;
     note.textContent = text || "";
     note.hidden = !text;
@@ -261,19 +244,64 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   }
 
   function modelKey(model) {
-    return [
+    const period = model?.opportunity_decisions?.[timeframe] || {};
+    return JSON.stringify([
       model?.snapshot_key || model?.generated_at || "",
       model?.cache_state || "",
       model?.recompute_status || "",
-    ].join("|");
+      model?.price_as_of || "",
+      model?.price_freshness || "",
+      model?.price_valid_until || "",
+      period.status || "",
+      period.permission || "",
+      period.levels_active,
+      period.primary_reason?.code || "",
+    ]);
+  }
+
+  function suspendPrice(message) {
+    const period = lastModel?.opportunity_decisions?.[timeframe];
+    if (!period || !period.levels_active || !["allow", "conditional"].includes(period.permission)) return;
+    // This is a temporary read-view restriction, not a new market decision or
+    // a modification to the published strategy snapshot.
+    applyModel({
+      ...lastModel,
+      price_freshness: "unavailable",
+      price_valid_until: null,
+      opportunity_decisions: {
+        ...lastModel.opportunity_decisions,
+        [timeframe]: {
+          ...period,
+          status: "PRICE_STALE",
+          permission: "observe",
+          levels_active: false,
+          primary_reason: { code: "PRICE_STALE", message },
+        },
+      },
+    });
+  }
+
+  function schedulePriceExpiry(model) {
+    if (priceExpiryTimer !== null) clearTimeout(priceExpiryTimer);
+    priceExpiryTimer = null;
+    const period = model?.opportunity_decisions?.[timeframe];
+    const expires = Date.parse(model?.price_valid_until || "");
+    if (!Number.isFinite(expires) || !period?.levels_active
+      || !["allow", "conditional"].includes(period.permission)) return;
+    priceExpiryTimer = setTimeout(() => {
+      priceExpiryTimer = null;
+      if (!panel.isConnected) return;
+      suspendPrice("实时价格已过期，暂停执行并等待最新报价。");
+      automatic.readNow();
+    }, Math.max(0, expires - Date.now()));
   }
 
   function scheduleRefreshPoll() {
     stopRefreshPoll();
-    if (forcePending || !detailRebuildPending(lastModel)) return;
-    if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+    if (!detailRebuildPending(lastModel)) return;
+    if (!panel.querySelector("#strategy-detail-body")?.isConnected) return;
     if (refreshAttempts >= REFRESH_MAX_ATTEMPTS) {
-      setRefreshNote("后台仍在重算，可点击「重新推演」");
+      setRefreshNote("仍在分析，系统将自动重读");
       return;
     }
     // 2026-10-11 (E9): when the served payload carries an active rebuild-job
@@ -281,7 +309,7 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     // re-reads; the payload is fetched once after the job publishes.
     const receipt = lastModel?.refresh_job;
     if (receipt?.job_id && ["queued", "running"].includes(String(receipt.status || "").toLowerCase())) {
-      setRefreshNote("后台重建任务进行中，本面板会自动跟踪");
+      setRefreshNote("分析更新中");
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
         void pollRefreshJob(receipt);
@@ -304,10 +332,13 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   // snapshot (loadStrategy re-checks snapshot identity). Bounded like the
   // payload poll; aborted when the panel closes (no orphan timers, §九.2).
   async function pollRefreshJob(receipt) {
+    if (jobPollBusy) return;
+    jobPollBusy = true;
+    try {
     if (!receipt?.job_id) return;
-    if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+    if (!panel.querySelector("#strategy-detail-body")?.isConnected) return;
     if (refreshAttempts >= REFRESH_MAX_ATTEMPTS) {
-      setRefreshNote("后台仍在重算，可点击「重新推演」");
+      setRefreshNote("仍在分析，系统将自动重读");
       return;
     }
     refreshAttempts += 1;
@@ -318,13 +349,16 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     for (let attempt = 0; attempt < 80; attempt += 1) {
       if (controller.signal.aborted) return;
       if (String(state.status) === "success") {
-        if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+        if (!panel.querySelector("#strategy-detail-body")?.isConnected) return;
+        awaitingPublication = true;
+        publicationBaseKey = lastModel?.snapshot_key || null;
+        if (lastModel) lastModel = { ...lastModel, refresh_job: state };
         setRefreshNote("后台任务完成，正在读取新快照…");
         await refreshDetail();
         return;
       }
       if (state.status === "failed" || state.status === "missing") {
-        setRefreshNote(`后台任务失败：${state.error || "未知错误"}，可点击「重新推演」`);
+        setRefreshNote(`后台任务失败：${state.error || "未知错误"}，系统将自动重读`);
         return;
       }
       const delay = Math.max(250, Number(state.poll_after_ms) || 750);
@@ -351,7 +385,8 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
         return;
       }
     }
-    setRefreshNote("后台任务等待超时，可点击「重新推演」");
+    setRefreshNote("后台任务等待超时，系统将自动重读");
+      } finally { jobPollBusy = false; }
   }
 
   async function refreshDetail() {
@@ -368,11 +403,24 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       if (err?.name === "AbortError") return;
       console.warn("strategy:detail:refresh:error", err);
     }
-    const body = document.getElementById("strategy-detail-body");
+    const body = panel.querySelector("#strategy-detail-body");
     if (!body?.isConnected) return;
     if (!next) {
       scheduleRefreshPoll();
       return;
+    }
+    // A successful job receipt can precede the read replica/cache publication.
+    // Never reactivate the old identity or accept an unpublished placeholder.
+    if (awaitingPublication) {
+      const nextKey = String(next.snapshot_key || "");
+      if (!hasPublishedDetail(next) || !nextKey || nextKey.startsWith("missing:")
+        || nextKey === publicationBaseKey) {
+        setRefreshNote("新快照尚未读到，正在重试");
+        scheduleRefreshPoll();
+        return;
+      }
+      awaitingPublication = false;
+      publicationBaseKey = null;
     }
     if (modelKey(next) !== previousKey) {
       applyModel(next);
@@ -383,7 +431,8 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       // The snapshot arrived — say so once, then get out of the way. Scoped to
       // this panel: a reload during the 4 s must not clear the new drawer's note.
       setRefreshNote("已更新为最新快照");
-      setTimeout(() => {
+      refreshNoteTimer = setTimeout(() => {
+        refreshNoteTimer = null;
         if (panel.isConnected) setRefreshNote("");
       }, 4000);
       return;
@@ -392,19 +441,29 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   }
 
   function applyModel(model) {
+    if (!hasPublishedDetail(model) && hasPublishedDetail(lastModel)) {
+      // A job receipt is availability metadata, never a replacement for the
+      // published plan. Keep its original identity, levels and source clocks.
+      model = { ...lastModel, cache_state: "stale_revalidating",
+        refresh_job: model.refresh_job, refresh_state: model.refresh_state,
+        prewarm_status: model.prewarm_status };
+    }
     lastModel = model;
     renderBody(model);
+    schedulePriceExpiry(model);
     if (!detailRebuildPending(model)) {
       refreshAttempts = 0;
-      if (!forcePending) setRefreshNote("");
+      setRefreshNote("");
     }
     scheduleRefreshPoll();
   }
 
   function renderBody(model) {
-    const title = document.getElementById("strategy-detail-title");
-    const body = document.getElementById("strategy-detail-body");
+    const title = panel.querySelector("#strategy-detail-title");
+    const body = panel.querySelector("#strategy-detail-body");
     if (!body) return;
+    const disclosures = new Map([...body.querySelectorAll("details")].map((detail) =>
+      [detail.querySelector("summary")?.textContent.trim(), detail.open]));
 
     const instCode = model.instrument_code || instrumentId;
     const opportunity = model.opportunity_decisions?.[timeframe];
@@ -417,9 +476,14 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     );
     const cellDir = String(opportunity?.side || cellNode?.direction || "").toUpperCase();
     const cellDirLabel = cellDir === "LONG" ? "做多" : cellDir === "SHORT" ? "做空" : "";
+    const eligible = opportunity?.status === "READY" && opportunity?.permission === "allow"
+      && model.scan_item?.qualified !== false && !["stale", "stale_revalidating"].includes(model.cache_state);
+    const dataPending = ["WAIT_DATA", "PRICE_UNAVAILABLE", "PRICE_STALE"].includes(opportunity?.status);
     const dirLabel = pending
       ? "数据准备中"
-      : model.scan_item?.qualified === true ? cellDirLabel : "无交易机会 · 判断依据";
+      : dataPending ? "数据待更新"
+        : ["stale", "stale_revalidating"].includes(model.cache_state) ? "旧计划待更新"
+          : eligible ? cellDirLabel : "无交易机会";
     if (title) {
       title.textContent = `${instCode} · ${timeframe} · ${dirLabel}`;
       title.removeAttribute("title");
@@ -430,11 +494,6 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     // six placeholder market cards from an unpublished snapshot.
     if (pending) {
       body.innerHTML = renderPendingDetail(model);
-      const rebuildBtn = body.querySelector("[data-strategy-rebuild]");
-      if (rebuildBtn) {
-        rebuildBtn.disabled = forcePending;
-        rebuildBtn.addEventListener("click", () => triggerRebuild(), { once: true });
-      }
       return;
     }
 
@@ -450,7 +509,7 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
       renderPeriodOpportunity(opportunity, model, helpers),
       renderTimeframeFocus(model, timeframe, helpers),
       renderEventWatch(model, helpers),
-      buildDataDegradedCard(model),
+      renderSnapshotNote(model),
     ];
 
     // 2026-07-25: when the payload is degraded (cold cache / prewarm
@@ -464,87 +523,34 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
     }
 
     body.innerHTML = sections.filter(Boolean).join("");
-
-    // Wire the rebuild button (only present when degraded banner was rendered).
-    const rebuildBtn = body.querySelector("[data-strategy-rebuild]");
-    if (rebuildBtn) {
-      rebuildBtn.disabled = forcePending;
-      rebuildBtn.addEventListener("click", () => triggerRebuild(), { once: true });
+    for (const detail of body.querySelectorAll("details")) {
+      const key = detail.querySelector("summary")?.textContent.trim();
+      if (disclosures.has(key)) detail.open = disclosures.get(key);
     }
+
   }
 
-  async function triggerRebuild() {
-    if (forcePending) return;
-    forcePending = true;
-    stopRefreshPoll();
-    refreshAttempts = 0;
-    const body = document.getElementById("strategy-detail-body");
-    const btn = body?.querySelector("[data-strategy-rebuild]");
-    const headerBtn = document.getElementById("strategy-detail-rebuild");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "正在推演...";
-    }
-    if (headerBtn) {
-      headerBtn.disabled = true;
-      headerBtn.textContent = "正在推演...";
-    }
-    setRefreshNote("已转入后台推演，本面板会自动跟踪进度...");
-    try {
-      // 2026-10-11 (E9): the forced rebuild moved server-side to a tracked
-      // job, so this call returns quickly with a shell + refresh_job receipt
-      // instead of blocking the request for the full 10-18 s rebuild.
-      // Repeat clicks are safe: the backend dedupes onto the same active
-      // job (§九.2). forcePending stays true through applyModel so the
-      // model application does not also schedule a payload poll; the job
-      // poll below owns the wait from here.
-      const next = await loadStrategy(instrumentId, timeframe, {
-        force: true,
-        timeoutMs: 30000,
-      });
-      if (!body?.isConnected) return; // panel was closed during the wait
-      applyModel(next);
-      forcePending = false;
-      const receipt = next?.refresh_job;
-      if (
-        receipt?.job_id
-        && ["queued", "running"].includes(String(receipt.status || "").toLowerCase())
-      ) {
-        await pollRefreshJob(receipt);
-      } else {
-        scheduleRefreshPoll();
-      }
-    } catch (err) {
-      forcePending = false;
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "立即重建本单元";
-      }
-      setRefreshNote("重新推演失败，请稍后重试");
-      console.error("strategy:rebuild:error", err);
-    } finally {
-      if (headerBtn?.isConnected) {
-        headerBtn.disabled = false;
-        headerBtn.textContent = "重新推演";
-      }
+  function showLoadError(err) {
+    if (!panel.isConnected) return;
+    setRefreshNote("策略暂不可读，系统将自动重读");
+    if (!lastModel) {
+      panel.querySelector("#strategy-detail-title").textContent = "策略暂不可读";
+      panel.querySelector("#strategy-detail-body").innerHTML = '<div class="empty-state">策略暂不可读，系统将自动重读。</div>';
     }
   }
-
-  // The drawer needs a way out of every state, including the terminal one:
-  // a fresh snapshot whose plan levels the live price has already left behind
-  // has no queued work and no automatic recovery, so the user must be able to
-  // ask for a re-derivation on demand.
-  document.getElementById("strategy-detail-rebuild")?.addEventListener("click", () => {
-    void triggerRebuild();
-  });
 
   // Close handler
   const close = () => {
     if (!panel.isConnected && !overlay.isConnected) return;
+    automatic.stop();
     stopRefreshPoll();
+    if (priceExpiryTimer !== null) clearTimeout(priceExpiryTimer);
+    priceExpiryTimer = null;
     // 2026-10-11 (E9): the tracked-job poll must die with the panel too —
     // no orphan timers or requests after the drawer is dismissed (§九.2).
     jobController?.abort();
+    if (refreshNoteTimer) clearTimeout(refreshNoteTimer);
+    refreshNoteTimer = null;
     jobController = null;
     panel.classList.remove("is-open");
     overlay.classList.remove("is-visible");
@@ -563,7 +569,7 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   };
 
   overlay.addEventListener("click", close);
-  document.getElementById("strategy-detail-close")?.addEventListener("click", close);
+  panel.querySelector("#strategy-detail-close")?.addEventListener("click", close);
 
   // The sidebar and topbar intentionally sit above the scrim. Capture the
   // pointer before their handlers run so every click outside the drawer
@@ -582,22 +588,30 @@ export function openDetailPanel(instrumentId, timeframe, loadStrategy, onClose) 
   dismissActiveDetailPanel = close;
   layer = registerOverlay({ element: panel, priority: LAYER.dialog, modal: true, close });
 
+  const automatic = mountAutomaticRead(async ({signal}) => {
+    if (!panel.isConnected) return;
+    refreshAttempts = 0;
+    const next = await loadStrategy(instrumentId, timeframe, {bypassCache:true, signal});
+    if (signal.aborted || !panel.isConnected) return;
+    if (modelKey(next) !== modelKey(lastModel)) applyModel(next);
+    else { lastModel = next; scheduleRefreshPoll(); }
+  }, {
+    intervalMs: 45000,
+    isBusy: () => initialReadPending || jobPollBusy || Boolean(refreshTimer),
+    onError: () => suspendPrice("实时价格核验失败，暂停执行并等待更新。"),
+  });
   // Load and render strategy
   loadStrategy(instrumentId, timeframe)
     .then((model) => {
-      if (!document.getElementById("strategy-detail-body")?.isConnected) return;
+      if (!panel.querySelector("#strategy-detail-body")?.isConnected) return;
       applyModel(model);
     })
     .catch((err) => {
       // 2026-08-11: AbortError means a new panel was opened before this
       // one finished — silently ignore, the new panel handles its own render.
       if (err?.name === "AbortError") return;
-      const body = document.getElementById("strategy-detail-body");
-      if (body) body.innerHTML = errorState(`策略加载失败：${escapeHtml(err.message || String(err))}`);
-    });
+      showLoadError(err);
+    }).finally(() => { initialReadPending = false; });
 
-  // (mountedAt currently used for diagnostics; reserved for future deprecation)
-  void mountedAt;
-  void lastModel;
   return close;
 }

@@ -38,7 +38,7 @@ def test_p1_adapter_and_refresh_guards() -> None:
     assert "function bindMacroSelection" not in macro
     assert 'status: "live"' not in macro
     assert "boundRefreshButtons.has(button)" in monitoring
-    assert "pageController !== controller" in monitoring
+    assert "pageController !== owner || activeController !== controller" in monitoring
     assert "signal: controller.signal" in monitoring
 
 
@@ -61,6 +61,8 @@ def test_btc_cold_refresh_abort_cannot_overwrite_next_route(base_url) -> None:
         )
         page.goto(f"{base_url}/btc-derivatives-page")
         page.wait_for_function("document.querySelector('.btc-derivatives-page') !== null")
+        if page.locator("#reference-tools-body").is_hidden():
+            page.locator('[data-shell-action="toggle-tools"]').click()
         page.locator('[data-page-link="knowledge-base"]').click()
         page.locator(".knowledge-hero").wait_for()
         page.wait_for_timeout(400)

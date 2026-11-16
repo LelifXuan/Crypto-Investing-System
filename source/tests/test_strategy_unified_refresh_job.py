@@ -4,8 +4,8 @@
 - 冷读返回稳定 job 回执，重复冷读对同一品种去重到同一活动任务；
 - stale 先 LKG，再由后台任务重建，回执随 payload 下发；
 - 强制刷新转后台，不再在 GET 内同步重算；
-- 纯读与写事务拆开：请求路径不碰 writer session，job 内构建用读会话、
-  发布才进 writer gate；
+- 请求路径不碰 writer session；job 内构建、setup/audit 事实与发布统一进入
+  writer gate，覆盖完整事务；
 - job 失败有明确 error 回执，不静默；degraded 构建照常发布（cache_state=stale），
   与 precompute worker 的发布语义一致。
 
@@ -16,6 +16,7 @@ RefreshJobService 是进程内单例：fixture 清空其内存状态并停用持
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,6 +96,11 @@ def _patch_rebuild_stubs(monkeypatch, *, calls: list[str], upserts: list[dict], 
         async def build_unified_strategy(self, instrument, *, force=False):  # noqa: ANN001, ANN003
             return await build(instrument, force=force)
 
+    async def prepare():
+        calls.append("prepare_dependencies")
+
+    monkeypatch.setattr(rebuild_job, "_prepare_dependencies", prepare)
+    monkeypatch.setattr(rebuild_job, "_prepare_analysis_inputs", AsyncMock())
     monkeypatch.setattr(rebuild_job, "db_manager", _StubDbManager(calls))
     monkeypatch.setattr(rebuild_job, "MarketRepository", _StubRepo)
     monkeypatch.setattr(rebuild_job, "UnifiedStrategyService", _StubService)
@@ -102,7 +108,7 @@ def _patch_rebuild_stubs(monkeypatch, *, calls: list[str], upserts: list[dict], 
 
 
 @pytest.mark.asyncio
-async def test_rebuild_operation_builds_on_read_session_then_publishes_via_writer(
+async def test_rebuild_operation_gates_build_facts_and_publication_in_one_writer(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
@@ -116,10 +122,9 @@ async def test_rebuild_operation_builds_on_read_session_then_publishes_via_write
 
     result = await rebuild_job._rebuild_operation("BTC-USDT-PERP", reason="test")
 
-    # 读与写拆开（§九.3/§九.4）：构建全程在读会话内，writer gate 只包发布。
+    # 构建会写 setup / audit：完整事务进入 writer gate（§九.4）。
     assert calls == [
-        "open:read",
-        "close:read",
+        "prepare_dependencies",
         "open:writer",
         "close:writer",
     ], f"unexpected session lifecycle: {calls}"
@@ -276,6 +281,10 @@ def test_stale_read_serves_lkg_and_attaches_active_receipt(
             "status": "ready",
             "snapshot_key": "btc-usdt-perp:old",
             "unified_state": {"code": "NEUTRAL", "permission": "conditional"},
+            "timeframe_stack": [
+                {"timeframe": tf, "current_price": "100", "raw_status": {"cache_state": "fresh"}}
+                for tf in ("1M", "1w", "1d", "4h", "1h", "15m")
+            ],
             "opportunity_decisions": {tf: {"trade_timeframe": tf} for tf in ("1w", "1d", "4h")},
         },
         status="ready",
@@ -355,3 +364,63 @@ def test_force_read_returns_receipt_and_never_touches_writer_session(
 async def _forbidden_writer_session():
     raise AssertionError("GET /strategy/unified must not acquire the writer session")
     yield  # pragma: no cover — makes this an async generator dependency
+
+
+@pytest.mark.asyncio
+async def test_degraded_rebuild_keeps_last_known_good(monkeypatch):
+    calls, upserts = [], []
+    rebuild_job = _patch_rebuild_stubs(
+        monkeypatch,
+        calls=calls,
+        upserts=upserts,
+        build=lambda instrument, *, force=False: _async({"status": "degraded"}),
+    )
+
+    async def get_cache(self, cache_key):
+        return SimpleNamespace(payload_json=_stub_payload())
+
+    monkeypatch.setattr(
+        rebuild_job.MarketRepository, "get_page_snapshot_cache", get_cache, raising=False
+    )
+    with pytest.raises(RuntimeError, match="preserving_previous_snapshot"):
+        await rebuild_job._rebuild_operation("btc-usdt-perp", reason="scan")
+    assert upserts == []
+    assert calls == ["prepare_dependencies", "open:writer", "close:writer"]
+
+
+@pytest.mark.asyncio
+async def test_timeout_receipt_names_instrument_and_phase_instead_of_empty_error(
+    monkeypatch, isolated_job_service
+):
+    import asyncio
+
+    calls, upserts = [], []
+    rebuild_job = _patch_rebuild_stubs(
+        monkeypatch, calls=calls, upserts=upserts, build=_raise_build
+    )
+
+    async def stalled_dependency():
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(rebuild_job, "_prepare_dependencies", stalled_dependency)
+    monkeypatch.setattr(rebuild_job, "REBUILD_TIMEOUT_SECONDS", 0.02)
+    receipt = rebuild_job.enqueue_unified_rebuild("btc-usdt-perp", reason="test")
+    final = await isolated_job_service.wait(receipt.job_id, timeout_seconds=1)
+    assert final.status == "failed"
+    assert "instrument=btc-usdt-perp" in final.error
+    assert "phase=preparing_dependencies" in final.error
+    assert "limit=0.02s" in final.error
+    assert calls == [] and upserts == []
+
+
+@pytest.mark.asyncio
+async def test_optional_context_preparation_failure_stays_a_local_gap(monkeypatch, caplog):
+    from unittest.mock import AsyncMock
+
+    from app.services.strategy_unified import rebuild_job
+
+    dashboard = AsyncMock(side_effect=ValueError("malformed optional source cache"))
+    monkeypatch.setattr(rebuild_job.btc_derivatives_live_service, "dashboard", dashboard)
+    await rebuild_job._prepare_dependencies()
+    dashboard.assert_awaited_once_with(force=False)
+    assert "strategy_context_dependency_unavailable" in caplog.text

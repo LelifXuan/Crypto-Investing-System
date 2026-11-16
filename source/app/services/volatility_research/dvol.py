@@ -50,9 +50,7 @@ class DeribitDvolClient:
                 "resolution": resolution,
             },
         )
-        payload, latency_ms, _ = await self.http.request(
-            self.provider, endpoint, decimal_json=True
-        )
+        payload, latency_ms, _ = await self.http.request(self.provider, endpoint, decimal_json=True)
         rows = ((payload or {}).get("result") or {}).get("data") or []
         output: list[DvolCandle] = []
         for row in rows:

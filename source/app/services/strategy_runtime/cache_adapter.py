@@ -92,6 +92,7 @@ class PageSnapshotCacheAdapter:
     @staticmethod
     def _cache_key(instrument: str) -> str:
         from app.services.cache_registry import strategy_unified_cache_key
+
         return strategy_unified_cache_key(instrument)
 
     @staticmethod

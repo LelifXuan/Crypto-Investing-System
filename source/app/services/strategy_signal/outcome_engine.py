@@ -1,15 +1,32 @@
 from __future__ import annotations
 
-from datetime import timezone
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import Any
 
 from sqlalchemy import select
 
 from app.core.decimal_utils import D
-from app.db.models.market import StrategySignal, StrategySignalOutcome
+from app.db.models.market import (
+    StrategySignal,
+    StrategySignalOutcome,
+    StrategySignalReviewObservation,
+)
 from app.repositories.market_repository import MarketRepository
+from app.schemas.market import CandleRead
+from app.services.strategy_signal.observation_evidence import (
+    OBSERVATION_VERSION,
+    has_valid_evidence,
+    is_observable_signal,
+    make_evidence,
+    validated_candles,
+)
+from app.services.strategy_signal.review_storage import (
+    freeze_review_observation,
+    review_storage_available,
+)
 
-UTC = timezone.utc
+_RETURN_QUANTUM = Decimal("0.00000001")
 
 
 class StrategyOutcomeEngine:
@@ -34,20 +51,36 @@ class StrategyOutcomeEngine:
         result = await self.repository.session.execute(stmt)
         signals = list(result.scalars().all())
 
+        if signals and not await review_storage_available(self.repository.session):
+            return {
+                "status": "migration_required",
+                "updated": 0,
+                "skipped": len(signals),
+                "total": len(signals),
+            }
+
         updated = 0
         skipped = 0
         for signal in signals:
+            versioned = await self._get_versioned_observation(signal)
+            if versioned is not None:
+                # Even a damaged published observation is not overwritten.
+                # Readers will exclude it until a new version is available.
+                skipped += 1
+                continue
+            legacy = await self._get_existing_outcome(
+                signal.signal_key, signal.timeframe, signal.signal_ts
+            )
+            if legacy is not None and self.is_verified_observation(signal, legacy):
+                # Already verified in the previous table; retain it without
+                # generating a second copy under the same calculation rule.
+                skipped += 1
+                continue
             outcome = await self.build_outcome_for_signal(signal)
             if outcome is not None:
-                existing = await self._get_existing_outcome(
-                    signal.signal_key,
-                    signal.timeframe,
-                    signal.signal_ts,
-                )
-                if existing is not None:
-                    self._merge_outcome(existing, outcome)
-                else:
-                    self.repository.session.add(outcome)
+                # An unverified legacy outcome remains intact. The new record
+                # explicitly describes a post-hoc hypothetical observation.
+                self.repository.session.add(freeze_review_observation(outcome))
                 updated += 1
             else:
                 skipped += 1
@@ -55,16 +88,15 @@ class StrategyOutcomeEngine:
         if updated > 0:
             await self.repository.session.flush()
 
-        return {"updated": updated, "skipped": skipped, "total": len(signals)}
+        return {"status": "ready", "updated": updated, "skipped": skipped, "total": len(signals)}
 
     async def build_outcome_for_signal(
         self, signal: StrategySignal
     ) -> StrategySignalOutcome | None:
-        if signal.direction not in ("long", "short"):
+        if not is_observable_signal(signal):
             return None
-        entry = float(signal.entry_price or 0)
-        if entry <= 0:
-            return None
+        entry = D(signal.entry_price)
+        as_of = datetime.now(UTC)
 
         candles = await self.repository.list_candles_filtered(
             instrument_id=signal.instrument_id,
@@ -74,42 +106,99 @@ class StrategyOutcomeEngine:
             ascending=True,
         )
         windows = [1, 3, 6, 12, 24]
-        if not candles or len(candles) < max(windows):
-            return self._insufficient_outcome(signal)
-
-        return self._build_full_outcome(signal, candles, entry, windows)
+        candles = validated_candles(signal, candles, as_of=as_of)
+        if not candles:
+            return None
+        result = self._build_full_outcome(signal, candles, entry, windows)
+        if result.outcome_status == "active" and not result.payload_json.get("hit_order"):
+            result.outcome_status = "window_expired"
+        result.payload_json["observation_evidence"] = make_evidence(signal, candles, as_of=as_of)
+        return result
 
     def _build_full_outcome(
         self,
         signal: StrategySignal,
         candles: list,
-        entry: float,
+        entry: Decimal,
         windows: list[int],
     ) -> StrategySignalOutcome:
-        side = 1 if signal.direction == "long" else -1
-        stop = float(signal.stop_loss_price or 0)
-        tp1 = float(signal.take_profit_price or 0)
-        tp2 = float(signal.metadata_json.get("take_profit_2") or 0) if signal.metadata_json else 0
+        with localcontext() as context:
+            context.prec = 80
+            return self._calculate_full_outcome(signal, candles, entry, windows)
 
-        closes = [float(getattr(c, "close", c[-1] if isinstance(c, list) else 0)) for c in candles]
-        highs = [float(getattr(c, "high", c[-1] if isinstance(c, list) else 0)) for c in candles]
-        lows = [float(getattr(c, "low", c[-1] if isinstance(c, list) else 0)) for c in candles]
+    def is_verified_observation(self, signal, outcome) -> bool:
+        """Recheck both the frozen inputs and their published derived values."""
+        if not has_valid_evidence(signal, outcome):
+            return False
+        try:
+            rows = [
+                CandleRead.model_validate(row)
+                for row in outcome.payload_json["observation_evidence"]["candles"]
+            ]
+            expected = self._build_full_outcome(signal, rows, signal.entry_price, [1, 3, 6, 12, 24])
+            if expected.outcome_status == "active" and not expected.payload_json.get("hit_order"):
+                expected.outcome_status = "window_expired"
+            columns = (
+                "entry_ref_price",
+                "outcome_status",
+                "bars_1",
+                "bars_3",
+                "bars_6",
+                "bars_12",
+                "bars_24",
+                "return_1",
+                "return_3",
+                "return_6",
+                "return_12",
+                "return_24",
+                "mfe",
+                "mae",
+                "stop_hit_first",
+                "take_profit_hit_first",
+            )
+            return all(
+                getattr(outcome, name) == getattr(expected, name) for name in columns
+            ) and all(
+                (outcome.payload_json or {}).get(name) == expected.payload_json.get(name)
+                for name in ("hit_order", "sl_hit_bar", "tp_hit_bar")
+            )
+        except (AttributeError, ArithmeticError, KeyError, TypeError, ValueError):
+            return False
+
+    def _calculate_full_outcome(
+        self,
+        signal: StrategySignal,
+        candles: list,
+        entry: Decimal,
+        windows: list[int],
+    ) -> StrategySignalOutcome:
+        entry = D(entry)
+        side = Decimal("1") if signal.direction == "long" else Decimal("-1")
+        stop = D(signal.stop_loss_price)
+        tp1 = D(signal.take_profit_price)
+        tp2 = D(signal.metadata_json.get("take_profit_2")) if signal.metadata_json else Decimal("0")
+
+        closes = [D(getattr(c, "close", c[-1] if isinstance(c, list) else 0)) for c in candles]
+        highs = [D(getattr(c, "high", c[-1] if isinstance(c, list) else 0)) for c in candles]
+        lows = [D(getattr(c, "low", c[-1] if isinstance(c, list) else 0)) for c in candles]
 
         window_returns = {}
         for w in windows:
             idx = min(w, len(candles)) - 1
             if idx >= 0:
                 future_close = closes[idx]
-                ret = side * (future_close - entry) / entry if entry > 0 else 0
+                ret = side * (future_close - entry) / entry if entry > 0 else Decimal("0")
                 window_returns[f"bars_{w}"] = idx + 1
-                window_returns[f"return_{w}"] = round(ret, 8)
+                window_returns[f"return_{w}"] = ret.quantize(
+                    _RETURN_QUANTUM, rounding=ROUND_HALF_UP
+                )
             else:
                 window_returns[f"bars_{w}"] = 0
                 window_returns[f"return_{w}"] = None
 
         if signal.direction == "long":
-            mfe = max(h / entry - 1 for h in highs)
-            mae = min(low_val / entry - 1 for low_val in lows)
+            mfe = max((h - entry) / entry for h in highs)
+            mae = min((low_val - entry) / entry for low_val in lows)
             sl_hit = any(low_val <= stop for low_val in lows) if stop > 0 else False
             tp1_hit = any(h >= tp1 for h in highs) if tp1 > 0 else False
             tp2_hit = any(h >= tp2 for h in highs) if tp2 > 0 else False
@@ -163,43 +252,40 @@ class StrategyOutcomeEngine:
             timeframe=signal.timeframe,
             signal_ts=signal.signal_ts,
             direction=signal.direction,
-            entry_ref_price=D(str(entry)),
+            entry_ref_price=entry,
             outcome_status=status,
             bars_1=window_returns.get("bars_1"),
             bars_3=window_returns.get("bars_3"),
             bars_6=window_returns.get("bars_6"),
             bars_12=window_returns.get("bars_12"),
             bars_24=window_returns.get("bars_24"),
-            return_1=D(str(window_returns["return_1"])) if window_returns.get("return_1") is not None else None,
-            return_3=D(str(window_returns["return_3"])) if window_returns.get("return_3") is not None else None,
-            return_6=D(str(window_returns["return_6"])) if window_returns.get("return_6") is not None else None,
-            return_12=D(str(window_returns["return_12"])) if window_returns.get("return_12") is not None else None,
-            return_24=D(str(window_returns["return_24"])) if window_returns.get("return_24") is not None else None,
-            mfe=D(str(round(mfe, 8))),
-            mae=D(str(round(mae, 8))),
+            return_1=D(str(window_returns["return_1"]))
+            if window_returns.get("return_1") is not None
+            else None,
+            return_3=D(str(window_returns["return_3"]))
+            if window_returns.get("return_3") is not None
+            else None,
+            return_6=D(str(window_returns["return_6"]))
+            if window_returns.get("return_6") is not None
+            else None,
+            return_12=D(str(window_returns["return_12"]))
+            if window_returns.get("return_12") is not None
+            else None,
+            return_24=D(str(window_returns["return_24"]))
+            if window_returns.get("return_24") is not None
+            else None,
+            mfe=mfe.quantize(_RETURN_QUANTUM, rounding=ROUND_HALF_UP),
+            mae=mae.quantize(_RETURN_QUANTUM, rounding=ROUND_HALF_UP),
             stop_hit_first=stop_first,
             take_profit_hit_first=tp_first,
             payload_json=payload,
         )
 
-    def _insufficient_outcome(self, signal: StrategySignal) -> StrategySignalOutcome:
-        return StrategySignalOutcome(
-            signal_key=signal.signal_key,
-            signal_type=signal.signal_type,
-            recommendation_id=signal.recommendation_id,
-            instrument_id=signal.instrument_id,
-            timeframe=signal.timeframe,
-            signal_ts=signal.signal_ts,
-            direction=signal.direction,
-            outcome_status="insufficient_data",
-            entry_ref_price=signal.entry_price,
-        )
-
     @staticmethod
-    def _first_hit_bar(direction: str, candles: list, hit_type: str, price: float) -> int | None:
+    def _first_hit_bar(direction: str, candles: list, hit_type: str, price: Decimal) -> int | None:
         for i, c in enumerate(candles):
-            high = float(getattr(c, "high", 0))
-            low = float(getattr(c, "low", 0))
+            high = D(getattr(c, "high", 0))
+            low = D(getattr(c, "low", 0))
             if direction == "long":
                 if hit_type == "stop" and low <= price:
                     return i + 1
@@ -219,30 +305,27 @@ class StrategyOutcomeEngine:
         signal_ts,
     ) -> StrategySignalOutcome | None:
         result = await self.repository.session.execute(
-            select(StrategySignalOutcome).where(
+            select(StrategySignalOutcome)
+            .where(
                 StrategySignalOutcome.signal_key == signal_key,
                 StrategySignalOutcome.timeframe == timeframe,
                 StrategySignalOutcome.signal_ts == signal_ts,
-            ).limit(1)
+            )
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
-    @staticmethod
-    def _merge_outcome(existing: StrategySignalOutcome, new: StrategySignalOutcome) -> None:
-        existing.outcome_status = new.outcome_status
-        existing.return_1 = new.return_1
-        existing.return_3 = new.return_3
-        existing.return_6 = new.return_6
-        existing.return_12 = new.return_12
-        existing.return_24 = new.return_24
-        existing.bars_1 = new.bars_1
-        existing.bars_3 = new.bars_3
-        existing.bars_6 = new.bars_6
-        existing.bars_12 = new.bars_12
-        existing.bars_24 = new.bars_24
-        existing.mfe = new.mfe
-        existing.mae = new.mae
-        existing.stop_hit_first = new.stop_hit_first
-        existing.take_profit_hit_first = new.take_profit_hit_first
-        existing.entry_ref_price = new.entry_ref_price
-        existing.payload_json = new.payload_json
+    async def _get_versioned_observation(
+        self, signal: StrategySignal
+    ) -> StrategySignalReviewObservation | None:
+        result = await self.repository.session.execute(
+            select(StrategySignalReviewObservation).where(
+                StrategySignalReviewObservation.signal_key == signal.signal_key,
+                StrategySignalReviewObservation.signal_type == signal.signal_type,
+                StrategySignalReviewObservation.instrument_id == signal.instrument_id,
+                StrategySignalReviewObservation.timeframe == signal.timeframe,
+                StrategySignalReviewObservation.signal_ts == signal.signal_ts,
+                StrategySignalReviewObservation.observation_version == OBSERVATION_VERSION,
+            )
+        )
+        return result.scalar_one_or_none()

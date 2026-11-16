@@ -151,14 +151,17 @@ def test_mount_reads_scan_without_firing_prewarm(base_url):
 
         def fulfill_scan(route):
             scan_called["count"] += 1
-            route.fulfill(status=200, json={
-                "scanned_at": "2026-09-28T00:00:00+00:00",
-                "instruments": [],
-                "timeframes": ["1w", "1d", "4h"],
-                "matrix": [],
-                "ranked": [],
-                "cache_meta": {"source": "warming"},
-            })
+            route.fulfill(
+                status=200,
+                json={
+                    "scanned_at": "2026-09-28T00:00:00+00:00",
+                    "instruments": [],
+                    "timeframes": ["1w", "1d", "4h"],
+                    "matrix": [],
+                    "ranked": [],
+                    "cache_meta": {"source": "warming"},
+                },
+            )
 
         page.route("**/api/v1/strategy/unified**", fulfill_unified)
         page.route("**/api/v1/monitoring/**", fulfill_empty)

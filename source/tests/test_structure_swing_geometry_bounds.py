@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from app.services.structure.common import Pivot, ScoringConfig
 from app.services.structure.swing import SwingScorer
@@ -32,9 +33,9 @@ def test_swing_zigzag_points_are_bound_to_real_candles() -> None:
 
     for point in zigzag.points_json:
         candle = candles[point["index"]]
-        assert point["candle_high"] == candle.high
-        assert point["candle_low"] == candle.low
-        assert candle.low <= point["price"] <= candle.high
+        assert Decimal(point["candle_high"]) == Decimal(str(candle.high))
+        assert Decimal(point["candle_low"]) == Decimal(str(candle.low))
+        assert Decimal(str(candle.low)) <= Decimal(point["price"]) <= Decimal(str(candle.high))
         assert point["confirmed"] is True
     assert zigzag.meta_json["geometry_validation"] == "valid"
     assert zigzag.meta_json["invalid_point_count"] == 0

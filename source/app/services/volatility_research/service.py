@@ -91,11 +91,9 @@ class VolatilityResearchService:
         feature_values: dict[str, tuple[Decimal | None, dict[str, Any]]] = {}
 
         for label, window in windows.items():
-            subset = bars[-int(window):]
+            subset = bars[-int(window) :]
             params = {"window": int(window), "bar_seconds": bar_seconds, "annualization": "365d"}
-            feature_values[f"rv_close_{label}"] = (
-                realized_volatility(subset, bar_seconds), params
-            )
+            feature_values[f"rv_close_{label}"] = (realized_volatility(subset, bar_seconds), params)
             for decay in registry["realized_volatility"]["ewma_decay_candidates"]:
                 decimal_decay = Decimal(decay)
                 feature_values[f"rv_ewma_{label}_lambda_{decay}"] = (
@@ -104,10 +102,12 @@ class VolatilityResearchService:
                 )
             for estimator in ("parkinson", "garman_klass", "rogers_satchell", "realized_range"):
                 feature_values[f"rv_{estimator}_{label}"] = (
-                    range_volatility(subset, bar_seconds, estimator), params
+                    range_volatility(subset, bar_seconds, estimator),
+                    params,
                 )
             feature_values[f"rv_yang_zhang_{label}"] = (
-                yang_zhang_volatility(subset, bar_seconds), params
+                yang_zhang_volatility(subset, bar_seconds),
+                params,
             )
             bipower, jump = bipower_and_jump_volatility(subset, bar_seconds)
             feature_values[f"rv_bipower_{label}"] = (bipower, params)

@@ -10,8 +10,9 @@ whenever the poisoned row was fresher than the last good decision row.
 
 Guards:
 - the builder now writes under ``strategy_snapshot:*`` (key split);
-- the endpoint rebuilds when the cached row is not a decision.
+- a malformed row schedules background work without rebuilding on a read.
 """
+
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
@@ -26,6 +27,7 @@ from app.services.cache_registry import (
     strategy_bundle_cache_key,
     strategy_snapshot_cache_key,
 )
+from app.services.strategy_signal.rule_version import SCAN_RULE_VERSION, SIGNAL_MODEL_VERSION
 
 
 async def _dummy_db_session():
@@ -73,6 +75,7 @@ def _good_bundle_row():
             "timeframe": "4h",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "current_price": "2780.35",
+            "snapshot": {"config": {"model_versions": {"strategy_model": SIGNAL_MODEL_VERSION}}},
             "decision": {
                 "strategy_state": "SHORT_BIAS",
                 "strategy_state_label": "偏空观察",
@@ -99,27 +102,17 @@ def _good_bundle_row():
 
 
 @pytest.mark.asyncio
-async def test_bundle_endpoint_rebuilds_poisoned_row(monkeypatch) -> None:
-    """A snapshot-shaped row must trigger a rebuild, not a 500."""
+async def test_bundle_endpoint_queues_poisoned_row_without_rebuilding(monkeypatch) -> None:
+    """A snapshot-shaped row is unavailable until a valid publication arrives."""
 
     async def poisoned_cache(self, cache_key: str):  # noqa: ARG001
         return _poisoned_bundle_row()
 
     async def fake_refresh(self, instrument_id: str, timeframe: str, **kwargs):  # noqa: ARG001
-        row = _good_bundle_row()
-        payload = dict(row.payload_json)
-        payload.update(
-            {
-                "status": "ready",
-                "cache_state": "fresh",
-                "status_message": "策略信号已就绪",
-                "refresh_enqueued": False,
-            }
-        )
-        return payload
+        raise AssertionError("GET must not rebuild the strategy")
 
-    async def fake_upsert(self, **kwargs):  # noqa: ARG001
-        return None
+    async def fake_enqueue(self, instrument_id: str, timeframe: str, **kwargs):  # noqa: ARG001
+        return {"queued_keys": [strategy_bundle_cache_key(instrument_id, timeframe)]}
 
     monkeypatch.setattr(
         "app.repositories.market_repository.MarketRepository.get_page_snapshot_cache",
@@ -130,19 +123,20 @@ async def test_bundle_endpoint_rebuilds_poisoned_row(monkeypatch) -> None:
         fake_refresh,
     )
     monkeypatch.setattr(
-        "app.repositories.market_repository.MarketRepository.upsert_page_snapshot_cache",
-        fake_upsert,
+        "app.services.strategy_signal.service.StrategySignalService.enqueue_refresh",
+        fake_enqueue,
     )
 
     app = create_app(enable_lifespan=False)
     app.dependency_overrides[get_db_session] = _dummy_db_session
     app.dependency_overrides[get_db_writer_session] = _dummy_db_session
     with TestClient(app) as client:
-        response = client.get(
-            "/api/v1/strategy/bundle?instrument_id=eth-usdt-perp&timeframe=4h"
-        )
-        assert response.status_code == 200, response.text[:500]
-        assert response.json()["decision"]["strategy_state"] == "SHORT_BIAS"
+        response = client.get("/api/v1/strategy/bundle?instrument_id=eth-usdt-perp&timeframe=4h")
+        assert response.status_code == 503, response.text[:500]
+        assert response.json()["detail"] == {
+            "code": "strategy_published_snapshot_invalid",
+            "refresh_task_key": strategy_bundle_cache_key("eth-usdt-perp", "4h"),
+        }
 
 
 @pytest.mark.asyncio
@@ -177,9 +171,7 @@ async def test_bundle_endpoint_serves_good_row_without_rebuild(monkeypatch) -> N
     app.dependency_overrides[get_db_session] = _dummy_db_session
     app.dependency_overrides[get_db_writer_session] = _dummy_db_session
     with TestClient(app) as client:
-        response = client.get(
-            "/api/v1/strategy/bundle?instrument_id=eth-usdt-perp&timeframe=4h"
-        )
+        response = client.get("/api/v1/strategy/bundle?instrument_id=eth-usdt-perp&timeframe=4h")
         assert response.status_code == 200, response.text[:500]
         assert response.json()["decision"]["strategy_state"] == "SHORT_BIAS"
     assert calls == []
@@ -190,12 +182,10 @@ def test_snapshot_key_is_namespaced_apart_from_bundle_key():
     assert strategy_snapshot_cache_key("eth-usdt-perp", "4h") != strategy_bundle_cache_key(
         "eth-usdt-perp", "4h"
     )
-    assert strategy_snapshot_cache_key("eth-usdt-perp", "4h").startswith(
-        "strategy_snapshot:"
-    )
+    assert strategy_snapshot_cache_key("eth-usdt-perp", "4h").startswith("strategy_snapshot:")
 
 
-def test_bundle_cold_cache_returns_nullable_confidence_instead_of_500(monkeypatch):
+def test_bundle_cold_cache_returns_unavailability_instead_of_market_decision(monkeypatch):
     async def no_cache(self, cache_key):  # noqa: ARG001
         return None
 
@@ -215,11 +205,8 @@ def test_bundle_cold_cache_returns_nullable_confidence_instead_of_500(monkeypatc
     app.dependency_overrides[get_db_writer_session] = _dummy_db_session
     with TestClient(app) as client:
         response = client.get("/api/v1/strategy/bundle?instrument_id=eth-usdt-perp&timeframe=4h")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["decision"]["direction_confidence"] is None
-    assert payload["decision"]["confidence_score"] is None
-    assert payload["decision"]["strategy_permission"] == "observe_only"
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "strategy_snapshot_pending"
 
 
 def test_builder_persists_under_snapshot_key():
@@ -250,7 +237,7 @@ async def test_scan_marks_old_output_stale_when_inputs_newer(monkeypatch) -> Non
             "ranked": [],
             "instruments": ["btc-usdt-perp"],
             "scanned_at": (now - timedelta(hours=1)).isoformat(),
-            "cache_meta": {"source": "cache"},
+            "cache_meta": {"source": "cache", "rule_version": SCAN_RULE_VERSION},
         }
 
     class _UnifiedRow:
@@ -299,9 +286,7 @@ async def test_scan_marks_old_output_stale_when_inputs_newer(monkeypatch) -> Non
         "app.services.strategy_unified.opportunity_scanner.OpportunityScanner.scan_all",
         fake_scan_all,
     )
-    monkeypatch.setattr(
-        "app.services.precompute.precompute_service.enqueue_hint", noop_hint
-    )
+    monkeypatch.setattr("app.services.precompute.precompute_service.enqueue_hint", noop_hint)
     monkeypatch.setattr("app.api.v1.endpoints.strategy.db_manager.session", _scan_db_session)
 
     app = create_app(enable_lifespan=False)
@@ -330,7 +315,7 @@ async def test_scan_serves_cache_when_inputs_not_newer(monkeypatch) -> None:
             "ranked": [],
             "instruments": ["btc-usdt-perp"],
             "scanned_at": now.isoformat(),
-            "cache_meta": {"source": "cache"},
+            "cache_meta": {"source": "cache", "rule_version": SCAN_RULE_VERSION},
         }
 
     class _UnifiedRow:

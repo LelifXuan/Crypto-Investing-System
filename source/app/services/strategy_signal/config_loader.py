@@ -5,12 +5,13 @@ from pathlib import Path
 from typing import Any
 
 from app.core.paths import app_paths
+from app.services.strategy_signal.rule_version import SIGNAL_MODEL_VERSION
 
 DEFAULT_STRATEGY_SIGNAL_CONFIG: dict[str, Any] = {
-    "version": "market-strategy-signal-v1.7",
+    "version": "market-strategy-signal-v1.7-real-momentum-v3",
     "model_versions": {
-        "strategy_model": "strategy-signal-v1.7",
-        "scoring_engine": "direction-scoring-v1.7",
+        "strategy_model": SIGNAL_MODEL_VERSION,
+        "scoring_engine": "direction-scoring-v1.7-real-momentum-v3",
         "setup_lifecycle_engine": "setup-lifecycle-v1.7",
         "review_engine": "review-engine-v0.3",
     },

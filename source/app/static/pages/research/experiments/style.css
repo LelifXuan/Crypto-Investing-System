@@ -1,0 +1,26 @@
+[data-experiment-panel] { min-width: 0; }
+[data-study-form] input[type="text"] { width: 100%; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border, #dce0e7); color: var(--ink, #292c3e); background: var(--surface-elevated, #fafbfe); font: inherit; font-size: 14px; }
+[data-study-form] > fieldset, [data-study-form] > details { margin: 16px 0; padding: 12px 14px; border: 1px solid var(--border, #dce0e7); }
+[data-study-form] label:has(input[type="text"]) { display: grid; gap: 7px; min-width: 0; font-size: 13px; color: var(--text-secondary, #60677a); }
+[data-study-form] legend, [data-study-form] summary { font-size: 13px; }
+[data-study-summary] pre, [data-study-parameter-preview] pre { font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+[data-study-catalog-list] .research-strategy-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+[data-study-catalog-list] button { text-align: left; }
+.experiment-mobile-hint { display: none; }
+[data-experiment-history] > summary { cursor: pointer; font-size: 13px; padding: 8px 0; }
+.experiment-table-scroll { max-width: 100%; overflow: auto; margin: 12px 0; }
+.experiment-table-scroll table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.experiment-table-scroll th, .experiment-table-scroll td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border, #dce0e7); min-width: 100px; }
+.experiment-table-scroll thead th { color: var(--text-secondary, #60677a); font-weight: 500; }
+[data-experiment-report] section { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--border, #dce0e7); }
+[data-experiment-report] section h4 { font-size: 14px; margin: 8px 0; }
+[data-experiment-report] pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+[data-experiment-panel] [data-experiment-list] > button { display: block; width: 100%; margin: 8px 0; text-align: left; background: var(--surface-elevated, #fafbfe); color: var(--ink, #292c3e); box-shadow: none; }
+[data-experiment-panel] [data-experiment-list] > button[aria-pressed="true"] { background: var(--accent-soft, #e6e0f1); }
+/* Preserve a horizontal close label alongside long market metadata. */
+.research-strategy-dialog > header > button { flex: 0 0 auto; white-space: nowrap; min-width: 64px; }
+@media (max-width: 680px) {
+  .experiment-mobile-hint { display: block; }
+  .experiment-table-scroll { margin-right: -4px; padding-bottom: 6px; }
+  .experiment-table-scroll th, .experiment-table-scroll td { padding: 9px 8px; min-width: 90px; }
+}

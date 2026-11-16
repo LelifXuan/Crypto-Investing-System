@@ -84,8 +84,10 @@ class _SimpleMetrics:
         return {
             "counters": dict(self._counters),
             "gauges": dict(self._gauges),
-            "observations": {k: {"count": len(v), "sum": sum(v), "max": max(v) if v else 0}
-                             for k, v in self._observations.items()},
+            "observations": {
+                k: {"count": len(v), "sum": sum(v), "max": max(v) if v else 0}
+                for k, v in self._observations.items()
+            },
         }
 
     @staticmethod

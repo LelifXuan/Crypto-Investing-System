@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
+from automatic_read_support import wake_reader
 from playwright.sync_api import Error as PlaywrightError
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
@@ -199,8 +200,9 @@ def _json(route, payload: dict) -> None:
 
 
 @pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
-def test_monitoring_workbench_keyboard_refresh_and_route_cleanup() -> None:
+def test_monitoring_read_only_refresh_and_route_cleanup() -> None:
     from playwright.sync_api import sync_playwright
+    from retained_monitoring_component import install_retained_monitoring
 
     dashboard_reads = 0
     errors: list[str] = []
@@ -210,6 +212,7 @@ def test_monitoring_workbench_keyboard_refresh_and_route_cleanup() -> None:
             viewport={"width": 2560, "height": 1440}, reduced_motion="reduce"
         )
         page = context.new_page()
+        install_retained_monitoring(page)
         page.on("pageerror", lambda error: errors.append(str(error)))
 
         def route_api(route) -> None:
@@ -243,33 +246,19 @@ def test_monitoring_workbench_keyboard_refresh_and_route_cleanup() -> None:
         page.goto(f"{BASE_URL}/monitoring-page", wait_until="domcontentloaded")
         target = page.locator(".macro-layer-card").first
         target.wait_for(state="visible")
-        target.hover()
-        assert page.locator("[data-workbench-related='preview']").count() >= 1
-        assert page.locator("#monitoring-inspector").is_hidden()
-
-        target.focus()
-        target.press("Enter")
-        inspector = page.locator("#monitoring-inspector")
-        assert inspector.is_visible()
-        assert inspector.get_attribute("role") == "complementary"
-        capture_workbench(page, "monitoring-open")
-        assert page.locator("[data-workbench-related='selected']").count() >= 1
-        assert page.locator(".is-semantic-value-change, .is-semantic-state-change").count() == 0
-
+        target.click()
+        assert target.get_attribute("role") is None
+        assert page.locator("[data-workbench-selectable], #monitoring-inspector").count() == 0
+        assert page.get_by_role("button", name="查看来源").count() == 0
+        assert page.locator(".macro-indicator-foot").first.inner_text().endswith("2026/08/29")
+        capture_workbench(page, "monitoring-full-width")
         page.locator(".monitoring-refresh").click()
         page.wait_for_function(
-            "document.querySelector('#monitoring-inspector')?.textContent.includes('64')"
+            "document.querySelector('.macro-score-block > strong')?.textContent === '64'"
         )
-        assert inspector.is_visible()
-        inspector.press("Escape")
-        assert inspector.is_hidden()
-        assert page.evaluate("document.activeElement?.classList.contains('macro-layer-card')")
-
-        target = page.locator(".macro-layer-card").first
-        target.click()
+        assert page.locator("#monitoring-inspector").count() == 0
         page.locator(".monitoring-refresh").click()
         page.wait_for_function("document.querySelector('.macro-layer-card') === null")
-        assert inspector.is_hidden()
 
         page.locator('[data-page-link="market-analysis"]').click()
         page.wait_for_url("**/indicators-page")
@@ -292,7 +281,7 @@ def test_monitoring_workbench_keyboard_refresh_and_route_cleanup() -> None:
         ({"width": 800, "height": 900}, "dialog"),
     ],
 )
-def test_btc_workbench_drawer_resize_and_selection_lifecycle(viewport: dict, role: str) -> None:
+def test_btc_full_width_refresh_and_route_lifecycle(viewport: dict, role: str) -> None:
     from playwright.sync_api import sync_playwright
 
     dashboard_reads = 0
@@ -318,46 +307,18 @@ def test_btc_workbench_drawer_resize_and_selection_lifecycle(viewport: dict, rol
 
         page.route("**/api/v1/**", route_api)
         page.goto(f"{BASE_URL}/btc-derivatives-page", wait_until="domcontentloaded")
-        target = page.locator("#btc-open-summary-evidence")
-        target.wait_for(state="visible")
-        target.press("Space")
-        inspector = page.locator("#btc-workbench-inspector")
-        assert inspector.is_visible()
-        assert inspector.get_attribute("role") == role
-        capture_workbench(page, f"btc-open-{viewport['width']}")
-        assert inspector.get_attribute("aria-modal") == ("true" if role == "dialog" else "false")
-        if role == "dialog":
-            assert page.locator("body").evaluate(
-                "el => el.classList.contains('is-workbench-inspector-drawer-open')"
-            )
-            assert page.locator(".workbench-inspector-close").evaluate(
-                "el => document.activeElement === el"
-            )
-            rect = inspector.evaluate(
-                "el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); "
-                "const root = document.querySelector('#page-root'); "
-                "const rs = getComputedStyle(root); "
-                "return { y: r.y, height: r.height, bottom: r.bottom, position: s.position, "
-                "top: s.top, maxHeight: s.maxHeight, scrollY, innerHeight, "
-                "rootWillChange: rs.willChange, rootTransform: rs.transform }; }"
-            )
-            assert rect["y"] < viewport["height"], rect
-            assert rect["bottom"] <= viewport["height"] + 1, rect
-        else:
-            assert not page.locator("body").evaluate(
-                "el => el.classList.contains('is-workbench-inspector-drawer-open')"
-            )
-
-        page.locator("#btc-refresh").evaluate("el => el.click()")
-        page.wait_for_function(
-            "document.querySelector('#btc-workbench-inspector')?.textContent.includes('0.03')"
-        )
-        assert inspector.is_visible()
-        inspector.press("Escape")
-        assert inspector.is_hidden()
-        # Refresh replaces the summary controls, so the remounted inspector
-        # returns focus to the stable refresh action.
-        assert page.evaluate("document.activeElement?.id === 'btc-refresh'")
+        page.locator(".btc-direction-overview").wait_for(state="visible")
+        canvas = page.locator('[data-chart-id="leverage_pressure_timeline"] canvas').first
+        canvas.click()
+        assert page.locator(".workbench-inspector, [data-workbench-selectable]").count() == 0
+        capture_workbench(page, f"btc-full-width-{viewport['width']}")
+        wake_reader(page)
+        page.wait_for_function("""() => {
+          const el=document.querySelector('[data-chart-id="leverage_pressure_timeline"] canvas');
+          const c=window.Chart?.getChart(el);
+          return c?.data.datasets.some(d=>d.label==='Funding Z' && d.data.includes(0.03));
+        }""")
+        assert page.locator("#btc-workbench-inspector, #btc-open-summary-evidence").count() == 0
 
         page.locator('[data-page-link="monitoring-overview"]').evaluate("el => el.click()")
         page.wait_for_url("**/monitoring-page")
@@ -373,7 +334,7 @@ def test_btc_workbench_drawer_resize_and_selection_lifecycle(viewport: dict, rol
 
 @pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
 def test_market_events_feed_refresh_replacement_and_route_cleanup() -> None:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     event_reads = 0
     errors: list[str] = []
@@ -412,14 +373,17 @@ def test_market_events_feed_refresh_replacement_and_route_cleanup() -> None:
         page.goto(f"{BASE_URL}/market-events-page", wait_until="domcontentloaded")
         target = page.locator(".event-card").first
         target.wait_for(state="visible")
-        assert "btc-usdt-perp" in target.text_content()
+        expect(target.locator(".event-feed-related")).to_have_text("关联品种：BTC")
+        expect(target).not_to_contain_text("btc-usdt-perp")
         assert page.locator("#events-inspector").count() == 0
         capture_workbench(page, "events-feed")
 
-        page.locator("#events-refresh").click()
+        wake_reader(page)
         page.wait_for_function("document.querySelector('.event-card') === null")
         assert page.locator("#events-inspector").count() == 0
 
+        if page.locator("#reference-tools-body").is_hidden():
+            page.locator('[data-shell-action="toggle-tools"]').click()
         page.locator('[data-page-link="knowledge-base"]').click()
         page.wait_for_url("**/knowledge-page")
         assert page.locator("#events-inspector").count() == 0
@@ -472,18 +436,20 @@ def test_macro_day_selection_refresh_replacement_and_route_cleanup() -> None:
         day = page.locator(".calendar-day[data-workbench-selectable]").first
         day.wait_for(state="visible")
         day.press("Space")
-        inspector = page.locator("#macro-inspector")
-        assert inspector.is_visible()
-        assert "事件数量" in inspector.text_content()
+        assert day.get_attribute("data-workbench-related") == "selected"
+        assert page.locator("#macro-inspector").count() == 0
         capture_workbench(page, "macro-open")
 
-        page.locator("#macro-sync-button").click()
+        page.locator("#macro-calendar-toggle").focus()
+        wake_reader(page)
         page.wait_for_function(
             "document.querySelector('.calendar-day[data-workbench-selectable]') === null"
         )
-        assert inspector.is_hidden()
-        assert page.evaluate("document.activeElement?.id === 'macro-sync-button'")
+        assert page.locator("#macro-inspector").count() == 0
+        assert page.evaluate("document.activeElement?.id === 'macro-calendar-toggle'")
 
+        if page.locator("#reference-tools-body").is_hidden():
+            page.locator('[data-shell-action="toggle-tools"]').click()
         page.locator('[data-page-link="knowledge-base"]').click()
         page.wait_for_url("**/knowledge-page")
         page.locator("#macro-inspector").wait_for(state="detached")

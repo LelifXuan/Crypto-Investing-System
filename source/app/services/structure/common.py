@@ -7,7 +7,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 LOOKBACK_BY_TIMEFRAME = {"1h": 240, "4h": 180, "1d": 180, "1w": 120, "30d": 120}
-STRUCTURE_DETECTOR_VERSION = "structure-v8-stable"
+STRUCTURE_DETECTOR_VERSION = "structure-v12-channel-scales"
 SYSTEMS = ("swing", "classic", "profile")
 
 

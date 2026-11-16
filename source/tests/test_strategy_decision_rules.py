@@ -143,6 +143,7 @@ def test_v16_triggered_state_requires_ready_trigger_and_rr():
         long_entry=100,
         long_stop=96,
         long_tp1=112,
+        lower_tf_payload={"cache_state": "fresh"},
     )
 
     decision = _decision(snapshot)
@@ -150,16 +151,8 @@ def test_v16_triggered_state_requires_ready_trigger_and_rr():
     assert decision["strategy_state"] == "LONG_TRIGGERED"
 
 
-def test_trigger_state_uses_ev_score():
-    """Trigger condition now uses ev_score (p_win * rr * 100) instead of just rr threshold.
-
-    With V1.7.5 the trigger fires only when ev_score = setup_probability * rr * 100
-    is >= ev_threshold (65). A low setup_probability must suppress the trigger
-    even when rr alone is high enough to clear the old min_rr_trade gate.
-    """
-    # rr = (103 - 100) / (100 - 98) = 1.5 (just at min_rr_trade); old code would
-    # accept this. With setup_probability=0.4, ev_score = 0.4 * 1.5 * 100 = 60
-    # which is below ev_threshold=65, so the new trigger must NOT fire.
+def test_trigger_uses_minimum_rr_and_ignores_legacy_probability():
+    """A historical, uncalibrated value must not change an otherwise valid trigger."""
     snapshot = _snapshot(
         mtf_trend_bullish=100,
         bullish_structure=100,
@@ -181,11 +174,12 @@ def test_trigger_state_uses_ev_score():
         long_tp1=103,
         long_tp2=106,
         setup_probability=0.4,
+        lower_tf_payload={"cache_state": "fresh"},
     )
 
     decision = _decision(snapshot)
 
-    assert decision["strategy_state"] != "LONG_TRIGGERED"
+    assert decision["strategy_state"] == "LONG_TRIGGERED"
 
 
 def test_v16_blocks_high_conflict_market():

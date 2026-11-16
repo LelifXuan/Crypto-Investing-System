@@ -8,6 +8,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import desc, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.models.market import StrategySignal
 from app.repositories.market_repository import MarketRepository
@@ -22,8 +23,10 @@ from app.services.cache_registry import (
 )
 from app.services.strategy_signal.confidence_dimensions import build_confidence_report
 from app.services.strategy_signal.config_loader import load_strategy_signal_config
+from app.services.strategy_signal.input_contract import is_usable_price
 from app.services.strategy_signal.iteration_engine import IterationEngine
 from app.services.strategy_signal.review_engine import ReviewEngine
+from app.services.strategy_signal.rule_version import SIGNAL_MODEL_VERSION
 from app.services.strategy_signal.scoring_engine import DirectionScoringEngine
 from app.services.strategy_signal.setup_lifecycle import (
     ACTIVE_STATES,
@@ -79,34 +82,99 @@ class StrategySignalService:
         if cache is not None and isinstance(cache.payload_json, dict) and cache.payload_json:
             freshness = source_freshness(cache.source_updated_at, timeframe)
             payload = dict(cache.payload_json)
+            snapshot = payload.get("snapshot")
+            snapshot_config = snapshot.get("config") if isinstance(snapshot, dict) else None
+            model_versions = (
+                snapshot_config.get("model_versions") if isinstance(snapshot_config, dict) else None
+            )
+            source_model = (
+                model_versions.get("strategy_model") if isinstance(model_versions, dict) else None
+            )
+            current_model = SIGNAL_MODEL_VERSION
+            old_rule = source_model != current_model
+            if old_rule:
+                status = "stale" if status in {"fresh", "stale"} else status
+                previous = payload.get("decision")
+                if isinstance(previous, dict):
+                    payload["historical_decision"] = previous
+                    historical = {
+                        **previous,
+                        "historical_strategy_state": previous.get("strategy_state"),
+                        "historical_strategy_bias": previous.get("strategy_bias"),
+                        "strategy_state": "HISTORICAL_RULE_SNAPSHOT",
+                        "strategy_state_label": "旧规则结果，仅供回看",
+                        "strategy_permission": "observe_only",
+                        "strategy_permission_label": "仅供回看",
+                        "next_trigger": "旧规则结果仅供回看，请等待新规则更新。",
+                        "trigger_summary": "旧规则结果仅供回看。",
+                        "active_setup": None,
+                    }
+                    for key in (
+                        "primary_strategy",
+                        "alternative_strategy",
+                        "backup_strategy",
+                        "long_plan",
+                        "short_plan",
+                    ):
+                        plan = previous.get(key)
+                        if isinstance(plan, dict):
+                            historical[key] = {
+                                **plan,
+                                "entry_zone": [],
+                                "entry_price_range": [],
+                                "entry_price": None,
+                                "stop_price": None,
+                                "take_profit_1": None,
+                                "take_profit_2": None,
+                                "risk_reward_ratio": None,
+                                "risk_reward_1": None,
+                                "capital_pct": 0,
+                                "max_leverage": 0,
+                                "levels": {},
+                            }
+                    payload["decision"] = historical
             payload.update(
                 {
                     "status": "ready" if status == "fresh" else status,
                     "cache_state": status,
-                    "freshness_state": freshness.state,
+                    "freshness_state": "stale_revalidating" if old_rule else freshness.state,
                     "source_age_seconds": freshness.age_seconds,
-                    "refresh_enqueued": status in {"stale", "missing", "updating"}
-                    or freshness.state in {"expired", "missing"},
+                    "refresh_enqueued": False,
                     "snapshot_at": cache.snapshot_at,
                     "data_ts": cache.data_ts,
                     "expires_at": cache.expires_at,
                     "source_version": cache.source_version or CACHE_SOURCE_VERSION,
-                    "status_message": bundle_status_message(status),
+                    "status_message": "旧规则结果仅供回看，等待按新规则更新。"
+                    if old_rule
+                    else bundle_status_message(status),
+                    "rule_version_state": "historical" if old_rule else "current",
                 }
             )
             if (
-                status in {"stale", "missing", "error"}
-                or freshness.state in {"expired", "missing"}
+                status in {"stale", "missing", "error"} or freshness.state in {"expired", "missing"}
             ) and enqueue_refresh:
-                await self.enqueue_refresh(
+                receipt = await self.enqueue_refresh(
                     instrument_id, timeframe, reason=f"strategy_cache_{status}"
                 )
-                payload["refresh_enqueued"] = True
+                keys = receipt.get("queued_keys", []) if isinstance(receipt, dict) else []
+                key = strategy_bundle_cache_key(instrument_id, timeframe)
+                payload["refresh_enqueued"] = key in keys
+                payload["refresh_task_key"] = key if key in keys else None
             return payload
 
-        if enqueue_refresh:
+        receipt = (
             await self.enqueue_refresh(instrument_id, timeframe, reason="strategy_cache_missing")
-        return self._missing_payload(instrument_id, timeframe, refresh_enqueued=enqueue_refresh)
+            if enqueue_refresh
+            else None
+        )
+        keys = receipt.get("queued_keys", []) if isinstance(receipt, dict) else []
+        key = strategy_bundle_cache_key(instrument_id, timeframe)
+        return self._missing_payload(
+            instrument_id,
+            timeframe,
+            refresh_enqueued=key in keys,
+            refresh_task_key=key if key in keys else None,
+        )
 
     async def refresh_bundle(
         self,
@@ -158,7 +226,14 @@ class StrategySignalService:
             )
             return payload
         except Exception as exc:
+            if isinstance(exc, SQLAlchemyError):
+                raise  # The caller owns rollback/close of the failed transaction.
             now = _utc_now()
+            existing = await self.repository.get_page_snapshot_cache(
+                strategy_bundle_cache_key(instrument_id, timeframe)
+            )
+            if existing is not None and existing.payload_json and existing.status == "ready":
+                raise
             await self.repository.upsert_page_snapshot_cache(
                 cache_key=strategy_bundle_cache_key(instrument_id, timeframe),
                 page_type="strategy",
@@ -178,6 +253,9 @@ class StrategySignalService:
 
     async def build_bundle_uncached(self, instrument_id: str, timeframe: str) -> dict:
         config = load_strategy_signal_config()
+        versions = config.get("model_versions")
+        if not isinstance(versions, dict) or versions.get("strategy_model") != SIGNAL_MODEL_VERSION:
+            raise StrategySignalUnavailable("策略规则版本与配置不一致，无法生成新快照。")
         snapshot = await StrategySnapshotBuilder(self.repository).build(
             instrument_id,
             timeframe,
@@ -192,16 +270,32 @@ class StrategySignalService:
         )
         if active_setup is not None:
             lifecycle = evaluate_setup_lifecycle(active_setup, snapshot, config)
-            decision = apply_lifecycle_to_decision(decision, active_setup, lifecycle)
-            decision["setup_lifecycle"]["state_label"] = self._state_label(lifecycle.get("state"))
-            decision["missed_move"] = {
-                "moved_r": lifecycle.get("moved_r"),
-                "moved_atr": lifecycle.get("moved_atr"),
-                "is_missed": lifecycle.get("state") == "MOVE_MISSED",
-            }
-            await self._update_setup_state(
-                active_setup["setup_id"], lifecycle.get("state") or "SETUP_DETECTED"
+            missing_momentum = bool(
+                (snapshot.get("momentum_evidence") or {}).get("required_missing")
             )
+            lifecycle_state = lifecycle.get("state")
+            if missing_momentum and lifecycle_state not in TERMINAL_STATES | {"TP1_HIT"}:
+                # Keep the frozen setup, but neither publish nor persist an
+                # entry transition while its momentum evidence is incomplete.
+                decision["active_setup"] = active_setup
+                decision["setup_lifecycle"] = {
+                    "state": active_setup.get("last_lifecycle_state") or "SETUP_DETECTED",
+                    "state_label": "等待动量数据",
+                    "reason": "动量历史不足，暂停入场信号。",
+                    "is_terminal": False,
+                    "paused_for_momentum": True,
+                }
+            else:
+                decision = apply_lifecycle_to_decision(decision, active_setup, lifecycle, config)
+                decision["setup_lifecycle"]["state_label"] = self._state_label(lifecycle_state)
+                decision["missed_move"] = {
+                    "moved_r": lifecycle.get("moved_r"),
+                    "moved_atr": lifecycle.get("moved_atr"),
+                    "is_missed": lifecycle_state == "MOVE_MISSED",
+                }
+                await self._update_setup_state(
+                    active_setup["setup_id"], lifecycle_state or "SETUP_DETECTED"
+                )
         else:
             candidate = await self._maybe_persist_candidate_setup(snapshot, decision, config)
             if candidate is not None:
@@ -219,10 +313,7 @@ class StrategySignalService:
             snapshot["timeframe"],
             limit=80,
         )
-        proposals = await IterationEngine(self.repository).list_proposals(
-            snapshot["instrument_id"],
-            snapshot["timeframe"],
-        )
+        proposals = IterationEngine(self.repository).proposals_for_review(review)
         confidence_value = float(decision.get("confidence_score") or scores.confidence or 0.0)
         status = "ready" if confidence_value >= 70 else "low_confidence"
         status_message = (
@@ -269,12 +360,14 @@ class StrategySignalService:
         return response.model_dump(mode="json")
 
     async def _get_active_setup(self, instrument_id: str, timeframe: str) -> dict | None:
+        current_model = SIGNAL_MODEL_VERSION
         stmt = (
             select(StrategySignal)
             .where(
                 StrategySignal.instrument_id == instrument_id,
                 StrategySignal.timeframe == timeframe,
                 StrategySignal.signal_type == "strategy_setup",
+                StrategySignal.metadata_json["model_version"].as_string() == current_model,
             )
             .order_by(desc(StrategySignal.signal_ts))
             .limit(20)
@@ -283,6 +376,10 @@ class StrategySignalService:
         for row in result.scalars().all():
             metadata = row.metadata_json or {}
             if metadata.get("setup_version") != "v1.7":
+                continue
+            # Preserve older frozen setups as historical facts; they cannot
+            # silently restore trigger states produced by a different rule set.
+            if metadata.get("model_version") != current_model:
                 continue
             setup = metadata.get("setup")
             if not isinstance(setup, dict):
@@ -413,9 +510,11 @@ class StrategySignalService:
                 "setup_version": "v1.7",
                 "setup": _jsonable(setup),
                 "model_version": str(
-                    config.get("model_versions", {}).get("strategy_model", "strategy-signal-v1.7")
+                    config.get("model_versions", {}).get("strategy_model", SIGNAL_MODEL_VERSION)
                 ),
-                "config_version": str(config.get("version", "market-strategy-signal-v1.7")),
+                "config_version": str(
+                    config.get("version", "market-strategy-signal-v1.7-real-momentum-v3")
+                ),
                 "initial_snapshot_hash": setup.get("initial_snapshot_hash"),
             },
         )
@@ -452,17 +551,17 @@ class StrategySignalService:
         decision: dict,
         config: dict,
     ) -> None:
-        from datetime import date as date_type
-
         from sqlalchemy import func, select
 
-        today = date_type.today()
+        # signal_ts and the stored daily boundary are UTC, not local time.
+        today = _utc_now().date()
         stmt = (
             select(func.count())
             .select_from(StrategySignal)
             .where(
                 StrategySignal.instrument_id == instrument_id,
                 StrategySignal.timeframe == timeframe,
+                StrategySignal.signal_type == "market_strategy_signal",
                 func.date(StrategySignal.signal_ts) == today,
             )
         )
@@ -481,8 +580,11 @@ class StrategySignalService:
 
     async def save_signal(self, instrument_id: str, timeframe: str) -> dict:
         bundle = await self.get_bundle(instrument_id, timeframe, enqueue_refresh=False)
-        if bundle.get("cache_state") in {"missing", "updating", "error"} or not bundle.get(
-            "decision"
+        if (
+            bundle.get("cache_state") in {"missing", "updating", "error"}
+            or bundle.get("rule_version_state") == "historical"
+            or not bundle.get("decision")
+            or not is_usable_price(bundle.get("current_price"))
         ):
             raise StrategySignalUnavailable("暂无可保存的策略信号，请等待后台刷新完成后再保存。")
         snapshot = bundle["snapshot"]
@@ -535,8 +637,10 @@ class StrategySignalService:
             "config_version": config_version,
             "entry_mode": primary.get("entry_mode") or decision.get("entry_mode"),
             "take_profit_2": _decimal(primary.get("take_profit_2")),
-            "entry_conditions": primary.get("entry_conditions") or primary.get("confirmation_criteria", []),
-            "invalidation_rules": primary.get("invalidation_rules") or primary.get("invalidation_criteria", []),
+            "entry_conditions": primary.get("entry_conditions")
+            or primary.get("confirmation_criteria", []),
+            "invalidation_rules": primary.get("invalidation_rules")
+            or primary.get("invalidation_criteria", []),
             "trigger_diagnostics": decision.get("trigger_diagnostics"),
         }
         if decision.get("active_setup"):
@@ -577,7 +681,8 @@ class StrategySignalService:
                     },
                 }
             ),
-            metadata_json=metadata,
+            # JSON has no Decimal type; preserve exact numeric values as text.
+            metadata_json=_jsonable(metadata),
         )
         self.repository.session.add(signal)
         await self.repository.session.flush()
@@ -588,6 +693,7 @@ class StrategySignalService:
         timeframe: str,
         *,
         refresh_enqueued: bool,
+        refresh_task_key: str | None = None,
     ) -> dict:
         now = _utc_now()
         return {
@@ -599,7 +705,9 @@ class StrategySignalService:
             "cache_state": "missing",
             "freshness_state": "missing",
             "source_age_seconds": None,
-            "status_message": "暂无策略快照，后台正在准备当前标的与周期的数据。",
+            "status_message": "暂无策略快照，后台正在准备当前标的与周期的数据。"
+            if refresh_enqueued
+            else "暂无策略快照。",
             "snapshot": {
                 "instrument_id": instrument_id,
                 "timeframe": timeframe,
@@ -611,6 +719,7 @@ class StrategySignalService:
             "iteration_proposals": [],
             "dependency_state": {},
             "refresh_enqueued": refresh_enqueued,
+            "refresh_task_key": refresh_task_key,
             "snapshot_at": None,
             "data_ts": None,
             "expires_at": expires_at_for_strategy(timeframe, now),
@@ -658,6 +767,6 @@ class StrategySignalService:
             "conflict_reasons": [],
             "evidence_matrix": [],
             "review_tags": [],
-            "explain": ["当前没有可用策略快照，系统已把当前标的和周期加入后台预计算队列。"],
+            "explain": ["当前没有可用策略快照，需等待后台预计算完成。"],
             "generated_at": _utc_now().isoformat(),
         }

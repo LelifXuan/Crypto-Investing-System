@@ -10,16 +10,10 @@ What went wrong, and what these tests pin:
    instrument × timeframe showed 做空 / 看空. Two surfaces, two stories.
 3. The same "no result" situation appeared under two different words
    ("数据构建中" for missing cells, "等待确认" for the rest).
-4. (2026-09-23 stale-serving) A stale cell hid its last good direction behind
-   "数据准备中". Per AGENTS.md §九.1 a stale snapshot with last-known-good
-   must render the old conclusion first: stale-directional cells now show
-   the direction with its directional tone + "数据更新中"; the dashed
-   stale border (not a bleached tone) tells it apart from a fresh signal.
-5. (2026-09-23 directional tone) An explicit direction always wears its
-   bottom color — candidate, stale and qualified share bullish/bearish;
-   only directionless cells (idle/pending) stay neutral. Promotion is told
-   by the small label ("等待确认"/"数据更新中" vs none) and the dashed
-   border, never by bleaching the signal color.
+4. A stale published direction must remain visible as history while its
+   cell is disabled and neutral. It is not a current trading opportunity.
+5. Rejected, missing and stale cells never receive opportunity styling or
+   enter the ranked trade list. Only a fresh qualified cell is promoted.
 """
 
 from __future__ import annotations
@@ -42,13 +36,16 @@ def _matrix_source() -> str:
 def _cell_state_module() -> str:
     """The helper slice of renderScanMatrix.js, runnable by node.
 
-    Everything from the state tables down to ``cellState`` is self-contained —
-    it imports nothing — so it can be extracted verbatim and executed.
+    Include the same shared execution-level validator used by the browser.
     """
     source = _matrix_source()
     start = source.index("const DATA_PENDING_STATES")
     end = source.index("const DIRECTION_ICON_PATH")
-    return source[start:end].replace("export function cellState", "function cellState")
+    levels = (ROOT / "app/static/pages/strategy/executionLevels.js").read_text(encoding="utf-8")
+    levels = levels.replace(
+        "export function hasValidExecutionLevels", "function hasValidExecutionLevels"
+    )
+    return levels + source[start:end].replace("export function cellState", "function cellState")
 
 
 def _cell_state(item) -> dict:
@@ -79,23 +76,34 @@ def _fresh(**overrides) -> dict:
         "cache_state": "fresh",
         "qualified": False,
         "qualification_reasons": ["risk_reward_below_gate"],
+        "entry_zone": [80000, 81000],
+        "stop_loss": 85000,
+        "take_profit_1": 75000,
+        "horizon_target": 70000,
     }
     base.update(overrides)
     return base
 
 
 def test_stale_directional_cell_is_not_a_current_opportunity():
-    """Stale-serving (2026-09-23, directional tone): a stale cell with a
-    direction shows it with its directional tone + update label — the
-    dashed stale border tells it apart from a fresh signal."""
+    """Show the previous direction as history, with no current permission."""
     state = _cell_state(_fresh(cache_state="stale", direction="LONG", direction_label="做多"))
 
     assert state["kind"] == "stale"
     assert state["label"] == "数据更新中"
-    assert state["direction"] == ""
+    assert state["direction"] == "上次：做多"
+    assert state["directionKey"] == ""
     assert state["tone"] == "neutral"
     assert state["clickable"] is False
     assert "更新" in state["tooltip"]
+    assert "不代表当前交易许可" in state["tooltip"]
+
+
+def test_stale_short_is_historical_without_directional_promotion():
+    state = _cell_state(_fresh(cache_state="stale", direction="SHORT", direction_label="做空"))
+    assert state["direction"] == "上次：做空"
+    assert state["tone"] == "neutral"
+    assert state["clickable"] is False
 
 
 def test_stale_directionless_cell_stays_pending():
@@ -137,7 +145,8 @@ def test_rejected_directional_cell_is_not_listed_as_an_opportunity():
 
     assert state["kind"] == "idle"
     assert state["direction"] == ""
-    assert state["label"] == "无机会"
+    assert state["primary"] == "无机会"
+    assert state["label"] == ""  # 结论在主文本，不再重复副标签
     assert state["tone"] == "neutral"
     assert state["clickable"] is True
     assert "盈亏比不足" in state["tooltip"]
@@ -152,6 +161,13 @@ def test_promoted_cell_paints_only_the_direction():
     assert state["label"] == ""
 
 
+def test_qualified_cell_with_missing_price_never_becomes_an_opportunity():
+    state = _cell_state(_fresh(qualified=True, entry_zone=[None, 81000]))
+    assert state["kind"] == "pending"
+    assert state["label"] == "计划待核验"
+    assert state["clickable"] is False
+
+
 def test_directionless_fresh_cell_is_the_only_wait_state():
     state = _cell_state(
         _fresh(direction="WAIT", direction_label="等待", qualification_reasons=["no_direction"])
@@ -159,7 +175,8 @@ def test_directionless_fresh_cell_is_the_only_wait_state():
 
     assert state["kind"] == "idle"
     assert state["direction"] == ""
-    assert state["label"] == "无机会"
+    assert state["primary"] == "无机会"
+    assert state["label"] == ""  # 结论在主文本，不再重复副标签
     assert "多周期无方向" in state["tooltip"]
 
 
@@ -342,3 +359,135 @@ def test_cell_execution_levels_belong_to_selected_execution_period():
     assert item.entry_zone == [97.34, 97.73]
     assert item.stop_loss == 100.54
     assert item.take_profit_1 == 90.3
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-11（用户可用性优化 批次3）：语义不得塌缩成同一视觉
+#
+# 缺陷背景：pending（还没算）与 idle（算完了确实没机会）的 direction 都是
+# 空串，渲染层此前对二者都输出同一个大号横杠，只剩 1px 边框与一行小字不同。
+# 两者对应完全相反的用户行动（「等」vs「今天没有」），不能共用同一画面。
+# ---------------------------------------------------------------------------
+
+
+def test_pending_and_idle_say_different_things():
+    pending = _cell_state(_fresh(cache_state="warming"))
+    idle = _cell_state(_fresh())
+
+    assert pending["kind"] == "pending"
+    assert idle["kind"] == "idle"
+    # pending 不画主文本（未定论），idle 的主文本就是结论。
+    assert pending["primary"] == ""
+    assert idle["primary"] == "无机会"
+
+
+def test_idle_does_not_repeat_its_conclusion_in_the_sub_label():
+    """主文本与副文本不得同义重复。
+
+    缺陷背景（2026-11-11 视觉复核）：曾同时输出主文本「无」与副标签「无机会」，
+    两行说的是同一件事；pytest 分别断言两个字段都过，但没人看叠在一起的样子。
+    """
+    idle = _cell_state(_fresh())
+    assert idle["primary"] == "无机会"
+    assert idle["label"] == "", f"idle 不应再有副标签，当前为 {idle['label']!r}"
+
+
+def test_idle_primary_is_a_conclusion_not_a_missing_value_marker():
+    """「无机会」是结论；「—」在中文界面读作缺数据，不能用于已定论的无机会。"""
+    idle = _cell_state(_fresh())
+    assert idle["primary"] not in ("", "—")
+
+
+def test_dash_is_reserved_for_missing_execution_levels():
+    """唯一保留横杠的场景：有方向但价位缺项。"""
+    plan = _cell_state(_fresh(qualified=True, entry_zone=[None, 81000]))
+    assert plan["kind"] == "pending"
+    assert plan["label"] == "计划待核验"
+    assert plan["primary"] == "—"
+
+
+def test_stale_without_direction_does_not_paint_a_dash():
+    """过期且无方向时不能画横杠，否则与 idle 混淆。"""
+    state = _cell_state(_fresh(cache_state="stale", direction="", direction_label=""))
+    assert state["kind"] == "stale"
+    assert state["direction"] == ""
+    assert state["primary"] == ""
+
+
+def test_qualified_uses_direction_as_primary_text():
+    state = _cell_state(_fresh(qualified=True, qualification_reasons=[]))
+    assert state["kind"] == "qualified"
+    assert state["primary"] == "做空"
+    assert state["label"] == ""
+
+
+def test_every_cell_kind_declares_primary_text():
+    """四种 kind 都必须显式声明 primary，避免新状态漏画或误用兜底横杠。"""
+    states = {
+        "pending": _cell_state(_fresh(cache_state="warming")),
+        "stale": _cell_state(_fresh(cache_state="stale")),
+        "idle": _cell_state(_fresh()),
+        "qualified": _cell_state(_fresh(qualified=True, qualification_reasons=[])),
+    }
+    for kind, state in states.items():
+        assert "primary" in state, f"{kind} 未声明 primary"
+    # pending / idle 必须真正不同（视觉分离的核心断言）
+    assert states["pending"]["primary"] != states["idle"]["primary"]
+
+
+def test_rendered_cell_does_not_emit_duplicate_conclusion_lines():
+    """渲染出的单元格 DOM 里不能出现两行同义结论。
+
+    这一条是本轮新增的「看渲染结果」断言：之前的测试只检查 cellState 的字段，
+    两个字段各自正确但叠加后重复，字段级断言无法发现。
+    """
+    if shutil.which("node") is None:
+        pytest.skip("node not available")
+    source = _matrix_source()
+    levels = (ROOT / "app/static/pages/strategy/executionLevels.js").read_text(encoding="utf-8")
+    levels = levels.replace(
+        "export function hasValidExecutionLevels", "function hasValidExecutionLevels"
+    )
+    start = source.index("const DATA_PENDING_STATES")
+    end = source.index("export function bindScanMatrix")
+    body = source[start:end]
+    body = body.replace("export function cellState", "function cellState")
+    body = body.replace("function renderCell", "function renderCell")
+    # 去掉 ES module export 关键字后整体求值，直接拿到 renderCell 的 HTML 输出
+    body = body.replace("export const", "const").replace("export function", "function")
+    # renderCell 依赖 core/dom.js 的 escapeHtml；切片里没有 import，这里补一个
+    # 与生产实现同义的桩（只做最小 HTML 转义），避免为了测试去加载整条模块图。
+    shim = r"""
+function escapeHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+"""
+    script = (
+        shim
+        + levels
+        + body
+        + "\nconst html = renderCell("
+        + json.dumps(_fresh())
+        + ", 'eth-usdt-perp', '1d');"
+        + "\nconst strong = (html.match(/<strong[^>]*>([^<]*)<\\/strong>/) || [])[1] || '';"
+        + "\nconst small = (html.match(/<small>([^<]*)<\\/small>/) || [])[1] || '';"
+        + "\nconsole.log(JSON.stringify({strong: strong.trim(), small: small.trim()}));"
+    )
+    result = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, f"node failed: {result.stderr}"
+    out = json.loads(result.stdout.strip())
+    # idle：主文本给出结论，不再有副标签
+    assert out["strong"] == "无机会", out
+    assert out["small"] == "", f"副标签不应与主文本同义重复，当前 {out['small']!r}"

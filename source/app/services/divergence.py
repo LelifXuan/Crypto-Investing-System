@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from app.core.decimal_utils import DECIMAL_ZERO
+from app.quant.directional import DMI_FORMULA_VERSION
 from app.quant.indicators import (
     adx_wilder_series,
     atr_wilder_series,
@@ -102,7 +103,7 @@ class DivergenceService:
             lambda: self._kdj_j_series(highs, lows, closes),
         )
         adx_series = self._series_or_build(
-            series.get("adx_14"),
+            series.get("adx_14") if series.get("_dmi_formula") == DMI_FORMULA_VERSION else None,
             candles,
             lambda: adx_wilder_series(highs, lows, closes, 14)["adx"].series,
         )
@@ -111,7 +112,7 @@ class DivergenceService:
             candles,
             lambda: atr_wilder_series(highs, lows, closes, 14).series,
         )
-        adx = _to_decimal(next((item for item in reversed(adx_series) if item is not None), 0))
+        adx = _to_decimal(adx_series[-1]) if adx_series and adx_series[-1] is not None else None
         atr = _to_decimal(next((item for item in reversed(atr_series) if item is not None), 0))
         trend_context = self._trend_context(closes)
 
@@ -168,12 +169,13 @@ class DivergenceService:
             "instrument_id": instrument_id,
             "timeframe": timeframe,
             "overall": {
-                "tone": "neutral",
-                "title": "",
-                "score": 0.0,
-                "confidence": 0.0,
+                "tone": "unavailable",
+                "title": "背离数据不足",
+                "score": None,
+                "confidence": None,
                 "leaders": [],
-                "message": message,
+                "message": "K 线或有效摆动点不足，暂无法评估背离。",
+                "availability_reason": message,
                 "trend_context": "unknown",
                 "signal_kind": "warning",
                 "entry_signal": False,
@@ -419,7 +421,7 @@ class DivergenceService:
         signals: list[dict],
         timeframe: str,
         instrument_id: str,
-        adx: Decimal,
+        adx: Decimal | None,
         atr: Decimal,
         trend_context: str,
     ) -> dict:
@@ -431,8 +433,9 @@ class DivergenceService:
                 "confidence": 0.12,
                 "leaders": [],
                 "message": (
-                    f"当前未发现有效背离。ADX {_to_float(adx):.1f}，"
-                    f"ATR {_to_float(atr):.1f}。"
+                    "当前未发现有效背离。"
+                    + (f"ADX {_to_float(adx):.1f}，" if adx is not None else "ADX尚待确认，")
+                    + f"ATR {_to_float(atr):.1f}。"
                 ),
                 "trend_context": trend_context,
                 "signal_kind": "warning",
@@ -481,12 +484,20 @@ class DivergenceService:
         }
 
     def _filters(
-        self, signals: list[dict], adx: Decimal, atr: Decimal, trend_context: str
+        self, signals: list[dict], adx: Decimal | None, atr: Decimal, trend_context: str
     ) -> list[dict]:
         filters: list[dict] = []
-        adx_value = _to_float(adx)
+        adx_value = _to_float(adx) if adx is not None else None
         atr_value = _to_float(atr)
-        if signals and adx_value < 20:
+        if signals and adx_value is None:
+            filters.append(
+                {
+                    "tone": "neutral",
+                    "title": "趋势强度待确认",
+                    "message": "先核验价格结构，不用缺失的强度读数判定趋势强弱。",
+                }
+            )
+        if signals and adx_value is not None and adx_value < 20:
             filters.append(
                 {
                     "tone": "event",

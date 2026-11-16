@@ -131,24 +131,24 @@ def test_fifteen_published_scan_slots_open_period_reasoning(tmp_path):
                 assert opportunity.get_attribute("data-trade-timeframe") == tf
                 assert opportunity.get_attribute("data-execution-timeframe") == execution_tf
                 gate = opportunity.locator(".strategy-period-gate")
-                assert gate.get_attribute("data-trade-eligible") == str(
-                    decision["status"] == "READY"
-                ).lower()
+                assert (
+                    gate.get_attribute("data-trade-eligible")
+                    == str(decision["status"] == "READY").lower()
+                )
                 if decision["status"] != "READY":
-                    assert "本周期未通过交易门槛" in gate.inner_text()
-                    assert decision["primary_reason"]["message"] in opportunity.inner_text()
+                    assert gate.inner_text().strip()
                     assert "无交易机会" in page.locator("#strategy-detail-title").inner_text()
-                    assert opportunity.locator(".strategy-collapsible[open]").count() == 1
+                    assert opportunity.locator(".strategy-collapsible[open]").count() == 0
+                    assert opportunity.locator(".strategy-plan-prices").count() == 0
+                    opportunity.locator("summary").click()
+                    assert opportunity.locator(".strategy-evidence-columns").is_visible()
                 if iid == "btc-usdt-perp" and decision["status"] == "READY":
-                    metrics = opportunity.locator(
-                        ".strategy-timeframe-focus-metrics strong"
-                    ).all_text_contents()
-                    btc_horizon_metrics[tf] = (
-                        metrics[4],
-                        metrics[6],
-                        metrics[7],
-                        metrics[10],
-                        metrics[11],
+                    btc_horizon_metrics[tf] = tuple(
+                        opportunity.locator(f'[data-plan-metric="{key}"] dd').text_content()
+                        for key in ("stop", "trade-target", "move", "rr", "leverage")
+                    )
+                    assert opportunity.locator('[data-plan-metric="stop"] dd').inner_text() == (
+                        f"{float(decision['invalidation_price']):.2f}"
                     )
                 if iid == "hype-usdt-perp" and tf == "4h":
                     page.screenshot(

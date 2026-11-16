@@ -61,9 +61,7 @@ class VolmexVolatilityClient:
                 "to": str(end_seconds),
             },
         )
-        payload, latency_ms, _ = await self.http.request(
-            self.provider, endpoint, decimal_json=True
-        )
+        payload, latency_ms, _ = await self.http.request(self.provider, endpoint, decimal_json=True)
         timestamps = (payload or {}).get("t") or []
         series = [(payload or {}).get(key) or [] for key in ("o", "h", "l", "c")]
         output: list[VolmexCandle] = []

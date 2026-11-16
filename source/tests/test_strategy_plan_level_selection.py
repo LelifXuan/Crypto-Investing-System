@@ -20,6 +20,7 @@ and not already dead, and the take-profit side is *not* bounded by that rule
 
 from __future__ import annotations
 
+import ast
 from decimal import Decimal
 from pathlib import Path
 
@@ -102,7 +103,7 @@ def test_structure_provided_stop_decides_the_dead_check():
 def test_build_selects_entries_through_the_shared_rule():
     source = _source()
     build = source[
-        source.index("    async def build("):source.index("    async def _persist_strategy_cache")
+        source.index("    async def build(") : source.index("    async def _persist_strategy_cache")
     ]
 
     assert "select_entry_levels(" in build
@@ -116,7 +117,7 @@ def test_build_selects_entries_through_the_shared_rule():
 def test_current_price_never_comes_from_the_structure_candle_tail():
     source = _source()
     price_block = source[
-        source.index("candles = analysis_payload.get"):source.index("core = analysis_payload.get")
+        source.index("candles = analysis_payload.get") : source.index("core = analysis_payload.get")
     ]
 
     assert 'structure_payload.get("candles")' in price_block, (
@@ -125,14 +126,15 @@ def test_current_price_never_comes_from_the_structure_candle_tail():
     # Price selection uses dated analysis observations. The structure tail is
     # informational and cannot silently become a current trading price.
     assert "select_reference_price(" in price_block
-    assert 'analysis_payload.get("candles"), tf' in price_block
-    assert "_decimal(_field(candles[-1], \"close\"))" not in price_block
+    assert 'analysis_payload.get("candles")' in price_block
+    assert "closed_candles=" in price_block and "REFERENCE_INPUT_CONTRACT" in price_block
+    assert '_decimal(_field(candles[-1], "close"))' not in price_block
 
 
 def test_price_selection_does_not_fetch_one_live_mark_per_timeframe():
     source = _source()
     price_block = source[
-        source.index("candles = analysis_payload.get"):source.index("core = analysis_payload.get")
+        source.index("candles = analysis_payload.get") : source.index("core = analysis_payload.get")
     ]
     assert "fetch_live_mark" not in price_block
     assert "get_best_mark" not in price_block
@@ -150,14 +152,18 @@ def test_take_profit_uses_the_raw_level_not_the_bounded_entry_copy():
     assert "short_target = float(support_level)" in source
     # The tp1 defaults must read the raw target, otherwise the entry bound also
     # deletes the reward and the plan collapses onto the RR fallback.
-    assert (
-        '"long_tp1": long_target if long_target is not None else long_entry + tp_distance,'
-        in source
-    )
-    assert (
-        '"short_tp1": short_target if short_target is not None else short_entry - tp_distance,'
-        in source
-    )
+    entries = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if isinstance(key, ast.Constant) and key.value in {"long_tp1", "short_tp1"}:
+                    entries[key.value] = value
+    for side, operator in (("long", "+"), ("short", "-")):
+        expected = ast.parse(
+            f"{side}_target if {side}_target is not None else {side}_entry {operator} tp_distance",
+            mode="eval",
+        ).body
+        assert ast.dump(entries[f"{side}_tp1"]) == ast.dump(expected)
 
 
 def test_atr_fallback_target_satisfies_the_risk_reward_policy():

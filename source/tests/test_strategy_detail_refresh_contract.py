@@ -92,16 +92,13 @@ def test_panel_polls_on_a_bounded_timer_and_stops_on_close():
     assert "stopRefreshPoll()" in source[close_start:close_end]
 
 
-def test_drawer_always_offers_a_manual_rebuild():
+def test_drawer_reads_publications_automatically_and_has_no_manual_rebuild():
     source = _panel_source()
-
-    assert 'id="strategy-detail-rebuild"' in source
-    assert "重新推演" in source
-    # The terminal invalidation state has no automatic recovery, so the header
-    # action must not be conditional on `degraded` / `pending`.
-    header_start = source.index("strategy-detail-header-actions")
-    header = source[header_start:source.index("</div>", header_start)]
-    assert "strategy-detail-rebuild" in header
+    assert 'id="strategy-detail-rebuild"' not in source
+    assert "mountAutomaticRead" in source
+    assert "bypassCache:true,signal" in source.replace(" ", "")
+    assert "automatic.stop()" in source
+    assert "jobPollBusy" in source
 
 
 def test_invalidated_plan_copy_no_longer_promises_a_rerun():
@@ -139,8 +136,9 @@ def test_poll_bypasses_the_client_response_cache():
     index = (ROOT / "app/static/pages/strategy/index.js").read_text(encoding="utf-8")
 
     assert "loadStrategy(instrumentId, timeframe, { bypassCache: true })" in panel
-    assert "const bypassCache = loadOpts.bypassCache ?? false;" in index
-    assert "api.getUnifiedStrategy(iid, { force, bypassCache," in index
+    assert "const isRefreshRead = loadOpts.bypassCache ?? false;" in index
+    assert "api.getUnifiedStrategy(iid, { force, bypassCache: true," in index
+    assert "!force && !isRefreshRead && expectedSnapshotKey" in index
 
 
 def test_drawer_uses_the_shared_datetime_formatter():
@@ -162,7 +160,5 @@ def test_scan_failure_renders_into_the_live_panels_and_uses_a_realistic_budget()
     assert '"strategy-scan-matrix"' in source
     # A forced scan rebuilds every instrument serially (~84 s measured for a
     # 13-instrument universe); the old 60 s budget aborted it every time.
-    force_timeout = int(
-        source.split("const FORCE_SCAN_TIMEOUT_MS = ", 1)[1].split(";", 1)[0]
-    )
+    force_timeout = int(source.split("const FORCE_SCAN_TIMEOUT_MS = ", 1)[1].split(";", 1)[0])
     assert force_timeout >= 180000

@@ -18,5 +18,5 @@ def test_directional_chart_header_chip_is_removed() -> None:
 def test_ready_snapshot_uses_a_compact_public_state_chip() -> None:
     assert 'id="structure-chart-state"' in PAGE
     assert '"快照可用 · 自动维护"' in PAGE
-    assert '{ available: true }' in PAGE
+    assert "{ available: true }" in PAGE
     assert 'state.innerHTML = `<span class="status-chip ${chipTone}">' in PAGE

@@ -29,8 +29,7 @@ class OnchainRegimeEngine:
         bias = bias_raw if bias_raw in {"LONG", "SHORT", "NEUTRAL"} else "NEUTRAL"
         score = to_float(features.get("score"), 0.0)
         summary = str(
-            features.get("summary")
-            or "上游监控页未产出链上数据，链上维度本轮不参与强方向判断。"
+            features.get("summary") or "上游监控页未产出链上数据，链上维度本轮不参与强方向判断。"
         )
         missing_inputs = list(features.get("missing_inputs") or [])
         state_info = _ONCHAIN_TO_BIAS.get(data_status, _ONCHAIN_TO_BIAS["upstream_missing"])
@@ -41,9 +40,7 @@ class OnchainRegimeEngine:
         }.get(data_status, "ONCHAIN_UPSTREAM_MISSING")
         evidence = [summary, state_info[2]]
         if data_status == "upstream_missing":
-            evidence.append(
-                "链上维度不参与强方向加权，需先由监控 / 链上页面补齐。"
-            )
+            evidence.append("链上维度不参与强方向加权，需先由监控 / 链上页面补齐。")
         freshness = data_status
         final_confidence = evidence_confidence(
             freshness=freshness,

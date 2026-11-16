@@ -263,8 +263,10 @@ def evaluate_leverage(
     allowed = [level for level in levels if level.allowed]
     if not allowed:
         first_block = levels[0].block_reason if levels else "无可用杠杆档位"
-        constraint = "risk_budget" if "风险预算" in first_block else (
-            "liquidation_buffer" if "强平缓冲" in first_block else "atr_buffer"
+        constraint = (
+            "risk_budget"
+            if "风险预算" in first_block
+            else ("liquidation_buffer" if "强平缓冲" in first_block else "atr_buffer")
         )
         return LeverageRecommendation(
             recommended_leverage=0,
@@ -330,7 +332,5 @@ def sizing_config_from_mapping(config: Mapping[str, Any] | None) -> dict[str, fl
         "liquidation_buffer_min_pct": _num(
             block.get("liquidation_buffer_min_pct"), _DEFAULT_LIQ_BUFFER_MIN_PCT
         ),
-        "atr_buffer_min_pct": _num(
-            block.get("atr_buffer_min_pct"), _DEFAULT_ATR_BUFFER_MIN_PCT
-        ),
+        "atr_buffer_min_pct": _num(block.get("atr_buffer_min_pct"), _DEFAULT_ATR_BUFFER_MIN_PCT),
     }

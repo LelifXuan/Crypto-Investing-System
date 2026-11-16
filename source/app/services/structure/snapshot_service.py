@@ -3,8 +3,17 @@ from __future__ import annotations
 import asyncio
 import math
 from datetime import datetime, timezone
+from uuid import uuid4
 
-from app.core.timeframes import normalize_timeframe_for_cache
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.timeframes import (
+    bucket_limit,
+    normalize_instrument_id,
+    normalize_timeframe_for_cache,
+    normalize_timeframe_for_provider,
+)
+from app.db.models.market import PageSnapshotCache
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import CandleRead
 from app.schemas.structure import (
@@ -26,6 +35,11 @@ from app.services.cache_registry import (
     structure_bundle_cache_key,
 )
 from app.services.data_freshness import bar_close_freshness
+from app.services.market_candle_refresh import (
+    CandleRefreshUnavailable,
+    PreparedCandleRefresh,
+    apply_candle_refresh,
+)
 from app.services.market_data_bundle import MarketDataBundleService
 from app.services.range_regime import classify_swing_range
 
@@ -35,10 +49,16 @@ from .diagnostics import bundle_status_message, empty_diagnostics
 from .fusion import StructureFusionEngine
 from .pivots import detect_pivots, detect_pivots_adaptive
 from .profile import ProfileScorer
+from .profile_math import PROFILE_FORMULA_VERSION
 from .swing import SwingScorer
+from .swing_math import SWING_FORMULA_VERSION, candle_close_at
 from .text_logic import resolve_structure_text
 
 UTC = timezone.utc
+
+REFERENCE_DETECTOR_VERSION = (
+    f"{STRUCTURE_DETECTOR_VERSION}:{PROFILE_FORMULA_VERSION}:{SWING_FORMULA_VERSION}:closed-utc-v1"
+)
 
 FRESHNESS_LIMIT_SECONDS = {
     "1h": 90 * 60,
@@ -47,6 +67,20 @@ FRESHNESS_LIMIT_SECONDS = {
     "1w": 8 * 24 * 60 * 60,
     "30d": 45 * 24 * 60 * 60,
 }
+
+
+def _closed_candles(candles, timeframe, *, as_of=None):
+    cutoff = as_of or datetime.now(UTC)
+    if cutoff.utcoffset() is None:
+        raise ValueError("structure_cutoff_requires_utc_clock")
+    result = []
+    for candle in candles:
+        opened = candle.ts_open
+        opened = opened.replace(tzinfo=UTC) if opened.tzinfo is None else opened.astimezone(UTC)
+        end = candle_close_at(opened, timeframe)
+        if end is not None and end <= cutoff:
+            result.append(candle.model_copy(update={"ts_open": opened}))
+    return result
 
 
 def _format_lag(seconds: int) -> str:
@@ -133,9 +167,7 @@ def _primary_boundary_evidence(primary: dict | None, candles: list) -> dict:
         )
     if lower is None:
         lower = _finite_float(
-            levels.get("support")
-            or levels.get("lower_boundary")
-            or levels.get("support_line")
+            levels.get("support") or levels.get("lower_boundary") or levels.get("support_line")
         )
     if upper is None or lower is None or lower >= upper:
         return evidence
@@ -216,6 +248,54 @@ def _compute_text_decision(fusion, classic_bundle, candles: list) -> dict | None
         return None
 
 
+async def read_published_structure_cache(
+    repository: MarketRepository,
+    instrument_id: str,
+    timeframe: str,
+    *,
+    include_geometry: bool = True,
+    candles_limit: int | None = None,
+) -> PageSnapshotCache | None:
+    """Read the exact ordered publications used by the structure page; no rebuild."""
+    timeframe = normalize_timeframe_for_cache(timeframe)
+    requested_limit = candles_limit or LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
+    cache_keys = [
+        structure_bundle_cache_key(
+            instrument_id,
+            timeframe,
+            include_geometry,
+            requested_limit,
+        )
+    ]
+    default_limit = LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
+    fallback_key = structure_bundle_cache_key(
+        instrument_id,
+        timeframe,
+        include_geometry,
+        default_limit,
+    )
+    if fallback_key not in cache_keys:
+        cache_keys.append(fallback_key)
+    for cache_key in cache_keys:
+        cache = await repository.get_page_snapshot_cache(cache_key)
+        payload = cache.payload_json if cache is not None else None
+        snapshot = payload.get("snapshot") if isinstance(payload, dict) else None
+        if not isinstance(snapshot, dict) or not snapshot:
+            continue
+        # Legacy snapshots can omit scope fields; an explicit mismatch is never
+        # a valid publication for the requested instrument / timeframe.
+        if snapshot.get("instrument_id") not in (None, instrument_id):
+            continue
+        published_timeframe = snapshot.get("timeframe")
+        if (
+            published_timeframe is not None
+            and normalize_timeframe_for_cache(published_timeframe) != timeframe
+        ):
+            continue
+        return cache
+    return None
+
+
 class StructureSnapshotService:
     def __init__(self, repository: MarketRepository) -> None:
         self.repository = repository
@@ -278,16 +358,28 @@ class StructureSnapshotService:
                 **self._freshness_fields(normalized, candles),
             )
 
-        bundle = self._bundle_from_cache(cache, candles=candles, timeframe=normalized)
+        # Geometry indexes and judgements belong to the published candle window.
+        # Never shift them onto a newer/differently sized local series while a
+        # replacement snapshot is being built.
+        bundle = self._bundle_from_cache(cache, candles=[], timeframe=normalized)
         latest_candle_ts = candles[-1].ts_open if candles else None
         generated_at = bundle.snapshot.generated_at if bundle.snapshot else None
+        if generated_at is not None and generated_at.tzinfo is None:
+            generated_at = generated_at.replace(tzinfo=UTC)
         source_data_stale = bool(
             latest_candle_ts and generated_at and latest_candle_ts > generated_at
         )
-        if source_data_stale:
+        rules_stale = bool(
+            bundle.snapshot and bundle.snapshot.detector_version != REFERENCE_DETECTOR_VERSION
+        )
+        if source_data_stale or rules_stale:
             bundle.cache_state = "stale"
             bundle.is_stale = True
-            bundle.status_message = bundle_status_message("stale")
+            bundle.status_message = (
+                "结构计算规则已更新，后台正在重建；当前保留上次图表。"
+                if rules_stale
+                else bundle_status_message("stale")
+            )
         elif bundle.cache_state == "stale":
             bundle.cache_state = "ready"
             bundle.is_stale = False
@@ -351,6 +443,8 @@ class StructureSnapshotService:
             bundle = await self.get_bundle(instrument_id, timeframe)
             events = bundle.events or []
             return events[:limit]
+        except SQLAlchemyError:
+            raise
         except Exception:
             return list()
 
@@ -359,6 +453,8 @@ class StructureSnapshotService:
             bundle = await self.get_bundle(instrument_id, timeframe)
             alerts = bundle.alerts or []
             return alerts[:limit]
+        except SQLAlchemyError:
+            raise
         except Exception:
             return list()
 
@@ -373,15 +469,57 @@ class StructureSnapshotService:
         *,
         include_geometry: bool = True,
         candles_limit: int | None = None,
+        prepared_inputs: PreparedCandleRefresh | None = None,
     ) -> StructureTabBundleRead:
         normalized = normalize_timeframe_for_cache(timeframe)
+        persisted = None
+        if prepared_inputs is not None:
+            fetch_limit = candles_limit or LOOKBACK_BY_TIMEFRAME.get(normalized, 180)
+            if (
+                prepared_inputs.instrument_id != normalize_instrument_id(instrument_id)
+                or prepared_inputs.timeframe != normalize_timeframe_for_provider(timeframe)
+                or prepared_inputs.limit != bucket_limit(fetch_limit + 1)
+            ):
+                raise CandleRefreshUnavailable("prepared_input_scope_mismatch")
+            # A forming bar cannot turn older local candles into a freshly
+            # published structure snapshot. Require a current closed bar in
+            # the newly acquired response itself.
+            now = datetime.now(UTC)
+            closed_inputs = []
+            for row in prepared_inputs.candles:
+                opened = (
+                    row.ts_open.replace(tzinfo=UTC)
+                    if row.ts_open.tzinfo is None
+                    else row.ts_open.astimezone(UTC)
+                )
+                closed_at = candle_close_at(opened, normalized)
+                if closed_at is not None and closed_at <= now:
+                    closed_inputs.append(row)
+            if not closed_inputs:
+                raise CandleRefreshUnavailable("closed_candles_unavailable")
+            latest = max(
+                closed_inputs,
+                key=lambda row: (
+                    row.ts_open.replace(tzinfo=UTC)
+                    if row.ts_open.tzinfo is None
+                    else row.ts_open.astimezone(UTC)
+                ),
+            )
+            if self._freshness_fields(normalized, [latest])["freshness_state"] != "fresh":
+                raise CandleRefreshUnavailable("closed_candles_stale")
+            persisted = tuple(await apply_candle_refresh(self.repository, prepared_inputs))
+        load_options = {"force_refresh": True}
+        if persisted is not None:
+            load_options["prepared_candles"] = persisted
         candles = await self._load_candles(
             instrument_id,
             normalized,
             candles_limit,
-            force_refresh=True,
+            **load_options,
         )
         if not candles:
+            if prepared_inputs is not None:
+                raise CandleRefreshUnavailable("closed_candles_unavailable")
             return await self.get_bundle(
                 instrument_id,
                 normalized,
@@ -413,29 +551,13 @@ class StructureSnapshotService:
         include_geometry: bool,
         candles_limit: int | None,
     ):
-        requested_limit = candles_limit or LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
-        cache_keys = [
-            structure_bundle_cache_key(
-                instrument_id,
-                timeframe,
-                include_geometry,
-                requested_limit,
-            )
-        ]
-        default_limit = LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
-        fallback_key = structure_bundle_cache_key(
+        return await read_published_structure_cache(
+            self.repository,
             instrument_id,
             timeframe,
-            include_geometry,
-            default_limit,
+            include_geometry=include_geometry,
+            candles_limit=candles_limit,
         )
-        if fallback_key not in cache_keys:
-            cache_keys.append(fallback_key)
-        for cache_key in cache_keys:
-            cache = await self.repository.get_page_snapshot_cache(cache_key)
-            if cache is not None:
-                return cache
-        return None
 
     def _bundle_from_cache(
         self,
@@ -452,6 +574,10 @@ class StructureSnapshotService:
         bundle.cache_state = state
         bundle.is_stale = state == "stale"
         bundle.status_message = bundle_status_message(state)
+        if bundle.snapshot and bundle.snapshot.detector_version != REFERENCE_DETECTOR_VERSION:
+            bundle.cache_state = "stale"
+            bundle.is_stale = True
+            bundle.status_message = "结构计算规则已更新，后台正在重建；当前保留上次图表。"
         self._apply_freshness(bundle, timeframe, candles or bundle.candles)
         return bundle
 
@@ -464,6 +590,20 @@ class StructureSnapshotService:
         cache_state: str,
         include_geometry: bool,
     ) -> StructureTabBundleRead:
+        # No current/forming candle may establish a closed-bar observation.
+        candles = _closed_candles(candles, timeframe)
+        if not candles:
+            return StructureTabBundleRead(
+                snapshot=None,
+                candles=[],
+                events=[],
+                alerts=[],
+                diagnostics=empty_diagnostics(),
+                cache_state="missing",
+                is_stale=False,
+                status_message=bundle_status_message("missing"),
+                **self._freshness_fields(timeframe, []),
+            )
         # include_geometry kept for API compatibility; geometry is always included.
         snapshot, events, alerts = self._build_snapshot(instrument_id, timeframe, candles)
         return StructureTabBundleRead(
@@ -487,7 +627,9 @@ class StructureSnapshotService:
         include_geometry: bool,
         candles_limit: int | None,
     ) -> None:
-        snapshot_at = bundle.snapshot.generated_at if bundle.snapshot else datetime.now(UTC)
+        # Publication freshness and the market observation clock are different.
+        # A daily/weekly candle must not make a newly completed job expire at once.
+        snapshot_at = datetime.now(UTC)
         data_ts = bundle.candles[-1].ts_open if bundle.candles else snapshot_at
         requested_limit = candles_limit or LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
         cache_keys = {
@@ -529,32 +671,67 @@ class StructureSnapshotService:
         limit: int | None,
         *,
         force_refresh: bool = False,
+        prepared_candles: tuple | None = None,
     ) -> list[CandleRead]:
         fetch_limit = limit or LOOKBACK_BY_TIMEFRAME.get(timeframe, 180)
+        if not force_refresh:
+            # HTTP reads must not fetch providers, publish dataset caches or
+            # acquire the writer gate. Even an incomplete local series is
+            # useful display evidence while a tracked task prepares structure.
+            rows = await self.repository.list_candles(instrument_id, timeframe, fetch_limit + 1)
+            return _closed_candles(
+                [
+                    CandleRead.model_validate(row).model_copy(
+                        update={
+                            "ts_open": row.ts_open.replace(tzinfo=UTC)
+                            if row.ts_open.tzinfo is None
+                            else row.ts_open.astimezone(UTC)
+                        }
+                    )
+                    for row in rows
+                ],
+                timeframe,
+            )[-fetch_limit:]
         try:
+            source_options = {
+                "allow_stale": not force_refresh,
+                "refresh": force_refresh and prepared_candles is None,
+            }
+            if prepared_candles is not None:
+                source_options["prepared_candles"] = prepared_candles
             bundle = await self.market_data.get_bundle(
                 instrument_id=instrument_id,
                 timeframe=timeframe,
-                limit=fetch_limit,
-                allow_stale=not force_refresh,
-                refresh=force_refresh,
+                limit=fetch_limit + 1,
+                **source_options,
             )
             data = getattr(bundle, "data", None)
             raw_candles = (
                 data.get("candles", []) if isinstance(data, dict) else bundle.get("candles", [])
             )
+        except SQLAlchemyError:
+            raise
         except Exception:
+            if prepared_candles is not None:
+                raise
             raw_candles = await self.repository.list_candles(
                 instrument_id,
                 timeframe,
-                limit=fetch_limit,
+                limit=fetch_limit + 1,
             )
         candles: list[CandleRead] = []
         for item in raw_candles or []:
+            candle = item if isinstance(item, CandleRead) else CandleRead.model_validate(item)
             candles.append(
-                item if isinstance(item, CandleRead) else CandleRead.model_validate(item)
+                candle.model_copy(
+                    update={
+                        "ts_open": candle.ts_open.replace(tzinfo=UTC)
+                        if candle.ts_open.tzinfo is None
+                        else candle.ts_open.astimezone(UTC)
+                    }
+                )
             )
-        return candles
+        return _closed_candles(candles, timeframe)[-fetch_limit:]
 
     def _apply_freshness(
         self,
@@ -582,8 +759,9 @@ class StructureSnapshotService:
         if last_ts.tzinfo is None:
             last_ts = last_ts.replace(tzinfo=UTC)
         now = datetime.now(UTC)
-        lag_seconds = max(0, int((now - last_ts).total_seconds()))
-        bar_state = bar_close_freshness(timeframe, last_ts, now=now)
+        closed_at = candle_close_at(last_ts, timeframe)
+        lag_seconds = max(0, int((now - (closed_at or last_ts)).total_seconds()))
+        bar_state = bar_close_freshness(timeframe, closed_at, now=now)
         if bar_state.freshness_state == "fresh":
             return {
                 "last_candle_ts": last_ts,
@@ -627,7 +805,8 @@ class StructureSnapshotService:
         candles: list[CandleRead],
     ) -> StructureTabSnapshotRead:
         generated_at = candles[-1].ts_open if candles else datetime.now(timezone.utc)
-        snapshot_version = f"{timeframe}-{int(generated_at.timestamp())}"
+        # Rebuilding within the same candle still publishes a new snapshot.
+        snapshot_version = f"{timeframe}-{int(generated_at.timestamp())}-{uuid4().hex}"
 
         config = ScoringConfig()
         if len(candles) >= 40:
@@ -712,7 +891,9 @@ class StructureSnapshotService:
                     top_reasons=bundle.top_reasons or [],
                     conflict_flags=bundle.conflict_flags or [],
                     metadata=bundle.metadata or {},
-                    status="confirmed",
+                    status=bundle.metadata.get("status", "confirmed")
+                    if bundle.metadata.get("availability", "ready") == "ready"
+                    else "unavailable",
                     drivers_json=bundle.top_reasons or [],
                     opposing_factors_json=bundle.conflict_flags or [],
                     active_structures_json=[
@@ -768,7 +949,7 @@ class StructureSnapshotService:
             )
 
         diagnostics = StructureDiagnosticsRead(
-            detector_version=STRUCTURE_DETECTOR_VERSION,
+            detector_version=REFERENCE_DETECTOR_VERSION,
             compute_mode="snapshot",
             candles_loaded=len(candles),
             profile_precision="ohlcv_approx",
@@ -814,7 +995,7 @@ class StructureSnapshotService:
                 instrument_id=instrument_id,
                 timeframe=timeframe,
                 snapshot_version=snapshot_version,
-                detector_version=STRUCTURE_DETECTOR_VERSION,
+                detector_version=REFERENCE_DETECTOR_VERSION,
                 generated_at=generated_at,
                 overall=overall,
                 systems=systems,

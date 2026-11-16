@@ -4,6 +4,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.repositories.market_repository import MarketRepository
 from app.services.market_data_bundle import MarketDataBundleService
 from app.services.structure.snapshot_service import StructureSnapshotService
@@ -182,6 +184,8 @@ class ChipStructureService:
             bundle = await StructureSnapshotService(self.repository).get_bundle(
                 instrument_id, timeframe, include_geometry=True
             )
+        except SQLAlchemyError:
+            raise
         except Exception:
             return None
         if bundle.snapshot is None:
@@ -190,9 +194,7 @@ class ChipStructureService:
         overall = snapshot.get("overall") or {}
         bias = str(overall.get("overall_bias") or "").lower()
         score = float(overall.get("overall_score") or overall.get("score") or 50)
-        confidence = float(
-            overall.get("overall_confidence") or overall.get("confidence") or 50
-        )
+        confidence = float(overall.get("overall_confidence") or overall.get("confidence") or 50)
         if bias in {"bearish", "short", "down", "weak_bearish"}:
             signed_score = -abs(score)
             direction_label = "bearish" if score < 65 else "strong_short"
@@ -261,7 +263,12 @@ class ChipStructureService:
                 limit=240,
                 allow_stale=True,
                 refresh=False,
+                # This facade is also used on HTTP reads without the writer
+                # gate. A cold computed cache must stay transient here.
+                persist_cache=False,
             )
+        except SQLAlchemyError:
+            raise
         except Exception:
             logger.warning("market data bundle failed, candles empty", exc_info=True)
             return []

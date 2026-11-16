@@ -45,11 +45,11 @@ def detect_pivots_adaptive(
     tf_config = {
         "15m": {"window": 5, "reversal_multiplier": 2.5},
         "30m": {"window": 5, "reversal_multiplier": 2.2},
-        "1h":  {"window": 4, "reversal_multiplier": 1.5},
-        "4h":  {"window": 3, "reversal_multiplier": 1.5},
-        "1d":  {"window": 3, "reversal_multiplier": 1.2},
-        "1w":  {"window": 2, "reversal_multiplier": 0.8},
-        "1M":  {"window": 2, "reversal_multiplier": 0.7},
+        "1h": {"window": 4, "reversal_multiplier": 1.5},
+        "4h": {"window": 3, "reversal_multiplier": 1.5},
+        "1d": {"window": 3, "reversal_multiplier": 1.2},
+        "1w": {"window": 2, "reversal_multiplier": 0.8},
+        "1M": {"window": 2, "reversal_multiplier": 0.7},
     }
     cfg = tf_config.get(str(timeframe or "").lower())
     if cfg is not None:
@@ -76,11 +76,11 @@ def detect_pivots_adaptive(
     floor_by_tf = {
         "15m": 0.006,
         "30m": 0.005,
-        "1h":  0.004,
-        "4h":  0.003,
-        "1d":  0.002,
-        "1w":  0.0015,
-        "1M":  0.0015,
+        "1h": 0.004,
+        "4h": 0.003,
+        "1d": 0.002,
+        "1w": 0.0015,
+        "1M": 0.0015,
     }
     reversal_floor = floor_by_tf.get(str(timeframe or "").lower(), 0.003)
     min_reversal_pct = clamp(atr_pct * reversal_multiplier, reversal_floor, 0.045)
@@ -147,8 +147,9 @@ def _compute_atr_pct(candles: list) -> float:
         low = to_float(curr.low)
         prev_close = to_float(prev.close)
         tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
-        ref = max(to_float(curr.close), 0.0001)
-        true_ranges.append(tr / ref)
+        ref = abs(to_float(curr.close))
+        if ref > 0:
+            true_ranges.append(tr / ref)
     if not true_ranges:
         return 0.012
     avg_tr = sum(true_ranges) / len(true_ranges)

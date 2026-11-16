@@ -15,13 +15,15 @@ def test_layer_controls_and_snapshot_meta_share_one_footer() -> None:
     footer = block[footer_start:]
     assert "${buildLayerToggleMarkup()}" in footer
     assert '<div class="structure-chart-meta">' in footer
-    assert footer.index("${buildLayerToggleMarkup()}") < footer.index('<div class="structure-chart-meta">')
+    assert footer.index("${buildLayerToggleMarkup()}") < footer.index(
+        '<div class="structure-chart-meta">'
+    )
 
 
 def test_chart_footer_is_one_compact_flex_row() -> None:
     selector = 'body[data-page="market-structure"] .structure-chart-footer {'
-    block = CSS[CSS.index(selector):]
-    block = block[:block.index("}")]
+    block = CSS[CSS.index(selector) :]
+    block = block[: block.index("}")]
     assert "display: flex" in block
     assert "justify-content: space-between" in block
     assert "min-height: 34px" in block

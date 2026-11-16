@@ -59,7 +59,9 @@ class EvidenceTraceBuilder:
                     coverage=len(nodes) / 6.0,
                 ),
                 freshness=str(state.get("cache_state") or "unknown"),
-                human_explanation=str(state.get("instruction") or "统一状态由跨周期方向与风险门禁合成。"),
+                human_explanation=str(
+                    state.get("instruction") or "统一状态由跨周期方向与风险门禁合成。"
+                ),
             )
         ]
         for key, view in horizon_views.items():
@@ -96,7 +98,9 @@ class EvidenceTraceBuilder:
                         coverage=1.0 if details else 0.0,
                     ),
                     freshness=dim.freshness,
-                    human_explanation=str(details.get("human_explanation") or "；".join(dim.evidence)),
+                    human_explanation=str(
+                        details.get("human_explanation") or "；".join(dim.evidence)
+                    ),
                 )
             )
         traces.append(
@@ -120,9 +124,7 @@ class EvidenceTraceBuilder:
                     / 4.0,
                 ),
                 freshness="mixed",
-                human_explanation=str(
-                    governance.higher_timeframe_constraint.get("rule") or ""
-                ),
+                human_explanation=str(governance.higher_timeframe_constraint.get("rule") or ""),
             )
         )
         return traces

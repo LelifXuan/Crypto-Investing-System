@@ -37,6 +37,7 @@ class TestReviewEngine:
         engine = ReviewEngine(repo)
 
         import asyncio
+
         review = asyncio.run(engine.build_review(update_outcomes=False))
         assert review["total_signals"] == 0
         assert review["latest_records"] == []
@@ -49,6 +50,7 @@ class TestReviewEngine:
         engine = ReviewEngine(repo)
 
         import asyncio
+
         review = asyncio.run(engine.build_review(update_outcomes=False))
         summary = review["summary"]
         assert "total_signals" in summary
@@ -66,6 +68,7 @@ class TestIterationEngine:
         engine = IterationEngine(repo)
 
         import asyncio
+
         proposals = asyncio.run(engine.list_proposals())
         assert proposals == []
 
@@ -76,5 +79,6 @@ class TestIterationEngine:
         engine = IterationEngine(repo)
 
         import asyncio
+
         proposals = asyncio.run(engine.list_proposals())
         assert len(proposals) <= 1  # low sample or empty

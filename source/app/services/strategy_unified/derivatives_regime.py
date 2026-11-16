@@ -26,6 +26,9 @@ _OI_TO_BIAS = {
     "price_down_oi_down": ("NEUTRAL", 48.0, "价格下跌但持仓量下降，更接近多头去杠杆。"),
     "unwind": ("NEUTRAL", 48.0, "持仓量下降，杠杆资金离场，趋势衰减。"),
     "stable": ("NEUTRAL", 50.0, "持仓量变化不显著。"),
+    "flat": ("NEUTRAL", 50.0, "价格与持仓暂未确认方向。"),
+    "flat_oi_up": ("NEUTRAL", 50.0, "横盘增仓，尚未确认价格方向。"),
+    "flat_oi_down": ("NEUTRAL", 48.0, "横盘降仓，杠杆正在释放。"),
 }
 
 _SKEW_TO_BIAS = {
@@ -55,6 +58,7 @@ class DerivativesRegimeEngine:
         )
         human_lines: list[str] = []
         matched_structured = False
+        matched_inputs = 0
         directional_votes: list[tuple[str, float]] = []
         for field, mapping in (
             ("funding_state", _FUNDING_TO_BIAS),
@@ -69,6 +73,7 @@ class DerivativesRegimeEngine:
             candidate_bias, candidate_score, line = matched
             human_lines.append(line)
             matched_structured = True
+            matched_inputs += 1
             # Funding crowding and option skew are confirmation/risk inputs;
             # they cannot define the aggregate direction without price + OI.
             if field in {"oi_state", "basis_state"} and candidate_bias in {"LONG", "SHORT"}:
@@ -82,31 +87,26 @@ class DerivativesRegimeEngine:
         else:
             bias, score = "NEUTRAL", 50.0 if matched_structured else 0.0
         if not matched_structured:
-            summary_lower = summary_text.lower()
-            if any(token in summary_lower for token in ("bull", "long", "support", "call")):
-                bias = "LONG"
-                score = 60.0
-            elif any(token in summary_lower for token in ("bear", "short", "pressure", "put")):
-                bias = "SHORT"
-                score = 60.0
-            else:
-                bias = "NEUTRAL"
-                score = 50.0 if state not in {"DATA_MISSING", "missing", "degraded"} else 0.0
+            bias, score = "NEUTRAL", 0.0
         if not human_lines:
             human_lines.append(summary_text or "衍生品 funding / OI / 期权墙 / Max Pain 输入不足。")
-        if state.lower() == "live":
+        if not matched_structured:
+            display_state = "DATA_MISSING"
+        elif state.lower() == "live":
             display_state = "DERIVATIVES_READY"
         else:
             display_state = state if state != "DATA_MISSING" else "DATA_MISSING"
-        freshness = str(as_mapping(get_value(primary, "cache_meta")).get("cache_state") or "unknown")
-        confidence = evidence_confidence(
-            freshness=freshness,
-            consistency=1.0 if matched_structured else 0.3,
-            coverage=sum(
-                0.25
-                for key in ("funding_state", "oi_state", "skew_state", "basis_state")
-                if features.get(key)
-            ),
+        freshness = str(
+            as_mapping(get_value(primary, "cache_meta")).get("cache_state") or "unknown"
+        )
+        confidence = (
+            evidence_confidence(
+                freshness=freshness,
+                consistency=1.0 if matched_structured else 0.3,
+                coverage=matched_inputs / 4,
+            )
+            if matched_structured
+            else 0.0
         )
         return MarketDimension(
             key="derivatives_regime",
@@ -120,6 +120,7 @@ class DerivativesRegimeEngine:
             source_modules=["BtcDerivativesService", "MarketContextBuilder"],
             freshness=freshness,
             details={
+                "input_state_contract_version": features.get("input_state_contract_version"),
                 "funding_state": features.get("funding_state"),
                 "oi_state": features.get("oi_state"),
                 "skew_state": features.get("skew_state"),

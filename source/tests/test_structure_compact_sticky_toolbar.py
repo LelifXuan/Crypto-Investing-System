@@ -9,7 +9,7 @@ EDITORIAL = (ROOT / "app" / "static" / "editorial.css").read_text(encoding="utf-
 
 def test_status_sits_below_the_chart_annotation() -> None:
     toolbar_start = PAGE.index('class="hero-card structure-toolbar-card"')
-    toolbar_end = PAGE.index('<section class="structure-overview-grid">', toolbar_start)
+    toolbar_end = PAGE.index('<section class="structure-overview-grid', toolbar_start)
     toolbar = PAGE[toolbar_start:toolbar_end]
     chart_start = PAGE.index('class="card structure-main-card"', toolbar_end)
     chart_end = PAGE.index('id="structure-chart-panel"', chart_start)

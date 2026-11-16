@@ -10,18 +10,24 @@ UTC = timezone.utc
 
 def _make_candle(close, high=None, low=None, ts_open=None):
     return SimpleNamespace(
-        close=close, high=high or close, low=low or close,
+        close=close,
+        high=high or close,
+        low=low or close,
         ts_open=ts_open or None,
     )
 
 
-def _make_signal(signal_key="test-key", direction="long", entry=100, stop=95, tp1=110,
-                 tp2=120, metadata=None):
+def _make_signal(
+    signal_key="test-key", direction="long", entry=100, stop=95, tp1=110, tp2=120, metadata=None
+):
     return SimpleNamespace(
-        signal_key=signal_key, signal_type="market_strategy_signal",
+        signal_key=signal_key,
+        signal_type="market_strategy_signal",
         recommendation_id=None,
-        instrument_id="btc-usdt-perp", timeframe="1d",
-        signal_ts=SimpleNamespace(), direction=direction,
+        instrument_id="btc-usdt-perp",
+        timeframe="1d",
+        signal_ts=SimpleNamespace(),
+        direction=direction,
         signal_state="LONG_TRIGGERED",
         confidence_score=Decimal("70"),
         risk_reward_ratio=Decimal("2.0"),
@@ -90,11 +96,17 @@ class TestOutcomeBuild:
         from app.services.strategy_signal.outcome_engine import StrategyOutcomeEngine
 
         signal = SimpleNamespace(
-            signal_key="test", signal_type="market_strategy_signal",
-            instrument_id="btc-usdt-perp", timeframe="1d",
+            signal_key="test",
+            signal_type="market_strategy_signal",
+            instrument_id="btc-usdt-perp",
+            timeframe="1d",
             direction="neutral",
-            entry_price=None, stop_loss_price=None, take_profit_price=None,
-            signal_ts=None, recommendation_id=None, metadata_json={},
+            entry_price=None,
+            stop_loss_price=None,
+            take_profit_price=None,
+            signal_ts=None,
+            recommendation_id=None,
+            metadata_json={},
         )
         engine = StrategyOutcomeEngine(None)
         result = asyncio.run(engine.build_outcome_for_signal(signal))

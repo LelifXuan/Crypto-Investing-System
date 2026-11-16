@@ -5,27 +5,33 @@ MONITORING = (ROOT / "app/static/pages/monitoring.js").read_text(encoding="utf-8
 BTC = (ROOT / "app/static/pages/btc_derivatives.js").read_text(encoding="utf-8")
 
 
-def test_both_pilots_destroy_page_scoped_workbench_state() -> None:
-    for source in (MONITORING, BTC):
-        assert "createWorkbenchState" in source
-        assert "workbenchState?.destroy()" in source
-        assert "interactionController?.abort()" in source
-        assert "workbenchUnsubscribe?.()" in source
+def test_page_lifetimes_keep_btc_state_and_monitoring_cancellation() -> None:
+    assert "createWorkbenchState" not in BTC
+    assert "interactionController?.abort()" in BTC
     assert "observeChartsForPage" in BTC
     assert "{ signal }" in BTC
+    assert "createWorkbenchState" not in MONITORING
+    assert "mountInspector" not in MONITORING
+    assert "pageController?.abort()" in MONITORING
+    assert "activeController?.abort()" in MONITORING
+    assert "previousMetricValues.clear()" in MONITORING
+    assert "metricRegistry.clear()" in MONITORING
 
 
-def test_linked_selection_uses_explicit_ids_not_text_matching() -> None:
-    assert "DATASET_INSPECTION_MAP" in BTC
-    assert "relatedIds" in BTC
-    assert "monitoring:terminal:macro" in MONITORING
-    assert "markWorkbenchRelations(root, snapshot)" in BTC
-    assert "markWorkbenchRelations(root, snapshot)" in MONITORING
+def test_linked_selection_and_read_only_metrics_use_explicit_ids() -> None:
+    assert "DATASET_INSPECTION_MAP" not in BTC
+    assert "data-workbench-selectable" not in BTC
+    assert 'metricAttrs("monitoring:macro", score' in MONITORING
+    assert 'data-monitoring-metric="${escapeHtml(id)}"' in MONITORING
+    assert "data-workbench-selectable" not in MONITORING
 
 
-def test_missing_market_facts_are_omitted_from_inspection_adapters() -> None:
+def test_missing_market_facts_remain_missing_in_cards_and_inspection_adapters() -> None:
     assert "actualMacroScore" in MONITORING
     assert "actualMacroRegime" in MONITORING
-    assert "current: score === null ? null" in MONITORING
-    assert "current: currentValue === null ? null" in BTC
-    assert "btcSourcesForProviders" in BTC
+    assert (
+        'return raw === null || raw === undefined || raw === "" ? null : numeric(raw)' in MONITORING
+    )
+    assert "score === null ? DASH" in MONITORING
+    assert "value === null || value === undefined" in BTC
+    assert "renderGovernanceGroup" in BTC

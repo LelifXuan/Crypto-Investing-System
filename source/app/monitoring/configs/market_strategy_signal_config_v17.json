@@ -1,8 +1,8 @@
 {
-  "version": "market-strategy-signal-v1.7",
+  "version": "market-strategy-signal-v1.7-real-momentum-v3",
   "model_versions": {
-    "strategy_model": "strategy-signal-v1.7",
-    "scoring_engine": "direction-scoring-v1.7",
+    "strategy_model": "strategy-signal-v1.7-real-momentum-v3",
+    "scoring_engine": "direction-scoring-v1.7-real-momentum-v3",
     "setup_lifecycle_engine": "setup-lifecycle-v1.7",
     "review_engine": "review-engine-v0.3"
   },
@@ -150,7 +150,6 @@
     "bias_score": 58,
     "setup_score": 66,
     "trigger_score": 72,
-    "ev_threshold": 65,
     "dominant_gap": 18,
     "conflict_both_high": 65,
     "conflict_gap": 15,

@@ -1,5 +1,5 @@
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from test_command_palette_browser_contract import fixture_api
 from test_workbench_browser_contract import BASE_URL, _json, capture_workbench
 
@@ -19,7 +19,7 @@ VIEWPORTS = [
 ]
 PAGES = [
     ("monitoring", "monitoring-page", ".macro-layer-card", "#monitoring-inspector"),
-    ("btc", "btc-derivatives-page", "#btc-open-summary-evidence", "#btc-workbench-inspector"),
+    ("btc", "btc-derivatives-page", ".btc-direction-overview", "#btc-workbench-inspector"),
     ("macro", "macro-calendar-page", "tr[data-workbench-selectable]", "#macro-inspector"),
 ]
 
@@ -43,7 +43,12 @@ def four_page_fixture(route):
                     "source_status": "stale",
                     "ts_event": "2026-08-29T02:00:00Z",
                     "payload_json": {},
-                    "instrument_ids": ["btc-usdt-perp"],
+                    "instrument_ids": [
+                        "btc-usdt-perp",
+                        "eth-usdt-perp",
+                        "BTC/USDT",
+                        "eth-usdc-spot",
+                    ],
                 },
                 {
                     "event_id": "acceptance-frozen-event",
@@ -99,6 +104,10 @@ def test_four_page_viewports_and_layer_states(
         )
         page.route("**/api/v1/**", four_page_fixture)
         page.goto(f"{BASE_URL}/{route_path}")
+        if name == "macro":
+            # This fixture is a released historical CPI record. The default
+            # pending filter intentionally excludes it until all is chosen.
+            page.locator('[data-macro-records="all"]').click()
         target = page.locator(target_selector).first
         target.wait_for()
         if page.locator(".page-guide-panel").count():
@@ -107,24 +116,48 @@ def test_four_page_viewports_and_layer_states(
             )
         prefix = f"{name}-{size[0]}x{size[1]}"
         capture_workbench(page, prefix + "-closed")
-        target.press("Enter")
-        inspector = page.locator(inspector_selector)
-        inspector.wait_for()
-        assert inspector.get_attribute("role") == ("dialog" if size[0] <= 1180 else "complementary")
-        capture_workbench(page, prefix + "-open-linked")
-        page.locator(".workbench-inspector-pin").click()
-        assert page.locator(".workbench-inspector-pin").get_attribute("aria-pressed") == "true"
-        capture_workbench(page, prefix + "-pinned")
-        page.keyboard.press("Control+k")
-        palette = page.get_by_role("dialog", name="工作台命令")
-        assert palette.is_visible()
-        capture_workbench(page, prefix + "-palette")
-        page.keyboard.press("Escape")
-        assert inspector.is_visible()
-        page.keyboard.press("Escape")
-        assert inspector.is_hidden()
-        assert page.evaluate("document.body.style.overflow") != "hidden"
+        if name == "monitoring":
+            assert target.get_attribute("tabindex") is None
+            assert page.locator("[data-workbench-selectable], .workbench-inspector").count() == 0
+            assert page.locator("[data-home-group]").count() == 5
+            assert page.locator(".macro-score-block, .terminal-summary-vote").count() == 0
+            detail = target.locator("details").first
+            detail.locator(":scope > summary").click()
+            assert detail.evaluate("el => el.open")
+            assert detail.get_by_role("button").count() == 0
+            page.keyboard.press("Control+k")
+            palette = page.get_by_role("dialog", name="工作台命令")
+            expect(palette).to_be_hidden()
+            assert palette.get_by_role("option").count() == 0
+            page.keyboard.press("Escape")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            capture_workbench(page, prefix + "-full-width")
+            assert not problems
+            browser.close()
+            return
+        if name == "macro":
+            target.press("Enter")
+            assert target.get_attribute("data-workbench-related") == "selected"
+            assert page.locator("#macro-inspector").count() == 0
+            layout = page.locator(".macro-workbench-layout").bounding_box()
+            primary = page.locator("#macro-calendar-detail").bounding_box()
+            assert primary["width"] >= layout["width"] - 2
+            page.keyboard.press("Escape")
+            assert "inspect=" not in page.url
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            capture_workbench(page, prefix + "-full-width")
+            assert not problems
+            browser.close()
+            return
+        assert name == "btc"
+        page.locator('[data-chart-id="leverage_pressure_timeline"] canvas').first.wait_for()
+        assert page.locator(".workbench-inspector, [data-workbench-selectable]").count() == 0
+        layout = page.locator(".btc-workbench-layout").bounding_box()
+        primary = page.locator(".btc-workbench-primary").bounding_box()
+        assert primary["width"] >= layout["width"] - 2
+        assert page.locator("#btc-open-summary-evidence").count() == 0
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        capture_workbench(page, prefix + "-full-width")
         assert not problems
         browser.close()
 
@@ -143,6 +176,7 @@ def test_market_events_feed_uses_full_width_and_uniform_hover(width):
         assert cards.count() == 2
         assert page.locator("#events-inspector").count() == 0
         assert page.locator(".event-feed-related").count() == 1
+        expect(page.locator(".event-feed-related")).to_have_text("关联品种：BTC · ETH")
         feed = page.locator(".events-feed-shell").bounding_box()
         layout = page.locator(".events-workbench-layout").bounding_box()
         assert feed and layout and feed["width"] >= layout["width"] - 2
@@ -170,25 +204,68 @@ def test_rapid_page_commands_selection_and_unload(
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/api/v1/**", four_page_fixture)
         page.goto(f"{BASE_URL}/{route_path}")
+        if name == "macro":
+            page.locator('[data-macro-records="all"]').click()
         page.locator(target_selector).first.wait_for()
         for _ in range(10):
-            page.locator(target_selector).first.press("Space")
+            if name == "monitoring":
+                page.locator(".macro-home-card-body > details > summary").first.click()
+            elif name == "macro":
+                page.locator(target_selector).first.press("Space")
+            else:
+                page.locator("canvas").first.click()
             page.keyboard.press("Control+k")
-            search = page.get_by_role("dialog", name="工作台命令").get_by_role("combobox")
-            search.fill("更新" if name == "macro" else "刷新")
-            search.press("Enter")
-            if page.get_by_role("dialog", name="工作台命令").is_visible():
-                # An in-flight command can become enabled between keydown and
-                # this read. Close the still-open palette before the next loop.
-                page.keyboard.press("Escape")
+            dialog = page.get_by_role("dialog", name="工作台命令")
+            if name == "monitoring":
+                expect(dialog).to_be_hidden()
+            else:
+                expect(dialog).to_be_visible()
+                search = dialog.get_by_role("combobox")
+                search.fill("取消事件选中" if name == "macro" else "聚焦标准到期日期限矩阵")
+                expect(dialog.get_by_role("option")).to_have_count(1)
+                search.press("Enter")
+                if dialog.is_visible():
+                    page.keyboard.press("Escape")
             page.locator(target_selector).first.wait_for()
         nav_opener = page.get_by_role("button", name="打开导航", exact=True)
         if nav_opener.is_visible():
             nav_opener.click()
+        if page.locator("#reference-tools-body").is_hidden():
+            page.locator('[data-shell-action="toggle-tools"]').click()
         page.get_by_role("link", name="知识百科", exact=True).click()
         page.locator(".knowledge-hero").wait_for()
         assert page.locator(inspector_selector).count() == 0
         assert "inspect=" not in page.url
         assert page.evaluate("document.body.style.overflow") != "hidden"
         assert not errors
+        browser.close()
+
+
+def test_monitoring_legacy_detail_url_cannot_restore_sidebar():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        page.route("**/api/v1/**", four_page_fixture)
+        page.goto(f"{BASE_URL}/monitoring-page?keep=yes&inspect=monitoring:macro#context")
+        page.locator(".macro-home-observation").first.wait_for()
+        assert "inspect=" not in page.url
+        assert "keep=yes" in page.url and page.url.endswith("#context")
+        for selector in (
+            ".macro-home-page",
+            ".macro-layer-card",
+            ".macro-home-observation",
+        ):
+            target = page.locator(selector).first
+            target.click()
+            target.dispatch_event("keydown", {"key": "Enter"})
+            target.dispatch_event("keydown", {"key": " "})
+        assert page.locator(".workbench-inspector, [data-workbench-selectable]").count() == 0
+        assert page.get_by_role("button", name="查看来源").count() == 0
+        page.evaluate(
+            "history.pushState(history.state, '', '?inspect=monitoring:macro'); "
+            "dispatchEvent(new PopStateEvent('popstate'))"
+        )
+        assert page.locator(".workbench-inspector").count() == 0
+        page.locator(".page-guide-fab").click()
+        capture_workbench(page, "monitoring-simplified-guide")
         browser.close()

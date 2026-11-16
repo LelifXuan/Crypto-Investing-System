@@ -45,7 +45,7 @@ async def get_structure_snapshot(
     timeframe: str = Query(default="1h"),
     include_geometry: bool = Query(default=True),
     include_diagnostics: bool = Query(default=False),
-    session: AsyncSession = Depends(get_db_writer_session),
+    session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
     service = _structure_service(session)
@@ -60,13 +60,21 @@ async def get_structure_snapshot(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get("/bundle", response_model=StructureTabBundleRead)
+@router.get(
+    "/bundle",
+    response_model=StructureTabBundleRead,
+    description=(
+        "Read saved candles and the last complete published structure snapshot without "
+        "provider fetches or detector execution. If refresh_task_key is present, poll "
+        "/api/v1/precompute/tasks/{key} then re-read this bundle with client cache bypassed."
+    ),
+)
 async def get_structure_bundle(
     instrument_id: str = Query(...),
     timeframe: str = Query(default="1h"),
     include_geometry: bool = Query(default=True),
     candles_limit: int = Query(default=220, ge=50, le=400),
-    session: AsyncSession = Depends(get_db_writer_session),
+    session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
     validated_timeframe = _validate_timeframe(timeframe)
@@ -109,15 +117,17 @@ async def get_structure_bundle(
         or bundle.freshness_state in {"due", "lagging", "stale", "missing"}
     )
     if needs_refresh:
-        await precompute_service.enqueue_hint(
+        queued = await precompute_service.enqueue_hint(
             PrecomputeHintRequest(
                 current_page="market-structure",
                 instrument_id=instrument_id,
                 timeframe=validated_timeframe,
                 reason="structure_bundle_read",
                 priority=4,
+                candidates=["structure"],
             )
         )
+        bundle.refresh_task_key = queued.queued_keys[0] if queued.queued_keys else None
         if bundle.cache_state == "missing":
             bundle.status_message = "暂无结构快照，已加入后台预计算队列。"
         elif bundle.is_stale:

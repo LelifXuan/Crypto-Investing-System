@@ -13,6 +13,7 @@ These tests pin the renderer's behavior for two related bugs:
 We assert the renderer source directly because the module is browser-
 only (top-level `window.*` references break a node import).
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -63,9 +64,7 @@ def test_should_not_extend_classic_pattern_path() -> None:
     source = _read()
     # The block is excluded at the call site (returned early as '').
     # Confirm the render-overlay path explicitly skips pattern_path.
-    assert "classic_pattern_path" in source, (
-        "classic pattern path short-circuit must exist"
-    )
+    assert "classic_pattern_path" in source, "classic pattern path short-circuit must exist"
 
 
 def test_extend_overlay_moves_region_right_corners_to_latest() -> None:
@@ -81,6 +80,5 @@ def test_extend_overlay_moves_region_right_corners_to_latest() -> None:
     )
     # The handler must emit at least one new x for the right edge.
     assert "latestX" in block, (
-        "extendOverlayToLatestCandle must reference latestX when handling "
-        "pattern_region"
+        "extendOverlayToLatestCandle must reference latestX when handling pattern_region"
     )

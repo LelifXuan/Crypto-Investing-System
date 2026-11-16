@@ -62,8 +62,9 @@ def test_strategy_unified_endpoint_returns_200_when_service_throws(monkeypatch) 
     assert body["refresh_job"]["job_id"] == "job-e9-degraded"
     assert body["refresh_job"]["scope"] == "strategy_unified"
     # Ensure a placeholder unified_state so frontend can render skeleton
-    assert body["unified_state"]["code"] == "DATA_DEGRADED"
-    assert body["unified_state"]["permission"] in {"observe", "no_trade"}
+    assert body["unified_state"]["code"] == "SYSTEM_UNAVAILABLE"
+    assert body["unified_state"]["permission"] is None
+    assert body["unified_state"]["risk_level"] is None
 
 
 def test_strategy_prewarm_endpoint_enqueues_hint() -> None:

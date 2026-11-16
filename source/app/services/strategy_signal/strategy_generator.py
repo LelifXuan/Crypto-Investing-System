@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from app.services.strategy_signal.risk_reward import (
@@ -69,18 +70,30 @@ STRATEGY_TYPE_LABELS = {
 
 
 def _confirmation_gates(
-    trigger_ready: bool, rr: float, min_rr: float, side_score: float, trigger_score: float
+    trigger_ready: bool, rr: float | None, min_rr: float, side_score: float, trigger_score: float
 ) -> list[str]:
     gates = []
     if not trigger_ready:
         gates.append("入场触发尚未完成")
-    if rr < min_rr:
+    if rr is None or not math.isfinite(rr):
+        gates.append("缺少有效价位，无法计算风险收益比")
+    elif rr < min_rr:
         gates.append(f"风险收益比低于阈值 (当前 {rr:.1f} < 要求 {min_rr:.1f})")
     if side_score < trigger_score:
         gates.append(f"方向评分未达触发要求 (当前 {side_score:.2f} < 要求 {trigger_score:.2f})")
     if not gates:
         gates.append("执行条件尚不满足，等待价格确认")
     return gates
+
+
+def _momentum_side_score(snapshot: dict[str, Any], *, bearish: bool) -> float | None:
+    suffix = "_bearish" if bearish else ""
+    keys = [f"momentum_{scale}{suffix}" for scale in ("short", "mid", "long")]
+    if snapshot.get("momentum_evidence") is not None and any(
+        snapshot.get(key) is None for key in keys
+    ):
+        return None
+    return round2(max(number(snapshot.get(key), 50.0) for key in keys))
 
 
 def _next_trigger_text(side: str, snapshot: dict[str, Any]) -> str:
@@ -164,7 +177,8 @@ class StrategyGenerator:
             "strategy_permission": permission,
             "strategy_permission_label": PERMISSION_LABELS.get(permission, permission),
             "blocking_gates": state_context.get("blocking_gates", []),
-            "next_trigger": state_context.get("next_trigger") or _trigger_summary(state, bias, snapshot),
+            "next_trigger": state_context.get("next_trigger")
+            or _trigger_summary(state, bias, snapshot),
             "trigger_summary": _trigger_summary(state, bias, snapshot),
             "long_score": round2(scores.long_score),
             "short_score": round2(scores.short_score),
@@ -215,7 +229,7 @@ class StrategyGenerator:
     def _apply_divergence_risk(
         snapshot: dict[str, Any], state_context: dict[str, Any]
     ) -> dict[str, Any]:
-        divergence = ((snapshot.get("technical_risk") or {}).get("divergence") or {})
+        divergence = (snapshot.get("technical_risk") or {}).get("divergence") or {}
         if not isinstance(divergence, dict):
             return state_context
         if divergence.get("recommended_action") != "block_chasing":
@@ -227,7 +241,9 @@ class StrategyGenerator:
         if not (state.endswith("TRIGGERED") or state.startswith("WAIT") or state.endswith("BIAS")):
             return state_context
         adjusted = dict(state_context)
-        adjusted["state"] = "WAIT_LONG_CONFIRMATION" if bias == "long" else "WAIT_SHORT_CONFIRMATION"
+        adjusted["state"] = (
+            "WAIT_LONG_CONFIRMATION" if bias == "long" else "WAIT_SHORT_CONFIRMATION"
+        )
         adjusted["entry_mode"] = "pullback_confirm"
         reasons = list(adjusted.get("reasons") or [])
         reasons.extend(divergence.get("risk_reasons") or [])
@@ -267,6 +283,20 @@ class StrategyGenerator:
                 "reasons": ["当前数据质量低于最低决策要求，暂不生成交易策略。"],
                 "entry_mode": "no_trade",
             }
+        momentum = snapshot.get("momentum_evidence")
+        missing = momentum.get("required_missing") if isinstance(momentum, dict) else None
+        if missing:
+            labels = {"short": "短期", "mid": "中期", "long": "长期"}
+            missing_text = "、".join(labels.get(scale, scale) for scale in missing)
+            reason = f"{missing_text}动量历史不足或指标未定义，暂停受影响的入场信号。"
+            return {
+                "state": "OBSERVE",
+                "bias": "neutral",
+                "reasons": [reason],
+                "blocking_gates": [reason],
+                "next_trigger": "等待对应周期的完整闭合 K 线及动量数据。",
+                "entry_mode": "no_trade",
+            }
         if scores.long_score < th["no_edge_score"] and scores.short_score < th["no_edge_score"]:
             return {
                 "state": "NO_EDGE",
@@ -303,8 +333,25 @@ class StrategyGenerator:
         setup_ready = bool(snapshot.get(f"{side}_setup_ready"))
         trigger_ready = bool(snapshot.get(f"{side}_trigger_ready"))
         rr = scores.rr_long if side == "long" else scores.rr_short
+        min_rr = number(th.get("min_rr_trade"), 1.5)
+        rr_ready = rr is not None and math.isfinite(rr) and rr >= min_rr
 
         trend_follow = evaluate_strong_trend_follow(side, snapshot, self.config)
+        lower_tf = evaluate_lower_tf_trigger(
+            side, snapshot, snapshot.get("lower_tf_payload"), self.config
+        )
+
+        def missing_lower_tf() -> dict[str, Any]:
+            return {
+                "state": "WAIT_LOWER_TF_CONFIRMATION",
+                "bias": side,
+                "reasons": ["方向优势存在，但缺少次级周期触发确认。"],
+                "lower_tf_confirmation": lower_tf,
+                "entry_mode": "pullback_confirm",
+                "blocking_gates": ["缺少次级别周期信号"],
+                "next_trigger": "等待次级周期数据就绪后重新评估入场。",
+            }
+
         if trend_follow.get("state") == "WAIT_RETEST_AFTER_MISSED_MOVE":
             return {
                 "state": "WAIT_RETEST_AFTER_MISSED_MOVE",
@@ -314,6 +361,21 @@ class StrategyGenerator:
                 "entry_mode": trend_follow.get("entry_mode"),
             }
         if trend_follow.get("ready"):
+            if not rr_ready:
+                gates = _confirmation_gates(True, rr, min_rr, side_score, th["trigger_score"])
+                return {
+                    "state": "WAIT_LONG_CONFIRMATION"
+                    if side == "long"
+                    else "WAIT_SHORT_CONFIRMATION",
+                    "bias": side,
+                    "reasons": ["趋势条件已满足，风险收益比尚未满足最低要求。"],
+                    "strong_trend_follow": {**trend_follow, "ready": False},
+                    "entry_mode": trend_follow.get("entry_mode"),
+                    "blocking_gates": gates,
+                    "next_trigger": "等待有效价位及最低风险收益比满足后重新评估。",
+                }
+            if lower_tf.get("missing"):
+                return missing_lower_tf()
             return {
                 "state": trend_follow["state"],
                 "bias": side,
@@ -322,14 +384,9 @@ class StrategyGenerator:
                 "entry_mode": trend_follow.get("entry_mode"),
             }
 
-        ev_threshold = th.get("ev_threshold", 65)
-        ev_score = snapshot.get("setup_probability", 0.5) * (rr or 0) * 100
-        if (
-            side_score >= th["trigger_score"]
-            and setup_ready
-            and trigger_ready
-            and ev_score >= ev_threshold
-        ):
+        if side_score >= th["trigger_score"] and setup_ready and trigger_ready and rr_ready:
+            if lower_tf.get("missing"):
+                return missing_lower_tf()
             return {
                 "state": f"{side.upper()}_TRIGGERED",
                 "bias": side,
@@ -337,20 +394,9 @@ class StrategyGenerator:
                 "entry_mode": "pullback_confirm",
             }
         if side_score >= th["setup_score"] and setup_ready:
-            lower_tf = evaluate_lower_tf_trigger(side, snapshot, None, self.config)
             if lower_tf.get("missing"):
-                return {
-                    "state": "WAIT_LOWER_TF_CONFIRMATION",
-                    "bias": side,
-                    "reasons": ["方向优势存在，但缺少次级周期触发确认。"],
-                    "lower_tf_confirmation": lower_tf,
-                    "entry_mode": "pullback_confirm",
-                    "blocking_gates": ["缺少次级别周期信号"],
-                    "next_trigger": "等待 4h 或 1h 周期出现明确触发信号后重新评估入场。",
-                }
-            gates = _confirmation_gates(
-                trigger_ready, rr or 0, th["min_rr_trade"], side_score, th["trigger_score"]
-            )
+                return missing_lower_tf()
+            gates = _confirmation_gates(trigger_ready, rr, min_rr, side_score, th["trigger_score"])
             return {
                 "state": "WAIT_LONG_CONFIRMATION" if side == "long" else "WAIT_SHORT_CONFIRMATION",
                 "bias": side,
@@ -534,7 +580,11 @@ class StrategyGenerator:
         if bias not in {"long", "short"}:
             return [
                 {"condition": "方向优势", "current_value": "多空分差不足", "status": "未满足"},
-                {"condition": "数据质量", "current_value": round2(scores.data_quality_score), "status": "部分满足"},
+                {
+                    "condition": "数据质量",
+                    "current_value": round2(scores.data_quality_score),
+                    "status": "部分满足",
+                },
             ]
         gap = abs(scores.long_score - scores.short_score)
         side_score = scores.long_score if bias == "long" else scores.short_score
@@ -543,15 +593,53 @@ class StrategyGenerator:
         rr = scores.rr_long if bias == "long" else scores.rr_short
         execution = number(snapshot.get("execution_quality"))
         return [
-            {"condition": "方向分差", "current_value": round2(gap), "status": "满足" if gap >= self.thresholds["dominant_gap"] else "部分满足"},
-            {"condition": "方向评分", "current_value": f"{round2(side_score)}/需要{self.thresholds['trigger_score']}", "status": "满足" if side_score >= self.thresholds["trigger_score"] else "未满足"},
-            {"condition": "Setup结构", "current_value": "已完成" if setup_ready else "未完成", "status": "满足" if setup_ready else "未满足"},
-            {"condition": "入场触发", "current_value": "已完成" if trigger_ready else "未完成", "status": "满足" if trigger_ready else "未满足"},
-            {"condition": "风险收益比", "current_value": f"{round(rr, 1) if rr else '-'}/需要{self.thresholds['min_rr_trade']}", "status": "满足" if (rr or 0) >= self.thresholds["min_rr_trade"] else "未满足"},
-            {"condition": "次级周期确认", "current_value": STATE_LABELS.get(state, state), "status": "满足" if "TRIGGERED" in state else "未满足"},
-            {"condition": "盘口执行", "current_value": round2(execution), "status": "满足" if execution >= 60 else "未满足"},
-            {"condition": "事件风险", "current_value": snapshot.get("event_window_status", "normal"), "status": "满足" if snapshot.get("event_risk_score", 0) < self.thresholds["event_wait"] else "未满足"},
-            {"condition": "硬门禁", "current_value": "无" if not self._hard_gate_reasons(snapshot) else "触发", "status": "通过" if not self._hard_gate_reasons(snapshot) else "阻断"},
+            {
+                "condition": "方向分差",
+                "current_value": round2(gap),
+                "status": "满足" if gap >= self.thresholds["dominant_gap"] else "部分满足",
+            },
+            {
+                "condition": "方向评分",
+                "current_value": f"{round2(side_score)}/需要{self.thresholds['trigger_score']}",
+                "status": "满足" if side_score >= self.thresholds["trigger_score"] else "未满足",
+            },
+            {
+                "condition": "Setup结构",
+                "current_value": "已完成" if setup_ready else "未完成",
+                "status": "满足" if setup_ready else "未满足",
+            },
+            {
+                "condition": "入场触发",
+                "current_value": "已完成" if trigger_ready else "未完成",
+                "status": "满足" if trigger_ready else "未满足",
+            },
+            {
+                "condition": "风险收益比",
+                "current_value": f"{round(rr, 1) if rr else '-'}/需要{self.thresholds['min_rr_trade']}",
+                "status": "满足" if (rr or 0) >= self.thresholds["min_rr_trade"] else "未满足",
+            },
+            {
+                "condition": "次级周期确认",
+                "current_value": STATE_LABELS.get(state, state),
+                "status": "满足" if "TRIGGERED" in state else "未满足",
+            },
+            {
+                "condition": "盘口执行",
+                "current_value": round2(execution),
+                "status": "满足" if execution >= 60 else "未满足",
+            },
+            {
+                "condition": "事件风险",
+                "current_value": snapshot.get("event_window_status", "normal"),
+                "status": "满足"
+                if snapshot.get("event_risk_score", 0) < self.thresholds["event_wait"]
+                else "未满足",
+            },
+            {
+                "condition": "硬门禁",
+                "current_value": "无" if not self._hard_gate_reasons(snapshot) else "触发",
+                "status": "通过" if not self._hard_gate_reasons(snapshot) else "阻断",
+            },
         ]
 
     def _gates(self, snapshot: dict[str, Any], scores: DirectionScores) -> list[dict[str, Any]]:
@@ -733,27 +821,23 @@ class StrategyGenerator:
             },
             {
                 "name": "动量与成交",
-                "long_score": round2(
-                    max(
-                        snapshot.get("momentum_short", 50.0),
-                        snapshot.get("momentum_mid", 50.0),
-                        snapshot.get("momentum_long", 50.0),
-                    )
-                ),
-                "short_score": round2(
-                    max(
-                        snapshot.get("momentum_short_bearish", 50.0),
-                        snapshot.get("momentum_mid_bearish", 50.0),
-                        snapshot.get("momentum_long_bearish", 50.0),
-                    )
-                ),
-                "detail": "参考 RSI、MACD、ADX、OBV 与成交量确认。",
+                "long_score": _momentum_side_score(snapshot, bearish=False),
+                "short_score": _momentum_side_score(snapshot, bearish=True),
+                "detail": "动量数据不足，暂不能评估。"
+                if (snapshot.get("momentum_evidence") or {}).get("required_missing")
+                else "参考 RSI、MACD、ADX、OBV 与成交量确认。",
             },
             {
                 "name": "背离风险",
-                "long_score": round2(snapshot.get("divergence_support_long")),
-                "short_score": round2(snapshot.get("divergence_support_short")),
-                "detail": "参考 RSI、MACD、CCI、OBV、KDJ 等 OHLCV 技术背离风险。",
+                "long_score": round2(snapshot["divergence_support_long"])
+                if snapshot.get("divergence_support_long") is not None
+                else None,
+                "short_score": round2(snapshot["divergence_support_short"])
+                if snapshot.get("divergence_support_short") is not None
+                else None,
+                "detail": "参考 RSI、MACD、CCI、OBV、KDJ 等 OHLCV 技术背离风险。"
+                if snapshot.get("divergence_support_long") is not None
+                else "背离数据不足，暂无法评估。",
             },
             {
                 "name": "综合结果",
@@ -771,7 +855,7 @@ class StrategyGenerator:
         return tags
 
     @staticmethod
-    def _components(snapshot: dict[str, Any], scores: DirectionScores) -> dict[str, float]:
+    def _components(snapshot: dict[str, Any], scores: DirectionScores) -> dict[str, float | None]:
         keys = [
             "mtf_trend_bullish",
             "bullish_structure",
@@ -786,7 +870,13 @@ class StrategyGenerator:
             "range_structure",
             "low_adx",
         ]
-        components = {key: round2(snapshot.get(key)) for key in keys}
+        components = {
+            key: None
+            if (key.startswith("divergence_support_") or key.startswith("momentum_"))
+            and snapshot.get(key) is None
+            else round2(snapshot.get(key))
+            for key in keys
+        }
         components["long_penalty"] = round2(scores.long_penalty)
         components["short_penalty"] = round2(scores.short_penalty)
         return components

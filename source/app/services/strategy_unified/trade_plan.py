@@ -61,10 +61,7 @@ class UnifiedTradePlanEngine:
             if (
                 sizing_detail
                 and plan.direction == decision.get("side")
-                and (
-                    str(plan.type).startswith("TACTICAL_")
-                    or plan.type == "CURRENT_ORDER_PLAN"
-                )
+                and (str(plan.type).startswith("TACTICAL_") or plan.type == "CURRENT_ORDER_PLAN")
             ):
                 plan.leverage_detail = dict(sizing_detail)
                 plan.stop_distance_pct = float(decision.get("stop_distance_pct") or 0.0)
@@ -79,29 +76,17 @@ class UnifiedTradePlanEngine:
                 plan.execution_price = first_float(decision.get("execution_price"))
                 plan.limit_price = first_float(decision.get("limit_price"))
                 plan.conflict_timeframe = str(decision.get("conflict_timeframe") or "")
-                plan.confirmation_timeframe = str(
-                    decision.get("confirmation_timeframe") or ""
-                )
+                plan.confirmation_timeframe = str(decision.get("confirmation_timeframe") or "")
                 plan.filter_timeframe = str(decision.get("filter_timeframe") or "")
                 plan.price_condition = str(decision.get("price_condition") or "")
-                plan.confirmation_condition = str(
-                    decision.get("confirmation_condition") or ""
-                )
-                plan.activation_conditions = list(
-                    decision.get("activation_conditions") or []
-                )
+                plan.confirmation_condition = str(decision.get("confirmation_condition") or "")
+                plan.activation_conditions = list(decision.get("activation_conditions") or [])
                 plan.price_protection = dict(decision.get("price_protection") or {})
                 plan.valid_until = str(decision.get("valid_until") or "")
                 plan.valid_until_iso = str(decision.get("valid_until_iso") or "")
-                plan.plan_distance_pct = float(
-                    decision.get("plan_distance_pct") or 0
-                )
-                plan.plan_stale_score = int(
-                    decision.get("plan_stale_score") or 0
-                )
-                plan.plan_stale_reason = str(
-                    decision.get("plan_stale_reason") or ""
-                )
+                plan.plan_distance_pct = float(decision.get("plan_distance_pct") or 0)
+                plan.plan_stale_score = int(decision.get("plan_stale_score") or 0)
+                plan.plan_stale_reason = str(decision.get("plan_stale_reason") or "")
                 plan.planned_leverage = float(decision.get("planned_leverage") or 0)
                 plan.trade_timeframe = str(decision.get("trade_timeframe") or "4h")
                 plan.direction_timeframes = list(
@@ -110,14 +95,10 @@ class UnifiedTradePlanEngine:
                 plan.execution_timeframes = list(
                     decision.get("execution_timeframes") or ["1h", "15m"]
                 )
-                plan.lifecycle_state = str(
-                    decision.get("lifecycle_state") or "SETUP_DETECTED"
-                )
+                plan.lifecycle_state = str(decision.get("lifecycle_state") or "SETUP_DETECTED")
                 plan.activated_at = str(decision.get("activated_at") or "")
                 plan.invalidated_at = str(decision.get("invalidated_at") or "")
-                plan.invalidation_reason = str(
-                    decision.get("invalidation_reason") or ""
-                )
+                plan.invalidation_reason = str(decision.get("invalidation_reason") or "")
                 plan.levels_active = bool(decision.get("levels_active", True))
                 if decision.get("entry_zone"):
                     plan.entry_zone = list_floats(decision.get("entry_zone"))
@@ -154,7 +135,9 @@ class UnifiedTradePlanEngine:
             title="当前订单计划",
             direction=str(decision.get("side") or "NEUTRAL"),
             horizon="current",
-            source_timeframes=[node.timeframe for node in nodes if node.timeframe in {"1d", "4h", "1h", "15m"}],
+            source_timeframes=[
+                node.timeframe for node in nodes if node.timeframe in {"1d", "4h", "1h", "15m"}
+            ],
             entry_logic=str(decision.get("entry_condition") or "等待订单条件确认。"),
             entry_zone=list_floats(decision.get("entry_zone")),
             stop_loss=first_float(decision.get("invalidation")),
@@ -166,14 +149,36 @@ class UnifiedTradePlanEngine:
         )
 
     def _no_trade_plan(self) -> TradePlan:
-        return TradePlan("no_trade", "NO_TRADE", "NO_TRADE", "禁止交易计划", "禁止交易计划", "NO_TRADE", "current", [s.logical for s in TIMEFRAME_SPECS], "风险门禁触发，当前不建立新交易计划。", [], None, [], "-", "解除风险门禁后重新计算统一策略。", "暂停新开仓。", "no_trade")
+        return TradePlan(
+            "no_trade",
+            "NO_TRADE",
+            "NO_TRADE",
+            "禁止交易计划",
+            "禁止交易计划",
+            "NO_TRADE",
+            "current",
+            [s.logical for s in TIMEFRAME_SPECS],
+            "风险门禁触发，当前不建立新交易计划。",
+            [],
+            None,
+            [],
+            "-",
+            "解除风险门禁后重新计算统一策略。",
+            "暂停新开仓。",
+            "no_trade",
+        )
 
-    def _strategic_accumulation_plan(self, strategic: HorizonView, tactical: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance) -> TradePlan:
+    def _strategic_accumulation_plan(
+        self,
+        strategic: HorizonView,
+        tactical: HorizonView,
+        nodes: Sequence[TimeframeNode],
+        governance: HorizonGovernance,
+    ) -> TradePlan:
         weekly = node_by_tf(nodes, "1w")
         daily = node_by_tf(nodes, "1d")
-        invalidation_price = (
-            (weekly.invalidation if weekly else None)
-            or (weekly.key_support if weekly else None)
+        invalidation_price = (weekly.invalidation if weekly else None) or (
+            weekly.key_support if weekly else None
         )
         invalidation_text = (
             f"周线跌破 {invalidation_price:.2f} 长期支撑区并无法收回，长期多头计划终止。"
@@ -190,8 +195,11 @@ class UnifiedTradePlanEngine:
             horizon=strategic.horizon,
             source_timeframes=strategic.source_timeframes,
             entry_logic="周线支撑区分批关注；日线空头结构失效后提高配置权重。",
-            entry_zone=price_zone(weekly.key_support if weekly else None, daily.key_support if daily else None),
-            stop_loss=(weekly.invalidation if weekly else None) or (weekly.key_support if weekly else None),
+            entry_zone=price_zone(
+                weekly.key_support if weekly else None, daily.key_support if daily else None
+            ),
+            stop_loss=(weekly.invalidation if weekly else None)
+            or (weekly.key_support if weekly else None),
             take_profit=[],
             take_profit_text="长期配置不设固定止盈，按周线结构和宏观风险重新评估。",
             invalidation=invalidation_text,
@@ -202,11 +210,38 @@ class UnifiedTradePlanEngine:
             risk_reward={"mode": "strategic"},
         )
 
-    def _strategic_risk_reduction_plan(self, strategic: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance) -> TradePlan:
+    def _strategic_risk_reduction_plan(
+        self, strategic: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance
+    ) -> TradePlan:
         weekly = node_by_tf(nodes, "1w")
-        return TradePlan("strategic_risk_reduction", "STRATEGIC_RISK_REDUCTION", "STRATEGIC_RISK_REDUCTION", "长期降风险计划", "长期降风险计划", "SHORT", strategic.horizon, strategic.source_timeframes, "高周期看空时降低风险资产净暴露。", price_zone(weekly.key_resistance if weekly else None), weekly.key_resistance if weekly else None, [], "按周线压力区滚动复核。", "周线收回压力区并连续确认。", "不提高风险预算；反弹只作为减仓或对冲窗口。", "conditional", strategic.evidence[:4])
+        return TradePlan(
+            "strategic_risk_reduction",
+            "STRATEGIC_RISK_REDUCTION",
+            "STRATEGIC_RISK_REDUCTION",
+            "长期降风险计划",
+            "长期降风险计划",
+            "SHORT",
+            strategic.horizon,
+            strategic.source_timeframes,
+            "高周期看空时降低风险资产净暴露。",
+            price_zone(weekly.key_resistance if weekly else None),
+            weekly.key_resistance if weekly else None,
+            [],
+            "按周线压力区滚动复核。",
+            "周线收回压力区并连续确认。",
+            "不提高风险预算；反弹只作为减仓或对冲窗口。",
+            "conditional",
+            strategic.evidence[:4],
+        )
 
-    def _tactical_trade_plan(self, tactical: HorizonView, execution: HorizonView, nodes: Sequence[TimeframeNode], bundles: Mapping[str, Mapping[str, Any]], governance: HorizonGovernance) -> TradePlan:
+    def _tactical_trade_plan(
+        self,
+        tactical: HorizonView,
+        execution: HorizonView,
+        nodes: Sequence[TimeframeNode],
+        bundles: Mapping[str, Mapping[str, Any]],
+        governance: HorizonGovernance,
+    ) -> TradePlan:
         side = "short" if tactical.direction == "SHORT" else "long"
         legacy = self._legacy_plan(bundles, side=side)
         daily = node_by_tf(nodes, "1d")
@@ -226,9 +261,15 @@ class UnifiedTradePlanEngine:
             )
             if anchor is not None:
                 take_profit = [{"label": "TP1", "price": float(anchor)}]
-        stop_loss = first_float(legacy.get("stop_price"), legacy.get("stop_loss"), daily.invalidation if daily else None)
-        entry_zone = list_floats(legacy.get("entry_zone") or legacy.get("entry_price_range")) or price_zone(h4.key_support if h4 else None, h4.key_resistance if h4 else None)
-        invalidation_price = stop_loss or (h4.key_support if tactical.direction == "LONG" else h4.key_resistance if h4 else None)
+        stop_loss = first_float(
+            legacy.get("stop_price"), legacy.get("stop_loss"), daily.invalidation if daily else None
+        )
+        entry_zone = list_floats(
+            legacy.get("entry_zone") or legacy.get("entry_price_range")
+        ) or price_zone(h4.key_support if h4 else None, h4.key_resistance if h4 else None)
+        invalidation_price = stop_loss or (
+            h4.key_support if tactical.direction == "LONG" else h4.key_resistance if h4 else None
+        )
         invalidation_text = (
             f"4H 收盘跌破 {invalidation_price:.2f} 战术支撑位，或日线方向重新回到高周期同向。"
             if invalidation_price is not None
@@ -244,11 +285,16 @@ class UnifiedTradePlanEngine:
             direction=tactical.direction,
             horizon=tactical.horizon,
             source_timeframes=tactical.source_timeframes,
-            entry_logic=str(legacy.get("entry_condition") or legacy.get("entry_logic") or "等待 4H 收盘确认。"),
+            entry_logic=str(
+                legacy.get("entry_condition") or legacy.get("entry_logic") or "等待 4H 收盘确认。"
+            ),
             entry_zone=entry_zone,
             stop_loss=stop_loss,
             take_profit=take_profit,
-            take_profit_text=" / ".join(f"{item['label']} {item['price']:.2f}" for item in take_profit) or "等待价格结构生成目标位。",
+            take_profit_text=" / ".join(
+                f"{item['label']} {item['price']:.2f}" for item in take_profit
+            )
+            or "等待价格结构生成目标位。",
             invalidation=invalidation_text,
             position_rule="战略/战术冲突时只允许降仓位条件执行；顺周期时可使用标准战术风险预算。",
             permission="conditional",
@@ -257,12 +303,58 @@ class UnifiedTradePlanEngine:
             risk_reward={"legacy_rr": legacy.get("risk_reward_ratio")},
         )
 
-    def _wait_range_plan(self, execution: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance) -> TradePlan:
-        return TradePlan("wait_range", "WAIT_RANGE", "WAIT_RANGE", "等待区间方向确认", "等待区间方向确认", "NEUTRAL", "1W-8W", execution.source_timeframes, "多周期方向优势不足，等待区间突破或关键结构确认。", [], None, [], "-", "任一高周期重新形成明确方向后失效。", "不主动开新方向仓位。", "observe", execution.evidence[:3])
+    def _wait_range_plan(
+        self, execution: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance
+    ) -> TradePlan:
+        return TradePlan(
+            "wait_range",
+            "WAIT_RANGE",
+            "WAIT_RANGE",
+            "等待区间方向确认",
+            "等待区间方向确认",
+            "NEUTRAL",
+            "1W-8W",
+            execution.source_timeframes,
+            "多周期方向优势不足，等待区间突破或关键结构确认。",
+            [],
+            None,
+            [],
+            "-",
+            "任一高周期重新形成明确方向后失效。",
+            "不主动开新方向仓位。",
+            "observe",
+            execution.evidence[:3],
+        )
 
-    def _execution_trigger_plan(self, execution: HorizonView, tactical: HorizonView, nodes: Sequence[TimeframeNode], governance: HorizonGovernance) -> TradePlan:
+    def _execution_trigger_plan(
+        self,
+        execution: HorizonView,
+        tactical: HorizonView,
+        nodes: Sequence[TimeframeNode],
+        governance: HorizonGovernance,
+    ) -> TradePlan:
         h1 = node_by_tf(nodes, "1h")
-        return TradePlan("execution_trigger", "EXECUTION_TRIGGER", "EXECUTION_TRIGGER", "执行触发计划", "执行触发计划", execution.direction, execution.horizon, execution.source_timeframes, "1H 给出方向触发，15M 只用于过滤追价和确认入场质量。", price_zone(h1.key_support if h1 else None, h1.key_resistance if h1 else None), h1.invalidation if h1 else None, [], "执行触发计划不单独设置止盈，跟随战术计划。", "15M 触发后快速收回触发位，或 1H 收盘反向。", "执行层不提高仓位上限，只决定是否触发战术计划。", "conditional", execution.evidence[:4], {"filter_timeframe": "15m", "confirm_timeframe": "1h"}, {"mode": "execution_filter"})
+        return TradePlan(
+            "execution_trigger",
+            "EXECUTION_TRIGGER",
+            "EXECUTION_TRIGGER",
+            "执行触发计划",
+            "执行触发计划",
+            execution.direction,
+            execution.horizon,
+            execution.source_timeframes,
+            "1H 给出方向触发，15M 只用于过滤追价和确认入场质量。",
+            price_zone(h1.key_support if h1 else None, h1.key_resistance if h1 else None),
+            h1.invalidation if h1 else None,
+            [],
+            "执行触发计划不单独设置止盈，跟随战术计划。",
+            "15M 触发后快速收回触发位，或 1H 收盘反向。",
+            "执行层不提高仓位上限，只决定是否触发战术计划。",
+            "conditional",
+            execution.evidence[:4],
+            {"filter_timeframe": "15m", "confirm_timeframe": "1h"},
+            {"mode": "execution_filter"},
+        )
 
     @staticmethod
     def _legacy_plan(bundles: Mapping[str, Mapping[str, Any]], *, side: str) -> dict[str, Any]:

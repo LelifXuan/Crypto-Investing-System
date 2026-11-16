@@ -1,7 +1,9 @@
 import json
 
 import pytest
-from playwright.sync_api import sync_playwright
+from automatic_read_support import wake_reader
+from playwright.sync_api import expect, sync_playwright
+from retained_monitoring_component import install_retained_monitoring
 from test_command_palette_browser_contract import fixture_api
 from test_workbench_browser_contract import BASE_URL, _btc_payload, _json, _monitoring_payload
 
@@ -25,6 +27,7 @@ def test_cold_url_waits_for_job_and_cannot_update_after_navigation(outcome):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_retained_monitoring(page)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/api/v1/**", route_api)
@@ -34,9 +37,11 @@ def test_cold_url_waits_for_job_and_cannot_update_after_navigation(outcome):
                 break
             page.wait_for_timeout(50)
         assert job_requests
-        assert "inspect=" in page.url
-        assert not page.locator("#btc-workbench-inspector").is_visible()
+        assert "inspect=" not in page.url
+        assert page.locator("#btc-workbench-inspector").count() == 0
         if outcome == "leave":
+            if page.locator("#reference-tools-body").is_hidden():
+                page.locator('[data-shell-action="toggle-tools"]').click()
             page.locator('[data-page-link="knowledge-base"]').click()
             page.locator(".knowledge-hero").wait_for()
             _json(job_requests.pop(), {"status": "success"})
@@ -48,16 +53,20 @@ def test_cold_url_waits_for_job_and_cannot_update_after_navigation(outcome):
             ready = outcome == "success"
             _json(job_requests.pop(), {"status": outcome})
             if ready:
-                page.locator("#btc-workbench-inspector").wait_for()
-                assert "inspect=" in page.url
+                page.locator(".btc-direction-overview").wait_for()
+                assert page.locator("#btc-workbench-inspector").count() == 0
+                assert "inspect=" not in page.url
             else:
-                page.locator(".workbench-recovery-note").wait_for()
+                page.locator(
+                    ".btc-warming-state, .workbench-recovery-note, .btc-derivatives-page"
+                ).first.wait_for()
                 assert "inspect=" not in page.url
         assert not errors
         browser.close()
 
 
-def test_monitoring_lkg_restores_while_network_is_pending_then_fails():
+@pytest.mark.parametrize("trust_version", ["macro-trust-v1", "v1"])
+def test_monitoring_lkg_restores_while_network_is_pending_then_fails(trust_version):
     pending = []
     failed = False
 
@@ -75,18 +84,25 @@ def test_monitoring_lkg_restores_while_network_is_pending_then_fails():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_retained_monitoring(page)
         saved = json.dumps(
             {"instrumentId": "btc-usdt-perp", "timeframe": "1d", "bundle": _monitoring_payload()}
         )
         page.add_init_script(
-            "sessionStorage.setItem('monitoring.dashboard.lastSnapshot.v1', "
+            f"sessionStorage.setItem('monitoring.dashboard.lastSnapshot.{trust_version}', "
             + json.dumps(saved)
             + ");"
         )
         page.route("**/api/v1/**", route_api)
         page.goto(f"{BASE_URL}/monitoring-page?inspect=monitoring:macro")
-        page.locator("#monitoring-inspector").wait_for()
-        assert "62" in page.locator("#monitoring-inspector").inner_text()
+        if trust_version == "macro-trust-v1":
+            page.locator(".macro-score-block > strong").wait_for()
+            assert page.locator(".macro-score-block > strong").inner_text() == "62"
+        else:
+            # Pre-upgrade snapshots may contain placeholder macro values.
+            # Preserve them in storage for audit, but never restore them as LKG.
+            page.locator(".monitoring-cold-spinner").first.wait_for()
+            assert page.locator(".macro-score-block > strong").count() == 0
         for _ in range(40):
             if pending:
                 break
@@ -94,9 +110,14 @@ def test_monitoring_lkg_restores_while_network_is_pending_then_fails():
         assert pending
         failed = True
         pending.pop().abort("failed")
-        page.get_by_text("监控快照读取失败，已保留上一份可用快照。").wait_for()
-        assert page.locator("#monitoring-inspector").is_visible()
-        assert "inspect=" in page.url
+        if trust_version == "macro-trust-v1":
+            page.get_by_text("监控快照读取失败，已保留上一份可用快照。").wait_for()
+            assert page.locator(".macro-score-block > strong").inner_text() == "62"
+        else:
+            page.get_by_text("监控快照暂不可用；可刷新或稍后自动更新。").first.wait_for()
+            assert page.locator(".macro-score-block > strong").count() == 0
+        assert page.locator("#monitoring-inspector").count() == 0
+        assert "inspect=" not in page.url
         browser.close()
 
 
@@ -116,61 +137,61 @@ def test_chart_selection_refresh_resize_and_context_reset():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_retained_monitoring(page)
         page.route("**/api/v1/**", route_api)
         page.goto(f"{BASE_URL}/btc-derivatives-page")
         canvas = page.locator('[data-chart-id="leverage_pressure_timeline"] canvas').first
         canvas.wait_for()
         page.wait_for_function("Object.keys(Chart.instances).length > 0")
-        canvas.evaluate("""el => {
-          const chart = Chart.getChart(el);
-          const index = chart.data.datasets.findIndex(d => d.label === 'Funding Z');
-          chart.options.onClick({}, [{datasetIndex:index,index:2}], chart);
+        canvas.click()
+        assert page.locator(".workbench-inspector").count() == 0
+        wake_reader(page)
+        page.wait_for_function("""() => {
+          const el=document.querySelector('[data-chart-id="leverage_pressure_timeline"] canvas');
+          return Chart.getChart(el)?.data.datasets.some(
+            d=>d.label==='Funding Z' && d.data.includes(0.02));
         }""")
-        inspector = page.locator("#btc-workbench-inspector")
-        inspector.wait_for()
-        page.locator(".workbench-inspector-pin").click()
-        page.locator("#btc-refresh").click()
-        page.wait_for_function(
-            "document.querySelector('.workbench-inspector-current').textContent.includes('0.02')"
-        )
-        assert page.locator(".workbench-inspector-pin").get_attribute("aria-pressed") == "true"
-        before = canvas.bounding_box()["width"]
-        page.get_by_role("separator").press("End")
-        page.wait_for_function(
-            """before => {
-          const el = document.querySelector('[data-chart-id="leverage_pressure_timeline"] canvas');
-          const chart = Chart.getChart(el);
-          return el.getBoundingClientRect().width < before && chart.width === el.clientWidth;
-        }""",
-            arg=before,
-        )
-        page.locator('[data-dropdown-id="btc-window"]').click()
-        page.get_by_role("option", name="短期 30D", exact=True).click()
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.wait_for_function("""() => {
+          const el=document.querySelector('[data-chart-id="leverage_pressure_timeline"] canvas');
+          return Chart.getChart(el)?.width === el.clientWidth;
+        }""")
+        # This fixture has three points over two days; it cannot offer 30D.
+        expect(page.locator('[data-dropdown-id="btc-window"]')).to_have_count(0)
         page.wait_for_function("!new URL(location.href).searchParams.has('inspect')")
-        assert inspector.is_hidden()
+        assert page.locator("#btc-workbench-inspector").count() == 0
         browser.close()
 
 
-def test_btc_failed_refresh_retains_committed_lkg_and_pin():
+def test_btc_failed_refresh_retains_committed_lkg_without_sidebar():
+    published = {**_btc_payload(), "generated_at": "2026-10-28T02:00:00Z"}
+
     def route_api(route):
-        if "/btc-derivatives/dashboard/refresh" in route.request.url:
-            _json(route, {"job_id": "failed-refresh", "status": "failed"})
+        if "/btc-derivatives/dashboard" in route.request.url and state["failed"]:
+            route.fulfill(status=503, json={"detail": "verification unavailable"})
+        elif "/btc-derivatives/dashboard" in route.request.url:
+            _json(route, published)
         else:
             fixture_api(route)
 
+    state = {"failed": False}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_retained_monitoring(page)
         page.route("**/api/v1/**", route_api)
         page.goto(f"{BASE_URL}/btc-derivatives-page?inspect=btc:metric:funding")
-        inspector = page.locator("#btc-workbench-inspector")
-        inspector.wait_for()
-        page.locator(".workbench-inspector-pin").click()
-        title = inspector.locator("h2").inner_text()
-        page.locator("#btc-refresh").click()
+        chart = page.locator('[data-chart-id="leverage_pressure_timeline"] canvas').first
+        chart.wait_for()
+        before = chart.evaluate("el=>Chart.getChart(el).data.datasets.map(d=>d.data)")
+        state["failed"] = True
+        wake_reader(page)
         page.locator(".btc-operation-status").wait_for()
-        assert inspector.is_visible()
-        assert inspector.locator("h2").inner_text() == title
-        assert page.locator(".workbench-inspector-pin").get_attribute("aria-pressed") == "true"
-        assert "inspect=" in page.url
+        assert chart.evaluate("el=>Chart.getChart(el).data.datasets.map(d=>d.data)") == before
+        assert page.locator("#btc-workbench-inspector").count() == 0
+        assert "inspect=" not in page.url
+        state["failed"] = False
+        wake_reader(page)
+        expect(page.locator(".btc-operation-status")).to_have_count(0)
+        assert chart.evaluate("el=>Chart.getChart(el).data.datasets.map(d=>d.data)") == before
         browser.close()

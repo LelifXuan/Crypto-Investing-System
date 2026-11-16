@@ -70,7 +70,7 @@ class MarketDimension:
     state: str
     bias: str
     horizon_impact: list[str]
-    score: float
+    score: float | None
     confidence: float
     evidence: list[str] = field(default_factory=list)
     source_modules: list[str] = field(default_factory=list)
@@ -164,7 +164,9 @@ class RiskAlert:
 
     def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
-        stable_key = self.key or f"{self.category}:{self.severity}:{self.label}:{self.source_module}"
+        stable_key = (
+            self.key or f"{self.category}:{self.severity}:{self.label}:{self.source_module}"
+        )
         payload["key"] = stable_key
         payload["id"] = self.id or stable_key
         return payload

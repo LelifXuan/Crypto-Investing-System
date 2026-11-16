@@ -58,12 +58,12 @@ def test_hero_pill_replaces_leverage_when_plan_is_stale():
     # 建议杠杆 tile is swapped for a stale-plan tile.
     assert 'order_type === "CONDITIONAL_LIMIT"' in text
     assert "showStaleChip" in text
-    assert '策略-v2-metric-stale' in text or "strategy-v2-metric-stale" in text
+    assert "策略-v2-metric-stale" in text or "strategy-v2-metric-stale" in text
 
 
 def test_styles_add_warning_and_stale_tones_for_stale_tile():
     text = _read(STYLES)
     # Warning tone = amber (1.5%–3% drift).
-    assert ".strategy-v2-metric-stale[data-tone=\"warning\"]" in text
+    assert '.strategy-v2-metric-stale[data-tone="warning"]' in text
     # Stale tone = red (≥ 3% drift).
-    assert ".strategy-v2-metric-stale[data-tone=\"stale\"]" in text
+    assert '.strategy-v2-metric-stale[data-tone="stale"]' in text

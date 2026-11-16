@@ -7,7 +7,6 @@ from app.services.strategy_signal.risk_reward import (
     clamp,
     compute_risk_reward,
     number,
-    risk_reward_score_ev,  # NEW
     round2,
 )
 
@@ -44,9 +43,7 @@ def weighted_score(values: dict[str, Any], weights: dict[str, float]) -> float:
     return clamp(sum(clamp(values.get(key, 0)) * weight for key, weight in weights.items()))
 
 
-def weighted_score_skip(
-    values: dict[str, Any], weights: dict[str, float]
-) -> float:
+def weighted_score_skip(values: dict[str, Any], weights: dict[str, float]) -> float:
     """Variant of weighted_score that skips slots with None values.
 
     Used by V1.7.6 funding_pressure slots when V2 derivatives_regime is
@@ -94,14 +91,9 @@ class DirectionScoringEngine:
         )
 
         long_values = dict(snapshot)
-        p_win = snapshot.get("setup_probability", 0.5)
-        long_values["long_risk_reward"] = risk_reward_score_ev(
-            snapshot.get("long_risk_reward"), p_win
-        )
         short_values = dict(snapshot)
-        short_values["short_risk_reward"] = risk_reward_score_ev(
-            snapshot.get("short_risk_reward"), p_win
-        )
+        # The snapshot already contains 0–100 risk/reward sub-scores. They
+        # are not raw ratios and must not be multiplied by an invented win rate.
 
         # V1.7.6: weighted_score_skip handles degraded funding slots
         # (when V2 derivatives_regime is missing) by skipping None values

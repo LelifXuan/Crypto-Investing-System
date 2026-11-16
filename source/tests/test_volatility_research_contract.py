@@ -51,24 +51,20 @@ def test_shadow_service_is_not_imported_by_canonical_strategy_modules() -> None:
 
 def test_legacy_ratio_is_not_described_as_true_percentile_in_new_contract() -> None:
     service = (ROOT / "app/services/volatility_research/service.py").read_text(encoding="utf-8")
-    audit = (
-        ROOT / "docs/research/btc_volatility/CURRENT_VOLATILITY_BASELINE_AUDIT.md"
-    ).read_text(encoding="utf-8")
+    audit = (ROOT / "docs/research/btc_volatility/CURRENT_VOLATILITY_BASELINE_AUDIT.md").read_text(
+        encoding="utf-8"
+    )
     assert "bollinger_bandwidth_empirical_percentile" in service
     assert "incorrectly described as percentile rank" in audit
     assert "unchanged_shadow_only" in service
-    legacy = (
-        ROOT / "app/services/strategy_signal/snapshot_builder.py"
-    ).read_text(encoding="utf-8")
+    legacy = (ROOT / "app/services/strategy_signal/snapshot_builder.py").read_text(encoding="utf-8")
     assert 'vol_compression_formula_version"] = "legacy-bb-width-ratio-v1"' in legacy
     assert 'vol_compression_is_empirical_percentile"] = False' in legacy
 
 
 def test_rest_contract_uses_decimal_strings_and_writer_gate() -> None:
     schema = (ROOT / "app/schemas/volatility_research.py").read_text(encoding="utf-8")
-    endpoint = (
-        ROOT / "app/api/v1/endpoints/volatility_research.py"
-    ).read_text(encoding="utf-8")
+    endpoint = (ROOT / "app/api/v1/endpoints/volatility_research.py").read_text(encoding="utf-8")
     assert "value: str | None" in schema
     assert "get_db_writer_session" in endpoint
     assert 'integration_status="shadow"' in (
@@ -77,11 +73,14 @@ def test_rest_contract_uses_decimal_strings_and_writer_gate() -> None:
 
 
 def test_knowledge_distinguishes_legacy_ratio_from_empirical_percentile() -> None:
-    # 词条正文在 knowledgeExtended.js 懒加载块（2026-10-02 拆分）；
-    # 内容契约断言读核心+扩展合并文本。
-    knowledge = (ROOT / "app/static/core/knowledge.js").read_text(
-        encoding="utf-8"
-    ) + (ROOT / "app/static/core/knowledgeExtended.js").read_text(encoding="utf-8")
-    assert "它不是 percentile rank" in knowledge
-    assert "bollinger_bandwidth_empirical_percentile" in knowledge
-    assert "shadow 指标不会改变仓位、杠杆或方向" in knowledge
+    from test_knowledge_catalog import _load_knowledge_sections
+
+    items = {
+        item["id"]: item for section in _load_knowledge_sections() for item in section["items"]
+    }
+    compression = items["volatility_compression"]
+    assert all(term in compression["formula"] for term in ("均值倍数", "百分位", "不同量"))
+    assert "7/14/28" in compression["how_to_use"]
+    # Registry and canonical-import tests enforce the shadow boundary; developer
+    # field names are not required in the public glossary.
+    assert "不确定突破时间或上涨方向" in compression["risk_note"]

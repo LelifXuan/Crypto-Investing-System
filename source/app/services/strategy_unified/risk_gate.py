@@ -69,7 +69,8 @@ class UnifiedRiskGateEngine:
         if (
             normalize_instrument_id(target_instrument_id) == BTC_REFERENCE_INSTRUMENT
             and derivatives
-            and str(derivatives.state).lower() in {
+            and str(derivatives.state).lower()
+            in {
                 "data_missing",
                 "missing",
                 "degraded",
@@ -114,7 +115,8 @@ class UnifiedRiskGateEngine:
     def _has_usable_node(node: TimeframeNode) -> bool:
         return bool(
             set(node.source_modules) & {"MarketContextBuilder", "StrategySignalService"}
-            and node.raw_status.get("cache_state") in {"computed", "refreshed", "context_fallback", "fresh"}
+            and node.raw_status.get("cache_state")
+            in {"computed", "refreshed", "context_fallback", "fresh"}
             and (node.long_score > 0 or node.short_score > 0)
         )
 

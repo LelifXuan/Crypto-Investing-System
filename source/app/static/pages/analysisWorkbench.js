@@ -34,7 +34,7 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
   };
 
   for (const command of [
-    { id: 'analysis:refresh', label: '刷新技术指标', enabled: () => !busy(), run: refresh },
+
     { id: 'analysis:focus-instrument', label: '聚焦分析品种', run: focus('.instrument-pill.is-active') },
     { id: 'analysis:focus-timeframe', label: '聚焦分析周期', run: focus('[data-dropdown-id="analysis-timeframe"]') },
     { id: 'analysis:focus-window', label: '聚焦分析窗口', run: focus('[data-dropdown-id="analysis-window"]') },
@@ -102,7 +102,7 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
         note('刷新失败，保留最近有效分析快照。');
       } else {
         root.dataset.analysisAvailability = 'unavailable';
-        note('分析快照暂不可用，可手动刷新重试。');
+        note('分析快照暂不可用，系统将自动重读。');
       }
     },
     chartConfig(key, config) {

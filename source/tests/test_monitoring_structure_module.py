@@ -108,8 +108,7 @@ def test_load_structure_payload_reads_structure_page_geometry_cache() -> None:
                 "text_decision": {
                     "headline": "价格位于区间内部，综合结构略偏空",
                     "message": (
-                        "价格仍在形态内部运行，偏空结论需要向下收盘跌破"
-                        "或反抽失败后才能增强。"
+                        "价格仍在形态内部运行，偏空结论需要向下收盘跌破或反抽失败后才能增强。"
                     ),
                 },
             }
@@ -231,9 +230,7 @@ def test_load_structure_payload_handles_repository_exception() -> None:
 
 
 def test_structure_adapter_trend_bearish_emits_bearish_score() -> None:
-    score = StructureSummaryAdapter().summarize(
-        {"regime": "trend", "bias": "bearish", "score": 30}
-    )
+    score = StructureSummaryAdapter().summarize({"regime": "trend", "bias": "bearish", "score": 30})
     assert score.state == "趋势结构"
     assert score.impact == "bearish"
     assert score.score < 50
@@ -241,9 +238,7 @@ def test_structure_adapter_trend_bearish_emits_bearish_score() -> None:
 
 
 def test_structure_adapter_trend_bullish_emits_bullish_score() -> None:
-    score = StructureSummaryAdapter().summarize(
-        {"regime": "trend", "bias": "bullish", "score": 70}
-    )
+    score = StructureSummaryAdapter().summarize({"regime": "trend", "bias": "bullish", "score": 70})
     assert score.impact == "bullish"
     assert score.score > 50
 
@@ -261,17 +256,19 @@ def test_structure_adapter_transition_emits_warning() -> None:
     assert score.impact == "warning"
 
 
-def test_structure_adapter_empty_payload_returns_待确认() -> None:
+def test_structure_adapter_empty_payload_is_availability_not_neutral() -> None:
     score = StructureSummaryAdapter().summarize(None)
-    assert score.state == "待确认"
-    assert score.impact == "neutral"
-    assert score.score == 50.0
+    assert score.state == "结构快照更新中"
+    assert score.impact == "unknown"
+    assert score.to_dict()["score"] is None
+    assert score.confidence == 0
 
 
-def test_structure_adapter_empty_dict_returns_待确认() -> None:
+def test_structure_adapter_empty_dict_is_availability_not_neutral() -> None:
     score = StructureSummaryAdapter().summarize({})
-    assert score.state == "待确认"
-    assert score.impact == "neutral"
+    assert score.state == "结构快照更新中"
+    assert score.impact == "unknown"
+    assert score.to_dict()["score"] is None
 
 
 def test_structure_adapter_clamps_out_of_range_score() -> None:

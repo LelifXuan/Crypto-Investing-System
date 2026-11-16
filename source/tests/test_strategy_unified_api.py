@@ -20,7 +20,7 @@ async def _dummy_db_session():
 async def test_cached_strategy_fails_closed_when_live_price_unavailable(monkeypatch) -> None:
     from app.api.v1.endpoints.strategy import _guard_cached_strategy
 
-    async def unavailable(self, instrument_id: str, prefer_live: bool = True):  # noqa: ARG001
+    async def unavailable(self, instrument_id: str, prefer_live: bool = True, *, persist_live=True):  # noqa: ARG001
         raise RuntimeError("price feed down")
 
     # 2026-10-11 (E9): the guard moved to the service layer; patch it there.
@@ -52,7 +52,7 @@ async def test_cached_strategy_fails_closed_when_live_price_unavailable(monkeypa
 async def test_cached_strategy_rejects_stale_mark_before_level_reconciliation(monkeypatch) -> None:
     from app.api.v1.endpoints.strategy import _guard_cached_strategy
 
-    async def stale(self, instrument_id: str, prefer_live: bool = True):  # noqa: ARG001
+    async def stale(self, instrument_id: str, prefer_live: bool = True, *, persist_live=True):  # noqa: ARG001
         return SimpleNamespace(
             mark_price=Decimal("66382"),
             source="test",

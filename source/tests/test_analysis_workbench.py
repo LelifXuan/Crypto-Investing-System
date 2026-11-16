@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from automatic_read_support import wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_command_palette_browser_contract import fixture_api
 from test_workbench_browser_contract import BASE_URL, _json, capture_workbench
@@ -36,16 +37,13 @@ def test_stress_waits_for_same_context_refresh_busy_state():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
-        page.set_content(
-            '<main id="page-root"></main>'
-            '<button id="analysis-refresh" aria-busy="true"></button>'
-        )
+        page.set_content('<main id="page-root" data-analysis-fetch-state="reading"></main>')
         page.evaluate("""setTimeout(() => {
-            document.querySelector('button').setAttribute('aria-busy', 'false');
+            document.querySelector('main').dataset.analysisFetchState = 'idle';
         }, 150)""")
         _wait_for_analysis_settle(page, timeout=3000)
-        expect(page.locator("button")).to_have_attribute("aria-busy", "false")
-        page.locator("button").evaluate("el=>el.setAttribute('aria-busy','true')")
+        expect(page.locator("main")).to_have_attribute("data-analysis-fetch-state", "idle")
+        page.locator("main").evaluate("el=>el.dataset.analysisFetchState='reading'")
         with pytest.raises(PWTimeout):
             _wait_for_analysis_settle(page, timeout=100)
         browser.close()
@@ -115,7 +113,7 @@ def install_fixture(page, state):
             state["polls"] = state.get("polls", 0) + 1
             _json(
                 route,
-                {"status": state.get("task", "missing"), "last_error": "fixture task failure"},
+                {"status": state.get("task", "completed"), "last_error": "fixture task failure"},
             )
         else:
             fixture_api(route)
@@ -135,9 +133,7 @@ def capture_errors(page):
 def test_analysis_cards_are_read_only_and_sidebar_is_absent(width):
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(
-            viewport={"width": width, "height": 1440}, reduced_motion="reduce"
-        )
+        page = browser.new_page(viewport={"width": width, "height": 1440}, reduced_motion="reduce")
         state = {"rsi": 62}
         install_fixture(page, state)
         errors = capture_errors(page)
@@ -169,10 +165,10 @@ def test_analysis_cards_are_read_only_and_sidebar_is_absent(width):
             assert abs(mark_width - hero_width) <= 1
         assert "inspect=" not in page.url and "keep=" not in page.url
         state["rsi"] = 71
-        page.locator("#analysis-refresh").click()
+        wake_reader(page)
         expect(rsi.locator(".signal-number")).to_have_text("71")
         page.keyboard.press("Control+k")
-        expect(page.get_by_role("option")).to_have_count(4)
+        expect(page.get_by_role("option")).to_have_count(3)
         page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert errors == []
@@ -189,8 +185,8 @@ def test_analysis_refresh_preserves_card_identity_without_sidebar_state():
         page.goto(f"{BASE_URL}/indicators-page")
         rsi = page.locator('#analysis-signal-cards [data-workbench-id="analysis:rsi"]')
         rsi.evaluate("el => window.analysisOriginalCard = el")
-        page.locator("#analysis-refresh").click()
-        expect(page.locator("#analysis-refresh")).to_have_attribute("aria-busy", "false")
+        wake_reader(page)
+        expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
         assert rsi.evaluate("el => el === window.analysisOriginalCard")
         assert page.locator(".workbench-inspector").count() == 0
         assert "is-workbench-inspector-open" not in page.locator("body").get_attribute("class")
@@ -281,7 +277,7 @@ def test_analysis_responsive_settled(viewport):
         install_fixture(page, {})
         errors = capture_errors(page)
         page.goto(f"{BASE_URL}/indicators-page?inspect=analysis:rsi")
-        expect(page.locator("#analysis-refresh")).to_have_attribute("aria-busy", "false")
+        expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
         assert page.locator("#analysis-inspector").count() == 0
         assert "inspect=" not in page.url
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

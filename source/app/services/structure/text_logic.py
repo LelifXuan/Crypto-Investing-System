@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from math import floor, log10
+
 PERMISSION_LABELS = {
     "observe_only": "仅观察",
     "conditional_long": "条件做多",
@@ -7,6 +9,14 @@ PERMISSION_LABELS = {
     "allow": "已触发",
     "blocked": "暂停执行",
 }
+
+
+def _price_label(value: float) -> str:
+    magnitude = abs(value)
+    if 0 < magnitude < 1e-10:
+        return f"{value:.5g}"
+    digits = min(16, max(4, 4 - floor(log10(magnitude)))) if 0 < magnitude < 1 else 4
+    return f"{value:,.{digits}f}"
 
 
 def resolve_structure_text(
@@ -53,11 +63,10 @@ def resolve_structure_text(
     ):
         label = pattern_label or "有效形态"
         resolved["headline"] = (
-            f"{label}：{lower_boundary:,.4f}–{upper_boundary:,.4f}，价格位于边界内部"
+            f"{label}：{_price_label(lower_boundary)}–{_price_label(upper_boundary)}，价格位于边界内部"
         )
         resolved["message"] = (
-            "该结论只引用图中当前可见的上下边界；方向倾向来自综合结构，"
-            "仍需等待边界外收盘确认。"
+            "该结论只引用图中当前可见的上下边界；方向倾向来自综合结构，仍需等待边界外收盘确认。"
         )
 
     return {

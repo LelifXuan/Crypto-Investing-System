@@ -1,3 +1,6 @@
+import { cleanUserText } from "./adapter.js?v=e9-refresh-job-v1";
+import { formatPlanPrice } from "./formatPlanPrice.js";
+
 const PERIOD = { "1w": "周线", "1d": "日线", "4h": "4H", "1h": "1H" };
 const SIDE = { LONG: "做多", SHORT: "做空", NONE: "等待方向" };
 const STATUS = {
@@ -9,66 +12,80 @@ const STATUS = {
   NO_DIRECTION: "暂无交易方向",
   BLOCKED: "暂停开仓",
   invalid_execution_levels: "执行价位几何关系无效",
+  PRICE_UNAVAILABLE: "行情暂不可用", PRICE_STALE: "价格待更新",
+  INVALID_PLAN_LEVELS: "进出场价位关系失效", SETUP_INVALIDATED: "原计划已失效",
+  STOP_HIT: "已到达止损参考", TP2_HIT: "已到达交易目标", SETUP_EXPIRED: "原计划已到期",
+  data_not_fresh: "策略数据已过期", strategy_degraded: "策略证据不完整",
+  period_decision_missing: "本周期判断尚未发布", period_decision_unavailable: "本周期判断不可用",
 };
-const PERMISSION = { allow: "允许按计划执行", conditional: "满足触发条件后执行", observe: "仅观察" };
 const TARGET_SOURCE = { trade_plan: "交易周期结构", observed_structure: "已观测结构位", atr_projection: "基于交易周期 ATR 的模型投影" };
 
 export function renderPeriodOpportunity(decision, model, helpers) {
-  const { escapeHtml, formatNumber, formatDateTime } = helpers;
+  const { escapeHtml } = helpers;
   const trade = PERIOD[decision.trade_timeframe] || decision.trade_timeframe;
   const execution = PERIOD[decision.execution_timeframe] || decision.execution_timeframe;
   const side = SIDE[decision.side] || SIDE.NONE;
   const scan = model.scan_item;
-  const rejected = scan?.qualified === false || decision.status !== "READY" || decision.permission !== "allow";
-  const status = scan?.qualified === false && decision.status === "READY"
-    ? "交易门槛未通过" : STATUS[decision.status] || decision.status;
-  const levels = !rejected && decision.levels_active && decision.entry_zone?.length;
-  const zone = levels ? decision.entry_zone.map((value) => formatNumber(value, 2)).join(" – ") : "未形成有效计划";
-  const stop = levels && decision.invalidation_price ? formatNumber(decision.invalidation_price, 2) : "—";
-  const target = levels && decision.take_profit_1 ? formatNumber(decision.take_profit_1, 2) : "—";
-  const horizonTarget = levels && decision.horizon_target ? formatNumber(decision.horizon_target, 2) : "—";
-  const firstRr = levels && decision.first_risk_reward ? decision.first_risk_reward : "—";
-  const rr = levels && decision.risk_reward?.value ? decision.risk_reward.value : "—";
+  const stale = ["stale", "stale_revalidating"].includes(model.cache_state);
+  // Old-rule levels are display-only history; the active decision remains
+  // disabled until the tracked refresh publishes a current-rule snapshot.
+  const displayPlan = stale && decision.historical_plan ? decision.historical_plan : decision;
+  const dataPending = ["WAIT_DATA", "PRICE_UNAVAILABLE", "PRICE_STALE"].includes(decision.status);
+  const rejected = stale || scan?.qualified === false || decision.status !== "READY" || decision.permission !== "allow";
+  const status = stale ? "旧快照 · 等待更新" : scan?.qualified === false && decision.status === "READY"
+    ? "交易门槛未通过" : STATUS[decision.status] || "状态待确认";
+  // Keep a published stale plan readable as history, with execution disabled.
+  const levels = (!rejected || stale) && displayPlan.levels_active && displayPlan.entry_zone?.length;
+  const zone = levels ? displayPlan.entry_zone.map(formatPlanPrice).join(" – ") : "未形成有效计划";
+  const stop = levels && displayPlan.invalidation_price ? formatPlanPrice(displayPlan.invalidation_price) : "—";
+  const target = levels && displayPlan.take_profit_1 ? formatPlanPrice(displayPlan.take_profit_1) : "—";
+  const horizonTarget = levels && displayPlan.horizon_target ? formatPlanPrice(displayPlan.horizon_target) : "—";
+  const firstRr = levels && displayPlan.first_risk_reward ? displayPlan.first_risk_reward : "—";
+  const rr = levels && displayPlan.risk_reward?.value ? displayPlan.risk_reward.value : "—";
   const firstRrText = firstRr === "—" ? "—" : `${firstRr}:1`;
   const rrText = rr === "—" ? "—" : `${rr}:1`;
-  const expectedMove = levels && decision.expected_move_pct ? `${decision.expected_move_pct}%` : "—";
-  const stopDistance = levels && decision.stop_distance_pct ? `${decision.stop_distance_pct}%` : "—";
+  const expectedMove = levels && displayPlan.expected_move_pct ? `${displayPlan.expected_move_pct}%` : "—";
+  const stopDistance = levels && displayPlan.stop_distance_pct ? `${displayPlan.stop_distance_pct}%` : "—";
   const leverage = !rejected && decision.recommended_leverage > 0
     ? `建议 ${decision.recommended_leverage}×`
     : !rejected && decision.planned_leverage > 0
       ? `触发后计划 ${decision.planned_leverage}×`
       : "暂不使用";
-  const evidence = [...(decision.setup_evidence || []), ...(decision.execution_evidence || [])].slice(0, 12);
+  const evidenceGroups = [
+    [`${trade}形态依据`, decision.setup_evidence || []],
+    [`${execution}入场依据`, decision.execution_evidence || []],
+  ].filter(([, lines]) => lines.length);
   const gateReasons = (scan?.qualification_reasons || [])
-    .map((reason) => STATUS[reason] || reason)
+    .filter((reason) => reason !== decision.primary_reason?.code)
+    .map((reason) => STATUS[reason] || "入场条件未满足")
     .filter(Boolean);
-  const gateExplanation = gateReasons.length ? gateReasons.join("；") : status;
-  return `<section class="strategy-period-opportunity card" data-opportunity-id="${escapeHtml(decision.opportunity_id || "")}" data-trade-timeframe="${escapeHtml(decision.trade_timeframe || "")}" data-execution-timeframe="${escapeHtml(decision.execution_timeframe || "")}">
-    <p class="eyebrow">PERIOD TRADE · ${escapeHtml(trade)}交易</p>
-    <h2>${escapeHtml(trade)} ${escapeHtml(side)} · ${escapeHtml(status)}</h2>
-    <p>${escapeHtml(decision.primary_reason?.message || "等待该周期独立判断。")}</p>
-    <div class="strategy-period-gate" data-trade-eligible="${rejected ? "false" : "true"}">
-      <strong>${rejected ? "本周期未通过交易门槛" : "本周期已通过交易门槛"}</strong>
-      <span>${escapeHtml(gateExplanation)}</span>
-      ${rejected ? "<small>以下方向和结构仅用于复核，当前没有开仓许可；未形成有效计划时不提供入场、止损、目标与杠杆。</small>" : ""}
+  const readable = (value) => cleanUserText(value).replace(/\b(1w|1d|4h|1h)\b/g, (tf) => PERIOD[tf]);
+  const gateExplanation = readable(decision.primary_reason?.message || status);
+  const metric = (key, label, value) => `<div data-plan-metric="${key}"><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`;
+  return `<section class="strategy-period-opportunity card" data-tone="${rejected ? "neutral" : decision.side === "LONG" ? "bullish" : "bearish"}" data-opportunity-id="${escapeHtml(decision.opportunity_id || "")}" data-trade-timeframe="${escapeHtml(decision.trade_timeframe || "")}" data-execution-timeframe="${escapeHtml(decision.execution_timeframe || "")}">
+    <div class="strategy-opportunity-heading">
+      <div><p class="eyebrow">${escapeHtml(trade)}交易 · ${escapeHtml(execution)}执行</p><h2>${stale ? "上次交易计划" : dataPending ? "执行数据待更新" : rejected ? "暂无可执行机会" : `${escapeHtml(side)}机会`}</h2></div>
+      <span class="strategy-opportunity-status">${escapeHtml(status)}</span>
     </div>
-    <small>入场与出场参考：${escapeHtml(execution)} K 线 · 快照 ${escapeHtml(formatDateTime(model.generated_at))}</small>
-    <div class="strategy-timeframe-focus-metrics">
-      <div><span>交易级别</span><strong>${escapeHtml(trade)}</strong></div>
-      <div><span>执行级别</span><strong>${escapeHtml(execution)}</strong></div>
-      <div><span>本机会许可</span><strong>${escapeHtml(rejected ? "仅观察" : PERMISSION[decision.permission] || "仅观察")}</strong></div>
-      <div><span>入场区间</span><strong>${escapeHtml(zone)}</strong></div>
-      <div><span>结构止损</span><strong>${escapeHtml(stop)}</strong></div>
-      <div><span>${escapeHtml(execution)} 第一目标</span><strong>${escapeHtml(target)}</strong></div>
-      <div><span>${escapeHtml(trade)} 交易目标</span><strong>${escapeHtml(horizonTarget)}</strong></div>
-      <div><span>预期波动幅度</span><strong>${escapeHtml(expectedMove)}</strong></div>
-      <div><span>止损距离</span><strong>${escapeHtml(stopDistance)}</strong></div>
-      <div><span>执行目标盈亏比</span><strong>${escapeHtml(firstRrText)}</strong></div>
-      <div><span>交易级别盈亏比</span><strong>${escapeHtml(rrText)}</strong></div>
-      <div><span>模型杠杆参考</span><strong>${escapeHtml(leverage)}</strong></div>
-    </div>
-    <p class="strategy-leverage-reason">杠杆仅按本机会的止损距离、波动与模型上限估算；尚未计入个人账户资金、已有持仓和组合风险预算，不能作为账户级下单额度。</p>
-    ${levels ? `<p class="strategy-leverage-reason">交易目标口径：${escapeHtml(TARGET_SOURCE[decision.target_source] || "交易周期结构")}；止损由 ${escapeHtml(PERIOD[decision.stop_source] || decision.stop_source || execution)} 结构约束。${escapeHtml(decision.leverage_reason || "")}</p>` : ""}
-    ${evidence.length ? `<details class="strategy-collapsible" ${rejected ? "open" : ""}><summary>本周期与执行周期证据</summary><ul>${evidence.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul></details>` : ""}
+    <div class="strategy-period-gate" data-trade-eligible="${rejected ? "false" : "true"}"><p>${escapeHtml(gateExplanation)}</p>${gateReasons.length ? `<small>${escapeHtml([...new Set(gateReasons)].join("；"))}</small>` : ""}</div>
+    ${levels ? `<dl class="strategy-plan-prices">
+      ${metric("entry", "入场区间", zone)}
+      ${metric("stop", `${PERIOD[decision.stop_source] || trade}结构失效参考`, stop)}
+      ${metric("first-target", `${execution}第一目标`, target)}
+      ${metric("trade-target", `${trade}交易目标${decision.target_source === "atr_projection" ? " · 模型估计" : ""}`, horizonTarget)}
+    </dl>
+    <dl class="strategy-plan-ratios">
+      ${metric("rr", "交易盈亏比", rrText)}
+      ${metric("first-rr", "首目标盈亏比", firstRrText)}
+      ${metric("move", "目标幅度", expectedMove)}
+      ${metric("stop-distance", "失效价距离", stopDistance)}
+    </dl>` : ""}
+    ${evidenceGroups.length || levels ? `<details class="strategy-collapsible strategy-plan-evidence"><summary>入场依据与计划参数</summary>
+      <div class="strategy-evidence-columns">${evidenceGroups.map(([label, lines]) => `<section><h3>${escapeHtml(label)}</h3><ul>${[...new Set(lines)].map((line) => `<li>${escapeHtml(readable(line))}</li>`).join("")}</ul></section>`).join("")}</div>
+      ${levels ? `<dl class="strategy-plan-parameters">
+        ${metric("target-source", "交易目标来源", TARGET_SOURCE[decision.target_source] || "来源待确认")}
+        ${metric("leverage", "模型杠杆参考", leverage)}
+      </dl>${decision.leverage_reason ? `<p class="strategy-leverage-reason">${escapeHtml(decision.leverage_reason)}</p>` : ""}` : ""}
+    </details>` : ""}
   </section>`;
 }

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import (
     CurrentUser,
     get_db_session,
+    get_db_writer_session,
     require_roles,
 )
 from app.core.db import db_manager
@@ -22,25 +23,36 @@ from app.schemas.strategy import (
     StrategySnapshotRequest,
     StrategySnapshotSaveRead,
 )
-from app.schemas.strategy_unified import StrategyUnifiedRead
+from app.schemas.strategy_unified import ShadowValidationRead, StrategyUnifiedRead
 from app.services.cache_registry import (
-    CACHE_SOURCE_VERSION,
     cache_status,
-    expires_at_for_scan,
+    strategy_bundle_cache_key,
     strategy_scan_cache_key,
     strategy_unified_cache_key,
 )
 from app.services.precompute import precompute_service
+from app.services.strategy_signal.input_contract import is_usable_price
 from app.services.strategy_signal.review_engine import ReviewEngine
+from app.services.strategy_signal.review_refresh import ensure_review_refresh
+from app.services.strategy_signal.rule_version import SCAN_RULE_VERSION
 from app.services.strategy_signal.service import StrategySignalService, StrategySignalUnavailable
+from app.services.strategy_unified.cached_pcr_projection import project_cached_pcr_shadow
 from app.services.strategy_unified.price_guard import (  # noqa: F401  (re-export)
     _block_cached_strategy_for_price as _block_cached_strategy_for_price,
 )
 from app.services.strategy_unified.price_guard import (
     _guard_cached_strategy,
 )
+from app.services.strategy_unified.publication import has_usable_period_prices
 from app.services.strategy_unified.rebuild_job import enqueue_unified_rebuild
-from app.services.strategy_unified.shadow_validation import ShadowValidationService
+from app.services.strategy_unified.rule_projection import current_rule, project_previous_rule
+from app.services.strategy_unified.scan_refresh import ensure_scan_refresh
+from app.services.strategy_unified.scan_safety import guard_scan_execution
+from app.services.strategy_unified.shadow_validation import (
+    OUTCOME_VERSION,
+    ShadowValidationService,
+    project_cached_shadow_validation,
+)
 
 # 2026-10-11 (E9): the live mark-price guard moved to the service layer so the
 # background rebuild job and this read path share one implementation. The
@@ -60,50 +72,75 @@ def _timeframe(value: str) -> str:
     return normalize_timeframe_for_cache(value)
 
 
-@router.get("/bundle", response_model=StrategyBundleRead)
+async def _read_legacy_strategy_bundle(repository, instrument_id: str, timeframe: str) -> dict:
+    """Never rebuild a missing or malformed strategy inside an HTTP read."""
+    service = StrategySignalService(repository)
+    instrument = _instrument(instrument_id)
+    period = _timeframe(timeframe)
+    bundle = await service.get_bundle(instrument, period)
+    if bundle.get("cache_state") == "missing" and bundle.get("snapshot_at") is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "strategy_snapshot_pending",
+                "refresh_task_key": bundle.get("refresh_task_key"),
+            },
+            headers={"Retry-After": "3"},
+        )
+    decision = bundle.get("decision")
+    if (
+        not isinstance(decision, dict)
+        or not decision.get("strategy_state")
+        or not is_usable_price(bundle.get("current_price"))
+    ):
+        receipt = await service.enqueue_refresh(instrument, period, reason="bundle_shape_guard")
+        keys = receipt.get("queued_keys", []) if isinstance(receipt, dict) else []
+        expected = strategy_bundle_cache_key(instrument, period)
+        key = expected if expected in keys else None
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "strategy_published_snapshot_invalid", "refresh_task_key": key},
+            headers={"Retry-After": "3"},
+        )
+    return bundle
+
+
+@router.get(
+    "/bundle",
+    response_model=StrategyBundleRead,
+    responses={
+        503: {
+            "description": "Strategy snapshot is pending or invalid; "
+            "detail includes a refresh task key when available"
+        }
+    },
+)
 async def get_strategy_bundle(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str = Query(default="1d"),
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
-    """Read one validated decision bundle.
-
-    Poisoned-row guard (2026-09-23): ``strategy_bundle:*`` rows written
-    before the snapshot/bundle key split carry the raw *snapshot* under
-    ``decision`` (no ``strategy_state``) and fail ``StrategyBundleRead``
-    validation with 15 errors → HTTP 500. If the cached row is not a
-    decision, rebuild synchronously instead of serving it: the rebuild
-    path (refresh_bundle → build_bundle_uncached) always produces a
-    validated decision and overwrites the bad row.
-    """
-    service = StrategySignalService(MarketRepository(session))
-    bundle = await service.get_bundle(
-        _instrument(instrument_id),
-        _timeframe(timeframe),
-    )
-    if not isinstance((bundle or {}).get("decision"), dict) or not (
-        bundle.get("decision") or {}
-    ).get("strategy_state"):
-        bundle = await service.refresh_bundle(
-            _instrument(instrument_id),
-            _timeframe(timeframe),
-            reason="bundle_shape_guard",
-        )
-    return bundle
+    """Read a published decision; unavailable inputs schedule background work."""
+    return await _read_legacy_strategy_bundle(MarketRepository(session), instrument_id, timeframe)
 
 
-@router.get("/decision")
+@router.get(
+    "/decision",
+    responses={
+        503: {
+            "description": "Strategy snapshot is pending or invalid; "
+            "detail includes a refresh task key when available"
+        }
+    },
+)
 async def get_strategy_decision(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str = Query(default="1d"),
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
-    bundle = await StrategySignalService(MarketRepository(session)).get_bundle(
-        _instrument(instrument_id),
-        _timeframe(timeframe),
-    )
+    bundle = await _read_legacy_strategy_bundle(MarketRepository(session), instrument_id, timeframe)
     return bundle["decision"]
 
 
@@ -113,47 +150,26 @@ def _degraded_payload(instrument_id: str, reason: str) -> dict[str, object]:
         "instrument_id": instrument_id,
         "generated_at": None,
         "status": "degraded",
+        "system_availability": "updating",
         "degraded": True,
         "degraded_components": [reason],
         "prewarm_status": "idle",
         "refresh_state": "degraded",
         "refresh_limitations": [f"service raised: {reason}"],
         "unified_state": {
-            "code": "DATA_DEGRADED",
-            "label": "数据质量不足",
+            "code": "SYSTEM_UNAVAILABLE",
+            "label": "数据准备中",
             "instruction": "统一策略服务暂时不可用，已自动触发后台预热，请稍候刷新。",
-            "permission": "observe",
-            "risk_level": "high",
+            "permission": None,
+            "risk_level": None,
             "current_price": None,
         },
         "horizon_views": {},
-        "horizon_governance": {
-            "position_cap": "0%",
-            "allowed_sides": [],
-            "higher_timeframe_constraint": {
-                "direction": "NEUTRAL",
-                "rule": "上游数据缺失",
-                "source_timeframes": [],
-            },
-            "lower_timeframe_driver": {
-                "direction": "NEUTRAL",
-                "rule": "上游数据缺失",
-                "source_timeframes": [],
-            },
-            "upgrade_path": [],
-            "invalidation_path": [],
-        },
+        "horizon_governance": {},
         "market_operation": {"chain": {}, "summary": ""},
         "timeframe_stack": [],
         "trade_plans": [],
-        "risk_alerts": [
-            {
-                "label": "统一策略服务异常",
-                "category": "service_failure",
-                "severity": "warning",
-                "evidence": [reason],
-            }
-        ],
+        "risk_alerts": [],
         "risk_groups": {},
         "monitoring_focus": [],
         "event_watch": [],
@@ -234,10 +250,16 @@ async def get_unified_strategy(
     # only to complete snapshots whose TTL simply lapsed. A "ready"
     # payload with partial degraded_components is still LKG-worthy
     # (the frontend banner lists the failing components).
+    snapshot_unusable = bool(
+        cache is not None
+        and cache.payload_json
+        and not has_usable_period_prices(cache.payload_json)
+    )
     payload_is_degraded = bool(
         cache is not None
         and (
             (cache.payload_json or {}).get("status") == "degraded"
+            or snapshot_unusable
             or not all(
                 tf in ((cache.payload_json or {}).get("opportunity_decisions") or {})
                 for tf in ("1w", "1d", "4h")
@@ -250,8 +272,17 @@ async def get_unified_strategy(
         and status in {"fresh", "stale"}
         and not payload_is_degraded
     ):
-        payload = dict(cache.payload_json)
+        payload = project_cached_shadow_validation(
+            project_cached_pcr_shadow(dict(cache.payload_json))
+        )
         payload.setdefault("instrument_id", normalized_instrument)
+        if not current_rule(payload):
+            payload = project_previous_rule(payload)
+            receipt = enqueue_unified_rebuild(
+                normalized_instrument, reason="strategy_rule_version_changed"
+            )
+            payload["refresh_job"] = receipt.model_dump(mode="json")
+            return payload
         payload["cache_state"] = status
         # 2026-08-07 (AGENTS.md §九.2): an expired-but-present cache row
         # serves its last-known-good payload with a stale_revalidating
@@ -291,17 +322,24 @@ async def get_unified_strategy(
     # the shell keeps its system-availability semantics — no price, direction
     # or risk is manufactured from a missing snapshot.
     receipt = enqueue_unified_rebuild(normalized_instrument, reason="strategy_unified_cold_read")
-    payload = _degraded_payload(normalized_instrument, reason="strategy_unified_cache_missing")
+    reason = (
+        "strategy_unified_snapshot_unverified"
+        if snapshot_unusable
+        else "strategy_unified_cache_missing"
+    )
+    payload = _degraded_payload(normalized_instrument, reason=reason)
     payload["prewarm_status"] = "enqueued"
     payload["refresh_state"] = "missing"
     payload["refresh_limitations"] = [
-        "统一策略快照尚未发布；后台重建任务已排队，refresh_job.job_id 可轮询进度。"
+        "历史策略快照缺少可用的周期价格；后台重建任务已排队，可轮询进度。"
+        if snapshot_unusable
+        else "统一策略快照尚未发布；后台重建任务已排队，refresh_job.job_id 可轮询进度。"
     ]
     payload["refresh_job"] = receipt.model_dump(mode="json")
     return payload
 
 
-@router.get("/shadow-validation")
+@router.get("/shadow-validation", response_model=ShadowValidationRead)
 async def get_shadow_validation(
     instrument_id: str = Query(default="btc-usdt-perp"),
     session: AsyncSession = Depends(get_db_session),
@@ -313,16 +351,33 @@ async def get_shadow_validation(
     )
 
 
-@router.post("/shadow-validation/refresh")
+@router.post("/shadow-validation/refresh", response_model=ShadowValidationRead)
 async def refresh_shadow_validation(
     instrument_id: str = Query(default="btc-usdt-perp"),
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
-    return await ShadowValidationService(MarketRepository(session)).build_report(
-        _instrument(instrument_id),
-        update_outcomes=True,
-    )
+    instrument = _instrument(instrument_id)
+    service = ShadowValidationService(MarketRepository(session))
+    outcomes, update = await service.prepare_outcomes(instrument, limit=5000)
+    # End the read transaction before waiting for the writer. A second request
+    # may have published the same decision while this one was calculating.
+    await session.rollback()
+    if outcomes:
+        async with db_manager.writer_session() as writer:
+            repository = MarketRepository(writer)
+            existing = await repository.existing_strategy_decision_outcome_ids(
+                [outcome.decision_id for outcome in outcomes], outcome_version=OUTCOME_VERSION
+            )
+            for outcome in outcomes:
+                if outcome.decision_id in existing:
+                    continue
+                await repository.add_strategy_decision_outcome(outcome)
+                existing.add(outcome.decision_id)
+                update["created"] += 1
+    report = await service.build_report(instrument)
+    report["update"] = update
+    return report
 
 
 @router.post("/refresh", response_model=PrecomputeHintResponse)
@@ -388,7 +443,7 @@ async def prewarm_strategy_dependencies(
 @router.post("/signals", response_model=StrategySignalSaveRead)
 async def save_strategy_signal(
     payload: StrategySnapshotRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     try:
@@ -403,7 +458,7 @@ async def save_strategy_signal(
 @router.post("/decision/snapshot", response_model=StrategySnapshotSaveRead)
 async def save_strategy_decision_snapshot(
     payload: StrategySnapshotRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     try:
@@ -429,10 +484,22 @@ async def get_strategy_review(
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
-    return await ReviewEngine(MarketRepository(session)).build_review(
-        _instrument(instrument_id) if instrument_id else None,
-        _timeframe(timeframe) if timeframe else None,
+    """Return saved diagnostic observations and a tracked background refresh."""
+    instrument = _instrument(instrument_id) if instrument_id else None
+    period = _timeframe(timeframe) if timeframe else None
+    # Capture the receipt before reading. If the job commits during this read,
+    # the conservative queued/running receipt prompts the caller to reread;
+    # a success receipt captured afterward could mislabel an older snapshot.
+    receipt = ensure_review_refresh(instrument, period)
+    result = await ReviewEngine(MarketRepository(session)).build_review(
+        instrument, period, update_outcomes=False
     )
+    result["refresh_job"] = receipt
+    if receipt.status in {"queued", "running"}:
+        result["review_warnings"].append("当前展示已保存结果，后台正在更新价格观察")
+    elif receipt.status == "failed":
+        result["review_warnings"].append("后台更新失败，已保存结果仍可查看；稍后重新读取可重试")
+    return result
 
 
 @router.get("/scan")
@@ -440,57 +507,21 @@ async def get_strategy_scan(
     force: bool = Query(default=False),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
-    """Read or reproject a matrix from the same published strategies as detail."""
-    import dataclasses
+    """Read published strategy cells without synchronous strategy computation.
 
+    Missing/stale inputs enqueue one deduped background job. ``cache_meta.refresh_job``
+    carries a RefreshReceipt, polled through GET /refresh-jobs/{job_id}. Each completed
+    asset is published incrementally. Terminal attempts have a five-minute automatic
+    retry cooldown; force=true explicitly retries/rebuilds all assets in background.
+    No availability state grants trade permission.
+    """
     from app.services.strategy_unified.opportunity_scanner import (
-        OpportunityScanner,
+        SCAN_INSTRUMENT_IDS,
         scan_inputs_newer_than_scan,
     )
 
     now = datetime.now(timezone.utc)
     cache_key = strategy_scan_cache_key()
-    if force:
-        # A fresh scan must never publish transient unified calculations: the
-        # detail drawer reads published unified snapshots. Otherwise clicking
-        # refresh can make the matrix disagree with the drawer immediately.
-        try:
-            async with db_manager.session() as session:
-                repository = MarketRepository(session)
-                instruments = await repository.list_instruments()
-                instrument_ids = [i.instrument_id for i in instruments if i.instrument_id]
-                instrument_codes = {
-                    i.instrument_id: getattr(i, "base_ccy", None)
-                    or getattr(i, "symbol", None)
-                    or i.instrument_id
-                    for i in instruments
-                    if i.instrument_id
-                }
-                result = await OpportunityScanner(repository).scan_published(
-                    instrument_ids, instrument_codes
-                )
-            payload = dataclasses.asdict(result)
-            published_at = datetime.now(timezone.utc)
-            expiry = expires_at_for_scan(published_at)
-            payload["cache_meta"]["fresh_until"] = expiry.isoformat()
-            async with db_manager.writer_session() as session:
-                repository = MarketRepository(session)
-                await repository.upsert_page_snapshot_cache(
-                    cache_key=cache_key,
-                    page_type="strategy_scan",
-                    payload_json=payload,
-                    status="ready",
-                    cache_state="fresh",
-                    snapshot_at=published_at,
-                    data_ts=published_at,
-                    expires_at=expiry,
-                    source_version=CACHE_SOURCE_VERSION,
-                )
-            return payload
-        except Exception:
-            logger.exception("strategy/scan forced execution failed")
-            return _scan_unavailable(now, source="error")
-
     stored: dict = {}
     try:
         async with db_manager.session() as session:
@@ -503,6 +534,7 @@ async def get_strategy_scan(
                 needs_refresh = cache_status(cache) != "fresh" or await scan_inputs_newer_than_scan(
                     repository, cache
                 )
+                needs_refresh = needs_refresh or meta.get("rule_version") != SCAN_RULE_VERSION
                 # Pre-identity scan rows cannot be safely paired with a
                 # detail drawer when unified publication changes between reads.
                 needs_refresh = needs_refresh or any(
@@ -513,18 +545,19 @@ async def get_strategy_scan(
                 if needs_refresh:
                     meta["source"] = "stale_revalidating"
                     meta["message"] = "后台正在更新扫描；当前展示上次发布的结果。"
-                    payload["matrix"] = [
-                        {**item, "cache_state": "stale", "qualified": False}
-                        if item.get("cache_state") == "fresh"
-                        else item
-                        for item in payload.get("matrix", [])
-                    ]
+                    payload["matrix"] = _historical_scan_cells(payload.get("matrix"))
                     payload["ranked"] = []
                 else:
                     meta["source"] = "cache"
                 meta["served_at"] = now.isoformat()
                 payload["cache_meta"] = meta
-                return payload
+                return ensure_scan_refresh(guard_scan_execution(payload), force=force)
+            instruments = await repository.list_instruments()
+            cold = _scan_unavailable(now, source="warming")
+            cold["instruments"] = [
+                i.instrument_id for i in instruments if i.instrument_id in SCAN_INSTRUMENT_IDS
+            ]
+            return ensure_scan_refresh(cold, force=force)
     except Exception:
         logger.exception("strategy/scan published snapshot read failed")
         if stored:
@@ -535,16 +568,36 @@ async def get_strategy_scan(
                 "message": "扫描状态暂不可核验；当前展示上次发布的结果。",
                 "served_at": now.isoformat(),
             }
-            payload["matrix"] = [
-                {**item, "cache_state": "stale", "qualified": False}
-                if item.get("cache_state") == "fresh"
-                else item
-                for item in payload.get("matrix", [])
-            ]
+            payload["matrix"] = _historical_scan_cells(payload.get("matrix"))
             payload["ranked"] = []
             return payload
         return _scan_unavailable(now, source="error")
     return _scan_unavailable(now, source="warming")
+
+
+def _historical_scan_cells(matrix: object) -> list[dict]:
+    """Keep published directions visible while withdrawing executable levels."""
+    if not isinstance(matrix, list):
+        return []
+    return [
+        {
+            **item,
+            "cache_state": "stale"
+            if item.get("cache_state") == "fresh"
+            else item.get("cache_state"),
+            "qualified": False,
+            "position_cap": "observe",
+            "leverage_hint": "仅观察",
+            "entry_zone": [],
+            "stop_loss": None,
+            "take_profit_1": None,
+            "horizon_target": None,
+            "first_risk_reward": None,
+            "expected_move_pct": None,
+        }
+        for item in matrix
+        if isinstance(item, dict)
+    ]
 
 
 def _scan_unavailable(now: datetime, *, source: str) -> dict:

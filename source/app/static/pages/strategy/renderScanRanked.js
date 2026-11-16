@@ -1,6 +1,8 @@
 // app/static/pages/strategy/renderScanRanked.js
 import { escapeHtml, formatNumber } from "../../core/dom.js";
 import { appState } from "../../core/state.js";
+import { hasValidExecutionLevels } from "./executionLevels.js";
+import { formatPlanPrice } from "./formatPlanPrice.js";
 
 const TIMEFRAME_LABELS = { "1w": "周线", "1d": "日线", "4h": "4H" };
 
@@ -11,12 +13,6 @@ function riskRewardText(value, label = "交易级别盈亏比") {
     : label === "交易级别盈亏比" ? "盈亏比待确认" : `${label}待确认`;
 }
 
-function formatLevelsPrice(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return "—";
-  return number.toLocaleString("en-US", { maximumFractionDigits: 2 });
-}
-
 // The card's job is to answer "where do I enter, where am I wrong, where do
 // I take profit" at a glance. The old summary quoted the bundle validator's
 // verdict line ("CONTEXT_ALIGNED_SHORT：当前策略状态为…"), which spends the
@@ -25,7 +21,7 @@ function formatLevelsPrice(value) {
 // (backend _cell_execution_levels); missing levels hide the line.
 function levelsLine(item) {
   // Only the selected period's validated execution plan may display levels.
-  if (item?.qualified !== true) return "";
+  if (item?.qualified !== true || !hasValidExecutionLevels(item)) return "";
   const zone = Array.isArray(item?.entry_zone) ? item.entry_zone.map(Number).filter(Number.isFinite) : [];
   if (!zone.length) return "";
   if (item?.stop_loss == null) return "";
@@ -35,15 +31,15 @@ function levelsLine(item) {
     || (item.direction === "SHORT" && stop <= Math.max(...zone))) return "";
   const tp1 = Number(item?.take_profit_1);
   const horizonTarget = Number(item?.horizon_target);
-  const zoneText = zone.map(formatLevelsPrice).join(" – ");
-  const stopText = Number.isFinite(stop) ? formatLevelsPrice(stop) : "—";
+  const zoneText = zone.map(formatPlanPrice).join(" – ");
+  const stopText = Number.isFinite(stop) ? formatPlanPrice(stop) : "—";
   // A missing TP1 is not a zero target: hide it instead of printing 止盈 0.
-  const tp1Text = Number.isFinite(tp1) && tp1 !== 0 ? formatLevelsPrice(tp1) : "—";
+  const tp1Text = Number.isFinite(tp1) && tp1 !== 0 ? formatPlanPrice(tp1) : "—";
   const dirWord = item?.direction === "LONG" ? "做多" : item?.direction === "SHORT" ? "做空" : "";
   const prefix = dirWord ? `${dirWord} ` : "";
   const tradeTf = TIMEFRAME_LABELS[item.timeframe] || item.timeframe;
   const executionTf = { "1w": "日线", "1d": "4H", "4h": "1H" }[item.timeframe] || "入场周期";
-  const horizonText = Number.isFinite(horizonTarget) && horizonTarget > 0 ? formatLevelsPrice(horizonTarget) : "—";
+  const horizonText = Number.isFinite(horizonTarget) && horizonTarget > 0 ? formatPlanPrice(horizonTarget) : "—";
   return `${prefix}${zoneText}｜止损 ${stopText}｜${executionTf}首目标 ${tp1Text}｜${tradeTf}目标 ${horizonText}`;
 }
 
@@ -57,7 +53,7 @@ function levelsLine(item) {
  */
 export function renderScanRanked(ranked, hasPending = false, meta = {}) {
   if (!ranked.length) {
-    return rankedEmptyState(hasPending, meta.cellSummary);
+    return rankedEmptyState(hasPending, meta.cellSummary, meta.refreshStatus);
   }
 
   // A cached scan row can be hours old (scan TTL is 2h; the client also
@@ -88,11 +84,11 @@ export function renderScanRanked(ranked, hasPending = false, meta = {}) {
           </div>
           ${levels ? `<p class="scan-ranked-levels">${escapeHtml(levels)}</p>` : ""}
           <div class="scan-ranked-meta">
-            <span title="证据质量：衡量数据新鲜度、证据覆盖与信号一致性，不代表预测胜率或盈利概率">证据质量 ${escapeHtml(String(Math.round(item.confidence)))}/100</span>
+            <span title="数据新鲜度、证据覆盖与信号一致性">证据质量 ${escapeHtml(String(Math.round(item.confidence)))}/100</span>
             <span>${escapeHtml(riskRewardText(item.risk_reward))}</span>
             ${item.qualified && item.first_risk_reward ? `<span>${escapeHtml(riskRewardText(item.first_risk_reward, "首目标盈亏比"))}</span>` : ""}
             ${item.qualified && item.expected_move_pct ? `<span>预期波动 ${escapeHtml(formatNumber(item.expected_move_pct, 2))}%</span>` : ""}
-            <span title="模型杠杆参考，尚未计入个人账户资金、已有持仓和组合风险预算">模型杠杆 ${escapeHtml(item.leverage_hint === "spot" ? "现货" : item.leverage_hint)}</span>
+            <span title="模型杠杆参考">模型杠杆 ${escapeHtml(item.leverage_hint === "spot" ? "现货" : item.leverage_hint)}</span>
             ${ageLabel ? `<span title="该评分生成时间，抽屉显示当前快照，两者可能不同代">${escapeHtml(ageLabel)}</span>` : ""}
           </div>
         </article>
@@ -100,7 +96,7 @@ export function renderScanRanked(ranked, hasPending = false, meta = {}) {
     })
     .join("");
 
-  return `<div class="scan-ranked-list">${cards}</div>`;
+  return `<p class="scan-status-line">价位为扫描时参考，点击机会核验最新价格。</p><div class="scan-ranked-list">${cards}</div>`;
 }
 
 function scanAgeLabel(scannedAt) {
@@ -119,31 +115,39 @@ function scanAgeLabel(scannedAt) {
 // gate — the empty panel must say the system is alive, why cells were held
 // back, and what to do next. It must never fabricate opportunities or relax
 // the gate to fill the column.
-function rankedEmptyState(hasPending, summary) {
+function rankedEmptyState(hasPending, summary, refreshStatus) {
   const stats = summary && Number.isFinite(summary.total) && summary.total > 0 ? summary : null;
+  const incomplete = !stats || hasPending || stats.pending > 0 || stats.stale > 0;
+  const noneComputed = !stats || stats.computed === 0;
+  const title = noneComputed
+    ? "机会判断需要更多数据"
+    : incomplete ? "已计算周期暂无符合条件的机会" : "暂无符合条件的机会";
   const statusParts = [];
   if (stats) {
     if (stats.computed) statusParts.push(`${stats.computed} 个单元已完成计算`);
-    if (stats.pending) statusParts.push(`${stats.pending} 个数据准备中`);
+    if (stats.pending) statusParts.push(`${stats.pending} 个${refreshStatus === "failed" ? "更新失败" : refreshStatus === "success" ? "数据不足" : "数据准备中"}`);
     if (stats.stale) statusParts.push(`${stats.stale} 个快照更新中`);
   }
   const statusLine = statusParts.length
-    ? `<p>扫描服务已发布当前快照：${escapeHtml(statusParts.join("，"))}。</p>`
+    ? `<p>${escapeHtml(statusParts.join("，"))}。</p>`
     : "";
   const reasonItems = (stats?.topReasons || [])
     .map((reason) => `<span>${escapeHtml(reason.label)} ×${Number(reason.count)}</span>`)
     .join("");
   const reasonLine = reasonItems
-    ? `<p>本快照中最常见的未通过门槛：${reasonItems}</p>`
+    ? `<p>主要原因：${reasonItems}</p>`
     : "";
   return `
     <div class="scan-ranked-empty">
-      <p class="scan-ranked-empty-title">当前没有通过完整交易门禁的机会</p>
+      <p class="scan-ranked-empty-title">${title}</p>
       ${statusLine}
       ${reasonLine}
-      <p>${hasPending
-        ? "数据准备中的单元完成后会自动更新；已计算的「无机会」单元仍可点开，查看该周期的方向评分与未通过门槛。"
-        : "已计算的「无机会」单元仍可点开，查看该周期的方向评分与未通过门槛；通过完整门禁的机会会自动进入本列表。"}</p>
+      <p>${!stats ? "尚未取得可核验的周期数据。"
+        : incomplete && ["failed", "success"].includes(refreshStatus)
+        ? `${noneComputed ? "所有" : "部分"}周期暂不可用，系统将自动重读。`
+        : incomplete
+        ? `${noneComputed ? "所有" : "部分"}周期数据准备中。`
+        : "点击矩阵查看各周期依据。"}</p>
     </div>
   `;
 }

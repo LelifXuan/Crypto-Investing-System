@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,6 +16,9 @@ from app.db.models.instrument import Instrument
 from app.db.models.market import MarketCandle
 from app.main import create_app
 from app.repositories.market_repository import MarketRepository
+from app.schemas.market import PrecomputeHintResponse
+from app.services.market import MarketService
+from app.services.precompute import precompute_service
 from app.services.structure import (
     ScoreBundle,
     ScoringConfig,
@@ -24,6 +30,15 @@ from app.services.structure.events import build_fused_events
 
 @pytest.fixture()
 async def structure_db(tmp_path: Path, monkeypatch):
+    # Structure tests use this exact synthetic history. A live refresh used to
+    # replace it when Gate was reachable, hiding invalid OHLC in the fixture
+    # and making fusion assertions depend on network availability.
+    async def fixture_refresh(service, *, instrument_id, timeframe, limit, **_kwargs):
+        return await service.repository.list_candles(
+            instrument_id=instrument_id, timeframe=timeframe, limit=limit
+        )
+
+    monkeypatch.setattr(MarketService, "sync_candles_from_provider", fixture_refresh)
     db_path = tmp_path / "structure.db"
     monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     await db_manager.disconnect()
@@ -52,16 +67,15 @@ async def structure_db(tmp_path: Path, monkeypatch):
         base = Decimal("100")
         candles: list[MarketCandle] = []
         for idx in range(80):
-            open_price = base + Decimal(idx * 1.5)
+            # A regime assertion needs repeated confirmed highs and lows. A
+            # monotonic ramp legitimately has insufficient swing evidence.
+            cycle = (0, 4, 8, 12, 16, 20, 16, 12, 8, 4, 0, -4)
+            open_price = base + Decimal(idx) * Decimal("1.5") + Decimal(cycle[idx % 12])
             high = open_price + Decimal("3.5")
             low = open_price - Decimal("2.5")
             close = open_price + (Decimal("1.8") if idx % 5 else Decimal("-0.6"))
-            if 30 <= idx <= 36:
-                high = Decimal("150")
-            if 60 <= idx <= 66:
-                low = Decimal("170")
-                high = Decimal("182")
-                close = Decimal("179") + Decimal(idx - 60) * Decimal("0.2")
+            high = max(high, open_price, close)
+            low = min(low, open_price, close)
             candles.append(
                 MarketCandle(
                     instrument_id="btc-usdt-perp",
@@ -105,6 +119,8 @@ async def test_structure_service_builds_snapshot(structure_db) -> None:
         "no_clear_structure",
     }
     assert snapshot.overall.regime in {"trend", "balance", "transition"}
+    swing = next(item for item in snapshot.systems if item.system == "swing")
+    assert swing.metadata["availability"] == "ready"
     assert snapshot.overall.weight_template in {"trend", "balance", "transition"}
     assert snapshot.overall.weights
     assert snapshot.overall.contribution_breakdown
@@ -113,6 +129,7 @@ async def test_structure_service_builds_snapshot(structure_db) -> None:
     assert all(item.weighted_contribution is not None for item in snapshot.systems)
     assert snapshot.geometry
     assert snapshot.diagnostics is not None
+    assert snapshot.diagnostics.candles_loaded == 80
     assert events
     assert any(item.event_name.startswith("market.structure.") for item in events)
     assert alerts
@@ -372,6 +389,7 @@ async def test_structure_bundle_returns_missing_cache_state_without_implicit_ref
 @pytest.mark.asyncio
 async def test_structure_bundle_reports_stale_snapshot_when_newer_local_candle_exists(
     structure_db,
+    monkeypatch,
 ) -> None:
     async with db_manager.session() as session:
         repo = MarketRepository(session)
@@ -379,6 +397,7 @@ async def test_structure_bundle_reports_stale_snapshot_when_newer_local_candle_e
         snapshot = await service.refresh_snapshot(
             "btc-usdt-perp", "1h", include_geometry=True, include_diagnostics=True
         )
+        published = await service.get_bundle("btc-usdt-perp", "1h")
         session.add(
             MarketCandle(
                 instrument_id="btc-usdt-perp",
@@ -393,6 +412,17 @@ async def test_structure_bundle_reports_stale_snapshot_when_newer_local_candle_e
             )
         )
         await session.commit()
+        # The next bar only supersedes a closed-bar snapshot after its close;
+        # an inserted forming bar must not be treated as completed evidence.
+        from app.services.structure import snapshot_service
+
+        class AfterNextClose(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                stamp = snapshot.generated_at + timedelta(hours=2, minutes=5)
+                return stamp if tz is None else stamp.astimezone(tz)
+
+        monkeypatch.setattr(snapshot_service, "datetime", AfterNextClose)
         bundle = await service.get_bundle(
             "btc-usdt-perp", "1h", include_geometry=True, candles_limit=100
         )
@@ -402,7 +432,64 @@ async def test_structure_bundle_reports_stale_snapshot_when_newer_local_candle_e
     assert bundle.is_stale is True
     assert bundle.status_message is not None
     assert bundle.last_candle_ts is not None
-    assert bundle.freshness_state in {"fresh", "lagging", "stale"}
+    assert bundle.freshness_state in {"fresh", "due", "lagging", "stale"}
+    # Keep the original window; a newer candle must not shift old geometry.
+    assert bundle.candles == published.candles
+    assert bundle.candles[-1].ts_open < snapshot.generated_at + timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_structure_cold_read_never_fetches_or_publishes(structure_db, monkeypatch):
+    async with db_manager.session() as session:
+        repo = MarketRepository(session)
+        service = StructureSnapshotService(repo)
+        market_read = AsyncMock(side_effect=AssertionError("read must never fetch a provider"))
+        monkeypatch.setattr(service.market_data, "get_bundle", market_read)
+        publish = AsyncMock(side_effect=AssertionError("read must never publish a cache"))
+        monkeypatch.setattr(repo, "upsert_computed_dataset_cache", publish)
+        bundle = await service.get_bundle("btc-usdt-perp", "1h", candles_limit=220)
+    assert len(bundle.candles) == 80
+    assert bundle.snapshot is None
+    market_read.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_structure_rebuild_with_same_candles_has_new_publication_identity(structure_db):
+    async with db_manager.session() as session:
+        service = StructureSnapshotService(MarketRepository(session))
+        candles = await service._load_candles("btc-usdt-perp", "1h", 80)
+        first = service._build_bundle_from_candles(
+            "btc-usdt-perp", "1h", candles, cache_state="fresh", include_geometry=True
+        )
+        second = service._build_bundle_from_candles(
+            "btc-usdt-perp", "1h", candles, cache_state="fresh", include_geometry=True
+        )
+    assert first.snapshot.snapshot_version != second.snapshot.snapshot_version
+    assert first.candles == second.candles
+
+
+@pytest.mark.asyncio
+async def test_structure_http_read_does_not_wait_for_writer_gate(structure_db, monkeypatch):
+    queued = AsyncMock(
+        return_value=PrecomputeHintResponse(status="accepted", queued_keys=["structure-test-job"])
+    )
+    monkeypatch.setattr(precompute_service, "enqueue_hint", queued)
+    transport = httpx.ASGITransport(app=create_app(enable_lifespan=False))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        # Simulate an unrelated background task occupying SQLite's writer gate.
+        async with db_manager.writer_session():
+            response = await asyncio.wait_for(
+                client.get(
+                    "/api/v1/structure/tab/bundle",
+                    params={"instrument_id": "btc-usdt-perp", "timeframe": "1h"},
+                ),
+                timeout=2,
+            )
+    assert response.status_code == 200
+    assert len(response.json()["candles"]) == 80
+    assert response.json()["refresh_task_key"] == "structure-test-job"
+    assert queued.await_args.args[0].candidates == ["structure"]
 
 
 @pytest.mark.asyncio

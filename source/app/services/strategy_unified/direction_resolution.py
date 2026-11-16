@@ -1,8 +1,13 @@
 # ruff: noqa: E501
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from typing import Any, Mapping, Sequence
+
+from app.services.btc_derivatives.context_inputs import CONTEXT_INPUT_VERSION
+
+from .pcr_provenance import pcr_direction, verified_pcr_value
 
 # P0-QNT-001 asset scope contract. Every directional signal must declare the
 # asset it belongs to; a signal with an unknown scope is excluded from
@@ -169,9 +174,7 @@ class ModuleSignal:
                 "strength": signal.score,
                 "usage_status": usage_status,
                 "usage_reason": str(
-                    metadata.get("usage_reason")
-                    or signal.reason
-                    or "declared_signal_role"
+                    metadata.get("usage_reason") or signal.reason or "declared_signal_role"
                 ),
             }
         )
@@ -311,8 +314,17 @@ class DirectionResolutionEngine:
         if blocker:
             conflicts.append(blocker)
             operation_cards = self._operation_cards(eligible, isolated)
-            governance_cards = self._governance_cards("NEUTRAL", "NEUTRAL", "BLOCK", "no_trade", [], ["暂停新开仓", "暂停提高杠杆", "等待事件落地或核心数据补齐"])
-            code = "EVENT_LOCKED" if blocker.conflict_type == "event_window_block" else "DATA_DEGRADED"
+            governance_cards = self._governance_cards(
+                "NEUTRAL",
+                "NEUTRAL",
+                "BLOCK",
+                "no_trade",
+                [],
+                ["暂停新开仓", "暂停提高杠杆", "等待事件落地或核心数据补齐"],
+            )
+            code = (
+                "EVENT_LOCKED" if blocker.conflict_type == "event_window_block" else "DATA_DEGRADED"
+            )
             return DirectionResolutionResult(
                 unified_code=code,
                 strategic_direction="NEUTRAL",
@@ -344,7 +356,9 @@ class DirectionResolutionEngine:
         allowed, blocked = self._actions(strategic, tactical, execution, position_cap)
         code = self._unified_code(strategic, tactical)
         operation_cards = self._operation_cards(eligible, isolated)
-        governance_cards = self._governance_cards(strategic, tactical, execution, position_cap, allowed, blocked)
+        governance_cards = self._governance_cards(
+            strategic, tactical, execution, position_cap, allowed, blocked
+        )
         instruction = self._instruction(code, position_cap, permission)
         return DirectionResolutionResult(
             unified_code=code,
@@ -402,15 +416,16 @@ class DirectionResolutionEngine:
             resolution="这些信号只作环境参考；目标资产方向仅由本资产 exact 信号与 global 信号决定。",
             affected_horizons=["strategic", "tactical", "execution"],
             involved_signals=[
-                {**signal.as_dict(), "isolation_reason": reason}
-                for signal, reason in isolated[:8]
+                {**signal.as_dict(), "isolation_reason": reason} for signal, reason in isolated[:8]
             ],
         )
 
     @staticmethod
     def _blocking_conflict(signals: Sequence[ModuleSignal]) -> ConflictRecord | None:
         blockers = [s for s in signals if s.action_effect == "block"]
-        event_blockers = [s for s in blockers if s.module == "event" or s.signal_role == "event_lock"]
+        event_blockers = [
+            s for s in blockers if s.module == "event" or s.signal_role == "event_lock"
+        ]
         if event_blockers:
             return ConflictRecord(
                 conflict_type="event_window_block",
@@ -422,7 +437,9 @@ class DirectionResolutionEngine:
                 affected_horizons=["tactical", "execution"],
                 involved_signals=[s.as_dict() for s in event_blockers],
             )
-        data_blockers = [s for s in blockers if s.module == "data" or s.signal_role == "data_quality"]
+        data_blockers = [
+            s for s in blockers if s.module == "data" or s.signal_role == "data_quality"
+        ]
         if data_blockers:
             return ConflictRecord(
                 conflict_type="data_quality_block",
@@ -480,8 +497,14 @@ class DirectionResolutionEngine:
         return conflicts
 
     @staticmethod
-    def _cross_horizon_conflicts(strategic: str, tactical: str, signals: Sequence[ModuleSignal]) -> list[ConflictRecord]:
-        if strategic in {"LONG", "SHORT"} and tactical in {"LONG", "SHORT"} and strategic != tactical:
+    def _cross_horizon_conflicts(
+        strategic: str, tactical: str, signals: Sequence[ModuleSignal]
+    ) -> list[ConflictRecord]:
+        if (
+            strategic in {"LONG", "SHORT"}
+            and tactical in {"LONG", "SHORT"}
+            and strategic != tactical
+        ):
             title = "短空长多" if strategic == "LONG" else "短多长空"
             resolution = "高周期定义仓位上限和长期边界，1d/4h 定义未来数日至数周的战术方向，1h/15m 只负责触发和过滤。"
             return [
@@ -493,14 +516,20 @@ class DirectionResolutionEngine:
                     explanation="高周期方向与日线/4H 战术方向相反，不能平均成中性。",
                     resolution=resolution,
                     affected_horizons=["strategic", "tactical", "execution"],
-                    involved_signals=[s.as_dict() for s in signals if s.horizon in {"strategic", "tactical"}],
+                    involved_signals=[
+                        s.as_dict() for s in signals if s.horizon in {"strategic", "tactical"}
+                    ],
                 )
             ]
         return []
 
     @staticmethod
     def _position_cap(strategic: str, tactical: str) -> str:
-        if strategic in {"LONG", "SHORT"} and tactical in {"LONG", "SHORT"} and strategic != tactical:
+        if (
+            strategic in {"LONG", "SHORT"}
+            and tactical in {"LONG", "SHORT"}
+            and strategic != tactical
+        ):
             return "reduced"
         if tactical in {"LONG", "SHORT"}:
             return "standard"
@@ -519,7 +548,9 @@ class DirectionResolutionEngine:
         return "RANGE_NO_EDGE"
 
     @staticmethod
-    def _actions(strategic: str, tactical: str, execution: str, position_cap: str) -> tuple[list[str], list[str]]:
+    def _actions(
+        strategic: str, tactical: str, execution: str, position_cap: str
+    ) -> tuple[list[str], list[str]]:
         allowed: list[str] = []
         blocked: list[str] = []
         if position_cap == "observe":
@@ -569,7 +600,16 @@ class DirectionResolutionEngine:
             isolated_by_module.setdefault(signal.module, []).append(signal)
         now = datetime.now(timezone.utc)
         cards: list[OperationCard] = []
-        for module in ("macro", "capital_flow", "technical", "derivatives", "onchain", "price_structure", "event", "data"):
+        for module in (
+            "macro",
+            "capital_flow",
+            "technical",
+            "derivatives",
+            "onchain",
+            "price_structure",
+            "event",
+            "data",
+        ):
             items = [s for s in signals if s.module == module]
             proxy_items = isolated_by_module.get(module, [])
             if not items and not proxy_items:
@@ -616,7 +656,9 @@ class DirectionResolutionEngine:
                     permission_effect=permission_effect(action_effect),
                     position_effect=position_effect(action_effect),
                     next_check=next_check_for_module(module, action_effect),
-                    next_check_at_iso=_next_close_iso(now, _MODULE_CHECK_TIMEFRAME.get(module, "4h")),
+                    next_check_at_iso=_next_close_iso(
+                        now, _MODULE_CHECK_TIMEFRAME.get(module, "4h")
+                    ),
                     confidence=confidence,
                     source_modules=sorted({s.source_module or s.module for s in items}),
                     evidence=evidence,
@@ -659,7 +701,14 @@ class DirectionResolutionEngine:
         return "observe"
 
     @staticmethod
-    def _governance_cards(strategic: str, tactical: str, execution: str, position_cap: str, allowed: list[str], blocked: list[str]) -> list[GovernanceCard]:
+    def _governance_cards(
+        strategic: str,
+        tactical: str,
+        execution: str,
+        position_cap: str,
+        allowed: list[str],
+        blocked: list[str],
+    ) -> list[GovernanceCard]:
         upgrade = [
             "1H 连续收盘确认触发方向，且 15M 回踩不快速失效。",
             "4H 收盘确认关键结构位后，战术计划才升级。",
@@ -671,9 +720,13 @@ class DirectionResolutionEngine:
             "宏观事件或核心数据缺失触发门禁，暂停新开仓。",
         ]
         if tactical == "SHORT":
-            tactical_instruction = "1d/4h 偏空，等待反抽失败或关键支撑跌破；低周期反弹只能作为过滤，不能改写日线方向。"
+            tactical_instruction = (
+                "1d/4h 偏空，等待反抽失败或关键支撑跌破；低周期反弹只能作为过滤，不能改写日线方向。"
+            )
         elif tactical == "LONG":
-            tactical_instruction = "1d/4h 偏多，等待突破回踩或支撑反转；低周期回落只能作为触发过滤，不能改写日线方向。"
+            tactical_instruction = (
+                "1d/4h 偏多，等待突破回踩或支撑反转；低周期回落只能作为触发过滤，不能改写日线方向。"
+            )
         else:
             tactical_instruction = "1d/4h 未形成战术优势，等待关键结构位确认。"
         return [
@@ -728,29 +781,88 @@ def derivatives_subsignals_from_features(
     funding_state = str(features.get("funding_state") or "").lower()
     if funding_state in {"positive_hot", "funding_positive_hot", "long_crowded"}:
         signals.append(
-            ModuleSignal("derivatives", "funding_rate", "tactical", "4h", "NEUTRAL", "crowding", "downgrade", asset_lens, 45, 70, "fresh", "Funding is positive-hot: long crowding risk, not a long confirmation.", "btc_derivatives", "DerivativesRegimeEngine", instrument_id=instrument_id, asset_scope=asset_scope)
+            ModuleSignal(
+                "derivatives",
+                "funding_rate",
+                "tactical",
+                "4h",
+                "NEUTRAL",
+                "crowding",
+                "downgrade",
+                asset_lens,
+                45,
+                70,
+                "fresh",
+                "Funding is positive-hot: long crowding risk, not a long confirmation.",
+                "btc_derivatives",
+                "DerivativesRegimeEngine",
+                instrument_id=instrument_id,
+                asset_scope=asset_scope,
+            )
         )
     elif funding_state in {"negative_hot", "funding_negative_hot", "short_crowded"}:
         signals.append(
-            ModuleSignal("derivatives", "funding_rate", "tactical", "4h", "NEUTRAL", "crowding", "downgrade", asset_lens, 45, 70, "fresh", "Funding is negative-hot: short crowding and squeeze risk, not a short confirmation.", "btc_derivatives", "DerivativesRegimeEngine", instrument_id=instrument_id, asset_scope=asset_scope)
+            ModuleSignal(
+                "derivatives",
+                "funding_rate",
+                "tactical",
+                "4h",
+                "NEUTRAL",
+                "crowding",
+                "downgrade",
+                asset_lens,
+                45,
+                70,
+                "fresh",
+                "Funding is negative-hot: short crowding and squeeze risk, not a short confirmation.",
+                "btc_derivatives",
+                "DerivativesRegimeEngine",
+                instrument_id=instrument_id,
+                asset_scope=asset_scope,
+            )
         )
 
     oi_state = str(features.get("oi_state") or features.get("price_oi_state") or "").lower()
     oi_map = {
-        "buildup_long": ("LONG", "Price rises with OI expansion; derivatives confirm long continuation."),
-        "price_up_oi_up": ("LONG", "Price rises with OI expansion; derivatives confirm long continuation."),
-        "buildup_short": ("SHORT", "Price falls with OI expansion; derivatives confirm short pressure."),
-        "price_down_oi_up": ("SHORT", "Price falls with OI expansion; derivatives confirm short pressure."),
-        "long_unwind": ("SHORT", "Price falls with OI contraction; long deleveraging downgrades long quality."),
-        "price_down_oi_down": ("SHORT", "Price falls with OI contraction; long deleveraging downgrades long quality."),
-        "short_covering": ("LONG", "Price rises with OI contraction; short covering is rebound support, not trend confirmation."),
-        "price_up_oi_down": ("LONG", "Price rises with OI contraction; short covering is rebound support, not trend confirmation."),
+        "buildup_long": (
+            "LONG",
+            "Price rises with OI expansion; derivatives confirm long continuation.",
+        ),
+        "price_up_oi_up": (
+            "LONG",
+            "Price rises with OI expansion; derivatives confirm long continuation.",
+        ),
+        "buildup_short": (
+            "SHORT",
+            "Price falls with OI expansion; derivatives confirm short pressure.",
+        ),
+        "price_down_oi_up": (
+            "SHORT",
+            "Price falls with OI expansion; derivatives confirm short pressure.",
+        ),
+        "long_unwind": (
+            "SHORT",
+            "Price falls with OI contraction; long deleveraging downgrades long quality.",
+        ),
+        "price_down_oi_down": (
+            "SHORT",
+            "Price falls with OI contraction; long deleveraging downgrades long quality.",
+        ),
+        "short_covering": (
+            "LONG",
+            "Price rises with OI contraction; short covering is rebound support, not trend confirmation.",
+        ),
+        "price_up_oi_down": (
+            "LONG",
+            "Price rises with OI contraction; short covering is rebound support, not trend confirmation.",
+        ),
     }
     if oi_state in oi_map:
         direction, reason = oi_map[oi_state]
         effect = (
             "confirm"
-            if oi_state in {
+            if oi_state
+            in {
                 "buildup_long",
                 "buildup_short",
                 "price_up_oi_up",
@@ -758,7 +870,26 @@ def derivatives_subsignals_from_features(
             }
             else "downgrade"
         )
-        signals.append(ModuleSignal("derivatives", "open_interest", "tactical", "4h", direction, "derivatives_confirmation", effect, asset_lens, 64, 72, "fresh", reason, "btc_derivatives", "DerivativesRegimeEngine", instrument_id=instrument_id, asset_scope=asset_scope))
+        signals.append(
+            ModuleSignal(
+                "derivatives",
+                "open_interest",
+                "tactical",
+                "4h",
+                direction,
+                "derivatives_confirmation",
+                effect,
+                asset_lens,
+                64,
+                72,
+                "fresh",
+                reason,
+                "btc_derivatives",
+                "DerivativesRegimeEngine",
+                instrument_id=instrument_id,
+                asset_scope=asset_scope,
+            )
+        )
 
     skew_state = str(features.get("skew_state") or "").lower()
     if skew_state in {"call_skew_high", "put_skew_high"}:
@@ -789,10 +920,14 @@ def derivatives_subsignals_from_features(
             )
         )
 
-    ratios = features.get("put_call_ratios") if isinstance(features.get("put_call_ratios"), Mapping) else {}
-    put_call_oi = first_float(ratios.get("put_call_oi_ratio"))
+    ratios = (
+        features.get("put_call_ratios")
+        if isinstance(features.get("put_call_ratios"), Mapping)
+        else {}
+    )
+    put_call_oi = verified_pcr_value(ratios)
     if put_call_oi is not None:
-        direction = "SHORT" if put_call_oi >= 1.2 else "LONG" if put_call_oi <= 0.8 else "NEUTRAL"
+        direction = pcr_direction(put_call_oi)
         signals.append(
             ModuleSignal(
                 "derivatives",
@@ -815,6 +950,7 @@ def derivatives_subsignals_from_features(
                     "transform": "asymmetric_ratio_band",
                     "signal_family": "options_sentiment",
                     "observed_at": str(features.get("data_timestamp") or ""),
+                    "option_aggregate": deepcopy(ratios),
                 },
             )
         )
@@ -877,7 +1013,11 @@ def derivatives_subsignals_from_features(
             )
         )
 
-    axis = features.get("key_levels_axis") if isinstance(features.get("key_levels_axis"), Mapping) else {}
+    axis = (
+        features.get("key_levels_axis")
+        if isinstance(features.get("key_levels_axis"), Mapping)
+        else {}
+    )
     for key, aliases in {
         "call_wall": ("call_wall", "call_wall_strike"),
         "put_wall": ("put_wall", "put_wall_strike"),
@@ -909,6 +1049,9 @@ def derivatives_subsignals_from_features(
                     asset_scope=asset_scope,
                 )
             )
+    if features.get("input_state_contract_version") == CONTEXT_INPUT_VERSION:
+        for signal in signals:
+            signal.metadata["context_input_contract_version"] = CONTEXT_INPUT_VERSION
     return [signal.normalized() for signal in signals]
 
 
@@ -938,7 +1081,9 @@ def coerce_signal(item: ModuleSignal | Mapping[str, Any]) -> ModuleSignal:
     ).normalized()
 
 
-def module_trading_meaning(module: str, direction: str, effect: str, items: Sequence[ModuleSignal]) -> str:
+def module_trading_meaning(
+    module: str, direction: str, effect: str, items: Sequence[ModuleSignal]
+) -> str:
     if module == "technical":
         if effect == "downgrade":
             return "技术指标处于极值或高波动区，只降低执行质量，不直接反向开仓。"
@@ -1036,7 +1181,12 @@ def effective_weight(signal: ModuleSignal) -> float:
         role_factor = min(role_factor, 0.3)
     if effect == "downgrade":
         role_factor = min(role_factor, 0.45)
-    return signal.score * (signal.confidence / 100.0) * FRESHNESS_FACTORS.get(signal.freshness, 0.35) * role_factor
+    return (
+        signal.score
+        * (signal.confidence / 100.0)
+        * FRESHNESS_FACTORS.get(signal.freshness, 0.35)
+        * role_factor
+    )
 
 
 def grouped_effective_weight(
@@ -1048,12 +1198,9 @@ def grouped_effective_weight(
         if signal.direction != direction:
             continue
         family = str(
-            signal.metadata.get("signal_family")
-            or f"{signal.module}:{signal.signal_role}"
+            signal.metadata.get("signal_family") or f"{signal.module}:{signal.signal_role}"
         )
-        groups[family] = min(
-            family_cap, groups.get(family, 0.0) + effective_weight(signal)
-        )
+        groups[family] = min(family_cap, groups.get(family, 0.0) + effective_weight(signal))
     return sum(groups.values())
 
 
@@ -1081,7 +1228,15 @@ def normalize_horizon(value: str) -> str:
 
 def normalize_direction(value: str) -> str:
     direction = str(value or "NEUTRAL").upper()
-    if direction in {"LONG", "SHORT", "NEUTRAL", "WAIT", "WAIT_LONG_TRIGGER", "WAIT_SHORT_TRIGGER", "BLOCK"}:
+    if direction in {
+        "LONG",
+        "SHORT",
+        "NEUTRAL",
+        "WAIT",
+        "WAIT_LONG_TRIGGER",
+        "WAIT_SHORT_TRIGGER",
+        "BLOCK",
+    }:
         return direction
     if direction in {"BULLISH", "SUPPORTIVE"}:
         return "LONG"

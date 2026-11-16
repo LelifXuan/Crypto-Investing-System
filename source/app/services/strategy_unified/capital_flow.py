@@ -38,9 +38,7 @@ class CapitalFlowEngine:
         onchain_metrics = as_mapping(get_value(onchain, "metrics"))
         flows = as_mapping(get_value(onchain, "capital_flow_inputs"))
         flow_bias = str(
-            market_data.get("flow_bias")
-            or market_data.get("capital_flow_bias")
-            or "unknown"
+            market_data.get("flow_bias") or market_data.get("capital_flow_bias") or "unknown"
         )
         state, bias, score = "DATA_INSUFFICIENT", "NEUTRAL", 0.0
         human_lines: list[str] = []
@@ -80,10 +78,15 @@ class CapitalFlowEngine:
                     f"稳定币市值 {window} 变化 {stablecoin_delta:.2f}%，未越过 ±{threshold}% 流向门槛。"
                 )
             structured = True
-        elif dex_volume.usable and dex_delta is not None and (
-            dex_delta >= _DEX_EXPANSION_THRESHOLD_PCT[
-                "7d" if flows.get("dex_volume_change_7d_pct") is not None else "1d"
-            ]
+        elif (
+            dex_volume.usable
+            and dex_delta is not None
+            and (
+                dex_delta
+                >= _DEX_EXPANSION_THRESHOLD_PCT[
+                    "7d" if flows.get("dex_volume_change_7d_pct") is not None else "1d"
+                ]
+            )
         ):
             state, bias, score = "CAPITAL_INFLOW", "LONG", 55.0
             human_lines.append(
@@ -104,12 +107,16 @@ class CapitalFlowEngine:
                     human_lines.append(
                         f"{label}观测不可用（{reading.unusable_reason}），已从方向判断剔除。"
                     )
-                elif reading.value is not None and stablecoin_delta is None and label == "稳定币市值":
+                elif (
+                    reading.value is not None and stablecoin_delta is None and label == "稳定币市值"
+                ):
                     human_lines.append(
                         f"{label}仅有总量水平 {reading.value:.0f}，缺少变化量样本，不构成流向证据。"
                     )
 
-        freshness = str(as_mapping(get_value(primary, "cache_meta")).get("cache_state") or "unknown")
+        freshness = str(
+            as_mapping(get_value(primary, "cache_meta")).get("cache_state") or "unknown"
+        )
         confidence = evidence_confidence(
             freshness=freshness,
             consistency=1.0 if structured else 0.3,

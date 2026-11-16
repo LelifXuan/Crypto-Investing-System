@@ -6,6 +6,7 @@ function isRoutineEvent(item) {
 export function renderEventWatch(model, helpers) {
   const { escapeHtml, formatDateTime } = helpers;
   const items = (model.event_watch || []).filter((item) => !isRoutineEvent(item));
+  if (!items.length) return "";
   const cards = items.map((item) => `
     <article class="strategy-v2-card">
       <p class="eyebrow">${escapeHtml(item.timeframe || "EVENT")}</p>

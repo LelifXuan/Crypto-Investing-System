@@ -119,7 +119,12 @@ class StrategyHotPathService:
 
             if state is CacheState.FRESH:
                 payload = _attach_cache_metadata(
-                    entry.payload, state, age, None, entry, self._policy,
+                    entry.payload,
+                    state,
+                    age,
+                    None,
+                    entry,
+                    self._policy,
                 )
                 self._metrics.increment("strategy_cache_hit_total")
                 return StrategyServeResult(state, payload, None)

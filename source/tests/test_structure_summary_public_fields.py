@@ -15,8 +15,12 @@ def test_internal_weight_template_is_not_rendered() -> None:
     assert "overall.weight_template" not in block
 
 
-def test_market_state_occupies_the_full_metric_row() -> None:
-    assert 'class="metric-box structure-market-state"' in PAGE
-    assert """body[data-page="market-structure"] .structure-summary-metrics .structure-market-state {
-  grid-column: 1 / -1;
-}""" in EDITORIAL
+def test_generic_market_state_is_replaced_with_visible_group_evidence() -> None:
+    start = PAGE.index("function renderSummary(")
+    end = PAGE.index("\nfunction ", start + 1)
+    block = PAGE[start:end]
+    assert "structure-market-state" not in block
+    assert "structure-summary-overall" not in block
+    assert 'class="structure-systems-evidence"' in block
+    assert "<details" not in block
+    assert "mainShape?.explanation?.evidence" in block

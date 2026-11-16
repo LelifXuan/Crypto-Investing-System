@@ -29,7 +29,10 @@ class MultiTimeframeStructureEngine:
         contexts: Mapping[str, Any],
         bundles: Mapping[str, Mapping[str, Any]],
     ) -> list[TimeframeNode]:
-        return [self._node(spec, contexts.get(spec.logical), bundles.get(spec.logical) or {}) for spec in TIMEFRAME_SPECS]
+        return [
+            self._node(spec, contexts.get(spec.logical), bundles.get(spec.logical) or {})
+            for spec in TIMEFRAME_SPECS
+        ]
 
     def _node(self, spec, context: Any, bundle: Mapping[str, Any]) -> TimeframeNode:  # noqa: ANN001
         decision = as_mapping(bundle.get("decision"))
@@ -51,7 +54,11 @@ class MultiTimeframeStructureEngine:
             nested(context, "structure_features", "key_resistance"),
             max(entry_zone) if entry_zone else None,
         )
-        state = str(decision.get("strategy_state") or nested(context, "structure_features", "structure_state") or "UNKNOWN")
+        state = str(
+            decision.get("strategy_state")
+            or nested(context, "structure_features", "structure_state")
+            or "UNKNOWN"
+        )
         freshness = freshness_from_context(context, bundle)
         source_modules = self._source_modules(context, decision, bundle)
         confidence = self._node_confidence(
@@ -121,7 +128,9 @@ class MultiTimeframeStructureEngine:
             return "BULLISH"
         if direction == "SHORT":
             return "BEARISH"
-        return "DATA_UNAVAILABLE" if normalized in {"", "UNKNOWN", "CONTEXT_MISSING"} else "TRANSITION"
+        return (
+            "DATA_UNAVAILABLE" if normalized in {"", "UNKNOWN", "CONTEXT_MISSING"} else "TRANSITION"
+        )
 
     @staticmethod
     def _evidence(
@@ -142,7 +151,9 @@ class MultiTimeframeStructureEngine:
         return evidence[:6]
 
     @staticmethod
-    def _source_modules(context: Any, decision: Mapping[str, Any], bundle: Mapping[str, Any]) -> list[str]:
+    def _source_modules(
+        context: Any, decision: Mapping[str, Any], bundle: Mapping[str, Any]
+    ) -> list[str]:
         modules = list(bundle.get("source_modules") or decision.get("source_modules") or [])
         if not modules:
             modules.append("StrategySignalService")
