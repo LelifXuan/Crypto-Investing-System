@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.etf_simulation import Money
+
 
 class AShareEtfCatalogItem(BaseModel):
     code: str
@@ -29,15 +31,18 @@ class AShareEtfQuoteRead(BaseModel):
     market: str
     secid: str
     source_name: str | None = None
-    last_price: float | None = None
+    # Prices / turnover / volume are money-and-quantity facts: Decimal
+    # end-to-end (JSON output is fixed-point decimal text). Percentage and
+    # ratio displays below stay float — they are dimensionless statistics.
+    last_price: Money | None = None
     change_pct: float | None = None
-    change_amount: float | None = None
-    volume: float | None = None
-    amount: float | None = None
-    high: float | None = None
-    low: float | None = None
-    open: float | None = None
-    prev_close: float | None = None
+    change_amount: Money | None = None
+    volume: Money | None = None
+    amount: Money | None = None
+    high: Money | None = None
+    low: Money | None = None
+    open: Money | None = None
+    prev_close: Money | None = None
     turnover_rate: float | None = None
     volume_ratio: float | None = None
     quote_time: datetime | None = None

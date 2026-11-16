@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.etf_simulation import EtfHistorySourceRead
+from app.schemas.etf_simulation import EtfHistorySourceRead, Money
 
 
 class EtfEquityCurvePosition(BaseModel):
@@ -27,7 +27,7 @@ class EtfEquityCurvePosition(BaseModel):
     )
     code: str | None = Field(None, description="Six-digit code matching the symbol")
     shares: int = Field(..., ge=0)
-    cost_price: Decimal | None = None
+    cost_price: Money | None = None
 
 
 class EtfEquityCurveRequest(BaseModel):
@@ -36,23 +36,23 @@ class EtfEquityCurveRequest(BaseModel):
     from_date: date | None = Field(None, description="Window start; defaults to 5 years back")
     to_date: date | None = Field(None, description="Window end; defaults to today")
     positions: list[EtfEquityCurvePosition] = Field(default_factory=list)
-    cash: Decimal = Field(Decimal("0"), ge=Decimal("0"))
+    cash: Money = Field(Decimal("0"), ge=Decimal("0"))
 
 
 class EtfEquityCurveSummary(BaseModel):
     """Aggregate stats over the requested window."""
 
-    current_total_value: Decimal
-    starting_total_value: Decimal
-    peak_total_value: Decimal
-    trough_total_value: Decimal
-    max_drawdown_pct: Decimal  # peak → trough drawdown as negative pct
-    drawdown_peak_value: Decimal | None = Field(None, description="最大回撤发生前的峰值")
-    drawdown_trough_value: Decimal | None = Field(None, description="该峰值之后的回撤谷值")
+    current_total_value: Money
+    starting_total_value: Money
+    peak_total_value: Money
+    trough_total_value: Money
+    max_drawdown_pct: Money  # peak → trough drawdown as negative pct
+    drawdown_peak_value: Money | None = Field(None, description="最大回撤发生前的峰值")
+    drawdown_trough_value: Money | None = Field(None, description="该峰值之后的回撤谷值")
     drawdown_peak_date: date | None = None
     drawdown_trough_date: date | None = None
-    total_return_pct: Decimal  # (current - starting) / starting
-    cumulative_cost: Decimal  # starting market value (cash + Σ shares × cost)
+    total_return_pct: Money  # (current - starting) / starting
+    cumulative_cost: Money  # starting market value (cash + Σ shares × cost)
     days_observed: int
 
 
@@ -89,8 +89,10 @@ class EtfEquityCurveResponse(BaseModel):
     from_date: date
     to_date: date
     labels: list[date] = Field(default_factory=list)
-    total_value: list[Decimal] = Field(default_factory=list)
-    per_symbol: dict[str, list[Decimal | None]] = Field(default_factory=dict)
+    # Series values are money: list/dict members serialize through ``Money``
+    # so every JSON value is fixed-point decimal text (``None`` stays null).
+    total_value: list[Money] = Field(default_factory=list)
+    per_symbol: dict[str, list[Money | None]] = Field(default_factory=dict)
     summary: EtfEquityCurveSummary
     meta: EtfEquityCurveMeta
     warnings: list[str] = Field(default_factory=list)

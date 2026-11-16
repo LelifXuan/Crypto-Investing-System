@@ -120,8 +120,9 @@ class ETFDefinition:
     name: str
     bucket: Literal["HALO", "CASHFLOW"]
     role: str
-    # HALO-internal weight; cashflow is funded by contribution ratio instead.
-    target_weight: float | None
+    # HALO-internal weight (Decimal config value — it scales into money
+    # target values); cashflow is funded by contribution ratio instead.
+    target_weight: Decimal | None
 
 
 ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
@@ -131,7 +132,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "电信ETF",
         "HALO",
         "防御红利 / 数字基础设施",
-        float(DEFAULT_TARGET_WEIGHTS["563010"]),
+        DEFAULT_TARGET_WEIGHTS["563010"],
     ),
     ETFDefinition(
         "512660.SH",
@@ -139,7 +140,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "军工ETF",
         "HALO",
         "事件驱动 / 高弹性进攻",
-        float(DEFAULT_TARGET_WEIGHTS["512660"]),
+        DEFAULT_TARGET_WEIGHTS["512660"],
     ),
     ETFDefinition(
         "516950.SH",
@@ -147,7 +148,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "基建ETF",
         "HALO",
         "稳增长 / 政策驱动",
-        float(DEFAULT_TARGET_WEIGHTS["516950"]),
+        DEFAULT_TARGET_WEIGHTS["516950"],
     ),
     ETFDefinition(
         "512400.SH",
@@ -155,7 +156,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "有色金属ETF",
         "HALO",
         "资源周期 / 高波动进攻",
-        float(DEFAULT_TARGET_WEIGHTS["512400"]),
+        DEFAULT_TARGET_WEIGHTS["512400"],
     ),
     ETFDefinition(
         "159930.SZ",
@@ -163,7 +164,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "能源ETF",
         "HALO",
         "资源周期 / 红利周期",
-        float(DEFAULT_TARGET_WEIGHTS["159930"]),
+        DEFAULT_TARGET_WEIGHTS["159930"],
     ),
     ETFDefinition(
         "561560.SH",
@@ -171,7 +172,7 @@ ETF_UNIVERSE: tuple[ETFDefinition, ...] = (
         "电力ETF",
         "HALO",
         "公用事业 / 稳定现金流",
-        float(DEFAULT_TARGET_WEIGHTS["561560"]),
+        DEFAULT_TARGET_WEIGHTS["561560"],
     ),
     ETFDefinition("159201.SZ", "159201", "现金流ETF", "CASHFLOW", "防御底仓 / 现金流因子", None),
 )
@@ -197,12 +198,14 @@ HALO_DEFINITION_BY_SYMBOL: dict[str, ETFDefinition] = {
 }
 
 # The simulator and execution planner share one HALO-internal target map.
-# The optimizer is still float-based; the canonical configuration is Decimal
-# and its conversion here is temporary until the execution contract migrates.
-HALO_TARGET_WEIGHTS: dict[str, float] = {
-    item.symbol: float(DEFAULT_TARGET_WEIGHTS[item.code]) for item in HALO_ROTATION_UNIVERSE
+# Weights are Decimal config values end-to-end: they scale into money target
+# values (weight × portfolio value), so no float conversion happens on the
+# way. Only dimensionless weight DISPLAY (``target_weight``/``before_weight``
+# plan fields) is rounded to float via ``_round_pct`` at the JSON boundary.
+HALO_TARGET_WEIGHTS: dict[str, Decimal] = {
+    item.symbol: DEFAULT_TARGET_WEIGHTS[item.code] for item in HALO_ROTATION_UNIVERSE
 }
-HALO_TARGET_WEIGHTS_DEFAULT: dict[str, float] = dict(HALO_TARGET_WEIGHTS)
+HALO_TARGET_WEIGHTS_DEFAULT: dict[str, Decimal] = dict(HALO_TARGET_WEIGHTS)
 
 
 @dataclass(frozen=True)
@@ -284,11 +287,17 @@ def normalize_etf_symbol(value: str | None) -> str:
 
 
 def _round_money(value: Decimal | str | int | float) -> Decimal:
-    # The estimate settles each order's gross and fee to currency cents.
+    # Rounding rule (舍入规则): money display is quantized to currency cents
+    # with ROUND_HALF_EVEN (banker's rounding) — the exact rule
+    # ``estimate_order`` settles with — so displayed amounts and settled
+    # cash agree to the cent with no reconciliation gap.
     return _decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
 
 
 def _round_pct(value: float) -> float:
+    # Display-only rounding of dimensionless ratios (weights, deviations,
+    # pnl_pct) to 6 decimal places; the +1e-12 absorbs binary-float noise
+    # (0.02 would otherwise print as 0.019999...). Never used in money math.
     return round(float(value) + 1e-12, 6)
 
 
@@ -326,8 +335,20 @@ def _portfolio_value(
     )
 
 
-def _target_cash_weight(target_weights: dict[str, float]) -> float:
-    return max(0.0, 1.0 - sum(target_weights.values()))
+def _weight_float(target_weights: dict[str, Decimal], symbol: str) -> float:
+    """Float view of one target weight for dimensionless deviation display.
+
+    Weights stay ``Decimal`` where they scale into money (target value =
+    weight x portfolio value); only the ratio statistics shown in
+    rows/orders are computed in float.
+    """
+    return float(target_weights.get(symbol, Decimal("0")))
+
+
+def _target_cash_weight(target_weights: dict[str, Decimal]) -> float:
+    # Dimensionless residual weight; computed in Decimal, displayed as float.
+    residual = Decimal("1") - sum(target_weights.values(), Decimal("0"))
+    return float(max(Decimal("0"), residual))
 
 
 def _weights(
@@ -347,11 +368,11 @@ def _deviation_summary(
     positions: list[ETFPosition],
     shares_by_symbol: dict[str, int],
     cash: Decimal,
-    target_weights: dict[str, float],
+    target_weights: dict[str, Decimal],
 ) -> dict[str, float]:
     weights = _weights(positions, shares_by_symbol, cash)
     deviations = [
-        weights[position.symbol] - target_weights.get(position.symbol, 0.0)
+        weights[position.symbol] - _weight_float(target_weights, position.symbol)
         for position in positions
     ]
     total = _portfolio_value(positions, shares_by_symbol, cash)
@@ -371,7 +392,7 @@ def _objective(
     turnover_amount: Decimal,
     trade_count: int,
     config: RebalanceConfig,
-    target_weights: dict[str, float],
+    target_weights: dict[str, Decimal],
 ) -> float:
     summary = _deviation_summary(positions, shares_by_symbol, cash, target_weights)
     total = _portfolio_value(positions, shares_by_symbol, cash)
@@ -415,6 +436,8 @@ def _max_affordable_buy_lots(
     gross_per_lot = config.lot_size * price
     # One visible order pays its minimum commission once. Find the largest
     # aggregate order affordable with the existing order cost and remaining cash.
+    # Every probe settles in cents through _buy_cash_cost, so the affordability
+    # boundary is exact Decimal comparison — no float slop at the last lot.
     low = prior_order_shares // config.lot_size
     high = max(
         low,
@@ -437,7 +460,7 @@ def _candidate_buy_sizes(
     cash: Decimal,
     positions: list[ETFPosition],
     config: RebalanceConfig,
-    target_weights: dict[str, float],
+    target_weights: dict[str, Decimal],
     *,
     prior_order_shares: int = 0,
 ) -> list[int]:
@@ -451,7 +474,8 @@ def _candidate_buy_sizes(
         return []
     total = _portfolio_value(positions, shares, cash)
     current_value = shares[position.symbol] * position.current_price
-    target_value = _decimal(target_weights.get(position.symbol, 0.0)) * total
+    # Money target value: Decimal weight x Decimal portfolio value.
+    target_value = _decimal(target_weights.get(position.symbol, Decimal("0"))) * total
     gap_value = max(Decimal("0"), target_value - current_value)
     if gap_value <= 0:
         gap_lots = 1
@@ -485,7 +509,7 @@ def _candidate_sell_sizes(
     cash: Decimal,
     positions: list[ETFPosition],
     config: RebalanceConfig,
-    target_weights: dict[str, float],
+    target_weights: dict[str, Decimal],
     *,
     prior_order_shares: int = 0,
 ) -> list[int]:
@@ -495,7 +519,8 @@ def _candidate_sell_sizes(
         return []
     total = _portfolio_value(positions, shares, cash)
     current_value = held * position.current_price
-    target_value = _decimal(target_weights.get(position.symbol, 0.0)) * total
+    # Money target value: Decimal weight x Decimal portfolio value.
+    target_value = _decimal(target_weights.get(position.symbol, Decimal("0"))) * total
     excess_value = max(Decimal("0"), current_value - target_value)
     if excess_value <= 0:
         gap_lots = 1
@@ -520,12 +545,14 @@ def _candidate_actions(
     initial_shares: dict[str, int],
     cash: Decimal,
     config: RebalanceConfig,
-    target_weights: dict[str, float],
+    target_weights: dict[str, Decimal],
 ) -> list[CandidateAction]:
     current_weights = _weights(positions, shares, cash)
     candidates: list[CandidateAction] = []
     for position in positions:
-        before_dev = current_weights[position.symbol] - target_weights.get(position.symbol, 0.0)
+        before_dev = current_weights[position.symbol] - _weight_float(
+            target_weights, position.symbol
+        )
         net_order = shares[position.symbol] - initial_shares[position.symbol]
 
         if before_dev <= config.tolerance_pct and net_order >= 0:
@@ -660,30 +687,35 @@ def validate_halo_positions(positions: list[ETFPosition]) -> list[ETFPosition]:
     )
 
 
+@_financial_precision
 def normalize_halo_target_weights(
-    weights: dict[str, float] | None,
-) -> dict[str, float]:
-    """Normalize HALO-internal target weights to sum to 1.0.
+    weights: dict[str, Decimal | float | int | str] | None,
+) -> dict[str, Decimal]:
+    """Normalize HALO-internal target weights to sum to 1.0 as ``Decimal``.
 
-    Rejects 159201.SZ and any non-HALO symbol. Returns a copy of
+    Weights scale into money target values (weight x portfolio value), so
+    they are kept as ``Decimal`` end-to-end; JSON numeric literals are
+    coerced through ``_decimal`` and the rescale divides in a 64-digit
+    context. Rejects 159201.SZ and any non-HALO symbol. Returns a copy of
     HALO_TARGET_WEIGHTS_DEFAULT when input is None.
     """
     if weights is None:
         return dict(HALO_TARGET_WEIGHTS_DEFAULT)
-    out: dict[str, float] = {}
+    out: dict[str, Decimal] = {}
     for sym, weight in weights.items():
         symbol = normalize_etf_symbol(sym)
         if symbol == CASHFLOW_SYMBOL:
             raise ValueError("cashflow_etf_not_allowed_in_halo_target_weights")
         if symbol not in HALO_SYMBOLS:
             raise ValueError(f"not_halo_etf:{symbol}")
-        if weight < 0:
+        value = _decimal(weight)
+        if value < 0:
             raise ValueError(f"negative_target_weight:{symbol}")
-        out[symbol] = float(weight)
+        out[symbol] = value
     missing = HALO_SYMBOLS - set(out)
     if missing:
         raise ValueError(f"missing_halo_target_weights:{','.join(sorted(missing))}")
-    total = sum(out.values())
+    total = sum(out.values(), Decimal("0"))
     if total <= 0:
         raise ValueError("target_weight_sum_must_be_positive")
     return {symbol: value / total for symbol, value in out.items()}
@@ -725,7 +757,7 @@ def _hold_reason(position: ETFPosition, after_dev: float, config: RebalanceConfi
 def optimize_etf_rebalance(
     positions: list[ETFPosition],
     config: RebalanceConfig,
-    target_weights: dict[str, float] | None = None,
+    target_weights: dict[str, Decimal | float | int | str] | None = None,
 ) -> dict[str, Any]:
     """Optimize the HALO-sleeve rebalance.
 
@@ -733,6 +765,14 @@ def optimize_etf_rebalance(
     (159201.SZ) must be filtered out by the API layer before reaching here.
     The ``target_weights`` argument is normalized to sum 1.0 within the HALO
     sleeve; when omitted, ``HALO_TARGET_WEIGHTS_DEFAULT`` is used.
+
+    Money conservation (金额守恒): every candidate action settles through
+    ``estimate_order`` at cent precision and cash only moves by that
+    settlement, so at all times
+    ``cash_to_invest + Σ sell settlements = Σ buy settlements + cash_left``
+    and ``after_total_value = before_total_value − Σ(fee + slippage)``.
+    Shares only move in whole lots (``lot_size``); displayed amounts are the
+    settled amounts (``_round_money`` is a no-op on already-cent values).
     """
     _validate_config(config)
     halo_positions = validate_halo_positions(positions)
@@ -805,7 +845,8 @@ def optimize_etf_rebalance(
     rows: list[dict[str, Any]] = []
     for position in items:
         definition = position.definition
-        target_w = halo_targets[position.symbol]
+        # Dimensionless display weights: float view of the Decimal target.
+        target_w = _weight_float(halo_targets, position.symbol)
         before_w = before_weights[position.symbol]
         after_w = after_weights[position.symbol]
         before_dev = before_w - target_w

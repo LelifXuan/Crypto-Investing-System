@@ -6,6 +6,8 @@ six HALO ETFs and treats 159201.SZ Cashflow ETF as monthly DCA display-only.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -158,7 +160,8 @@ def test_validate_halo_positions_rejects_extra_symbol() -> None:
 def test_normalize_halo_target_weights_default_none() -> None:
     weights = normalize_halo_target_weights(None)
     assert weights == HALO_TARGET_WEIGHTS_DEFAULT
-    assert abs(sum(weights.values()) - 1.0) < 1e-9
+    # Weights are Decimal config values: the rescale sums to exactly 1.
+    assert sum(weights.values()) == Decimal("1")
 
 
 def test_normalize_halo_target_weights_rescales_to_one() -> None:
@@ -171,8 +174,9 @@ def test_normalize_halo_target_weights_rescales_to_one() -> None:
         "561560.SH": 20.0,
     }
     weights = normalize_halo_target_weights(raw)
-    assert abs(sum(weights.values()) - 1.0) < 1e-9
-    assert abs(weights["563010.SH"] - 12.0 / 100.0) < 1e-9
+    assert sum(weights.values()) == Decimal("1")
+    assert weights["563010.SH"] == Decimal("0.12")
+    assert all(isinstance(weight, Decimal) for weight in weights.values())
 
 
 def test_normalize_halo_target_weights_rejects_cashflow() -> None:

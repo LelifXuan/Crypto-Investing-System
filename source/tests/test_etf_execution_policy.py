@@ -67,8 +67,10 @@ def test_review_uses_china_date_and_requires_aware_time():
 
 
 def test_execution_targets_are_simulation_targets():
+    # Execution weights are the simulation's canonical Decimal weights —
+    # the two features share one HALO-internal target map, no float copy.
     assert HALO_TARGET_WEIGHTS_DEFAULT == {
-        item.symbol: float(DEFAULT_TARGET_WEIGHTS[item.code]) for item in HALO_ROTATION_UNIVERSE
+        item.symbol: DEFAULT_TARGET_WEIGHTS[item.code] for item in HALO_ROTATION_UNIVERSE
     }
 
 
@@ -87,7 +89,11 @@ def test_api_blocks_sells_and_splits_period_cash(monkeypatch, status):
     assert data["contribution"]["cashflow_shares"] == 100
     assert Decimal(data["contribution"]["cashflow_estimated_total"]) == Decimal("102.00")
     assert Decimal(data["contribution"]["cashflow_cash_left"]) == Decimal("0")
-    assert data["target_weights"] == HALO_TARGET_WEIGHTS_DEFAULT
+    # Response target_weights stay dimensionless display floats (rounded to
+    # 6 dp); the Decimal map is their canonical source.
+    assert data["target_weights"] == {
+        symbol: round(float(weight), 6) for symbol, weight in HALO_TARGET_WEIGHTS_DEFAULT.items()
+    }
 
 
 def test_api_review_can_sell_but_missing_cashflow_price_cannot_buy(monkeypatch):

@@ -33,11 +33,42 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 
 from app.schemas.refresh import RefreshReceipt
+
+# The pattern pydantic-core uses for Decimal text; pinned into the
+# serialization schema so OpenAPI keeps advertising money/price fields as
+# fixed-point decimal strings after the custom serializer below is attached.
+_DECIMAL_TEXT_PATTERN = "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+
+
+def decimal_string(value: Decimal) -> str:
+    """Fixed-point JSON text for a Decimal (never scientific notation).
+
+    ``str(Decimal("1E-7"))`` renders as ``"1E-7"``, which old callers cannot
+    parse as a plain decimal amount. ``format(value, "f")`` always emits
+    fixed-point digits and preserves the stored scale exactly
+    (``Decimal("2.350")`` -> ``"2.350"``, ``Decimal("1.000000000000000001")``
+    -> ``"1.000000000000000001"``). Same convention as gold's
+    ``decimal_string`` / ``Numeric(38,18)`` contract, without stripping
+    trailing zeros so echoed input precision survives round-trips.
+    """
+    return format(value, "f")
+
+
+# Money / price / quantity / fee-rate Decimal fields across the ETF schemas
+# use this alias: JSON output is fixed-point decimal text, JSON input keeps
+# accepting numeric literals (the validation schema is still Decimal's),
+# Python-mode dumps keep Decimal. Dimensionless statistics (weights,
+# percentage displays, scores) stay float on purpose.
+Money = Annotated[
+    Decimal,
+    PlainSerializer(decimal_string, return_type=str, when_used="json"),
+    WithJsonSchema({"type": "string", "pattern": _DECIMAL_TEXT_PATTERN}, mode="serialization"),
+]
 
 # Confirmed target weights from the strategy spec (表1, 定稿 2026-08-06).
 # Research only outputs the final weights; the simulation replays them
@@ -80,13 +111,13 @@ class EtfSimulationParams(BaseModel):
     """
 
     # 资金投入
-    initial_capital: Decimal = Field(
+    initial_capital: Money = Field(
         Decimal("100000"),
         gt=Decimal("0"),
         multiple_of=Decimal("0.01"),
         description="初始建仓资金(一次性,按目标权重建仓)",
     )
-    period_amount: Decimal = Field(
+    period_amount: Money = Field(
         Decimal("5000"),
         ge=Decimal("0"),
         multiple_of=Decimal("0.01"),
@@ -96,7 +127,7 @@ class EtfSimulationParams(BaseModel):
     #   cashflow_amount = period_amount / (cashflow_ratio + 1)
     #   halo_amount     = period_amount − cashflow_amount
     # 现金流部分只买入 159201(现金流ETF),不参与季末调仓、永不卖出。
-    cashflow_ratio: Decimal = Field(
+    cashflow_ratio: Money = Field(
         Decimal("6"),
         gt=Decimal("0"),
         le=Decimal("100"),
@@ -110,17 +141,19 @@ class EtfSimulationParams(BaseModel):
     lot_size: int = Field(100, ge=1, description="每手份额(默认 100 份)")
 
     # 目标权重与带宽
+    # Dimensionless ratios: kept as Decimal config values (they scale into
+    # money target values), serialized through dict values unchanged.
     target_weights: dict[str, Decimal] = Field(
         default_factory=lambda: dict(DEFAULT_TARGET_WEIGHTS),
         description="研究确认的目标权重(表1);合计必须=1",
     )
-    bandwidth_pct: Decimal = Field(
+    bandwidth_pct: Money = Field(
         Decimal("0.20"),
         gt=Decimal("0"),
         le=Decimal("1"),
         description="带宽 = 目标权重 × bandwidth_pct,再与 floor 取大",
     )
-    bandwidth_floor_pp: Decimal = Field(
+    bandwidth_floor_pp: Money = Field(
         Decimal("0.025"),
         gt=Decimal("0"),
         le=Decimal("0.5"),
@@ -128,24 +161,24 @@ class EtfSimulationParams(BaseModel):
     )
 
     # 费用与现金约束
-    commission_rate: Decimal = Field(
+    commission_rate: Money = Field(
         Decimal("0.00025"),
         ge=Decimal("0"),
         le=Decimal("0.01"),
         description="佣金费率(万2.5)",
     )
-    min_commission: Decimal = Field(
+    min_commission: Money = Field(
         Decimal("5"),
         ge=Decimal("0"),
         description="最低佣金(元/笔)",
     )
-    slippage_rate: Decimal = Field(
+    slippage_rate: Money = Field(
         Decimal("0.001"),
         ge=Decimal("0"),
         le=Decimal("0.05"),
         description="滑点:买价×(1+slip),卖价×(1−slip)",
     )
-    min_cash_reserve: Decimal = Field(
+    min_cash_reserve: Money = Field(
         Decimal("0"),
         ge=Decimal("0"),
         description="交易后最低保留现金",
@@ -187,21 +220,21 @@ class EtfSimulationEvent(BaseModel):
     ]
     # Cash added to the account this period (``period_amount``), then
     # spent (partially or fully) on under-allocated ETFs.
-    dca_cash_added: Decimal = Decimal("0")
-    # Per-symbol SHARES bought by the DCA this month (empty = HOLD).
-    dca_trades: dict[str, Decimal] = Field(
-        default_factory=dict
-    )  # symbol -> notional spent (positive = buy)
+    dca_cash_added: Money = Decimal("0")
+    # Per-symbol notional SPENT by the DCA this period (empty = HOLD);
+    # whole-lot share counts are in ``halo_dca`` below. Notional is money:
+    # JSON output goes through ``Money`` so dict values are fixed-point text.
+    dca_trades: dict[str, Money] = Field(default_factory=dict)
     halo_dca: dict[str, int] = Field(default_factory=dict)  # per-symbol shares added
     # Cashflow-ETF (159201) leg of this DCA period: cash booked into the
     # cashflow pool, shares actually bought (whole lots), notional spent.
     # The cashflow leg never rebalances and never sells.
-    cashflow_cash_added: Decimal = Decimal("0")
+    cashflow_cash_added: Money = Decimal("0")
     cashflow_shares_added: int = 0
-    cashflow_notional: Decimal = Decimal("0")
-    rebalance_trades: dict[str, Decimal] = Field(
-        default_factory=dict
-    )  # symbol -> traded notional (positive=buy, negative=sell)
+    cashflow_notional: Money = Decimal("0")
+    # symbol -> traded notional (positive=buy, negative=sell). Money: dict
+    # values serialize as fixed-point decimal text via ``Money``.
+    rebalance_trades: dict[str, Money] = Field(default_factory=dict)
     # Per-symbol rationale for why this ETF was traded. Populated only when
     # ``kind == "quarterly_rebalance"``; left empty otherwise. Schema is
     # ``{symbol: {side, target_weight, current_weight, drift_pct, notional}}``.
@@ -209,79 +242,81 @@ class EtfSimulationEvent(BaseModel):
     trade_rationale: dict[str, dict[str, str]] = Field(default_factory=dict)
     sell_count: int = 0  # number of HALO symbols sold in this event
     buy_count: int = 0  # number of HALO symbols bought in this event
-    friction_cost: Decimal = Decimal("0")  # commissions + slippage this event
+    friction_cost: Money = Decimal("0")  # commissions + slippage this event
     notes: str = ""
 
 
 class EtfSimulationPoint(BaseModel):
     date: date
-    total_value: Decimal
+    total_value: Money
     # Cumulative cash DEPLOYED into the portfolio: initial_capital + every
     # period_amount booked up to this snapshot. NOT the share purchase
     # cost — sells do not reduce it (money already invested).
-    cost_value: Decimal
-    cash_value: Decimal  # uninvested HALO cash (after dca + rebalance settles)
+    cost_value: Money
+    cash_value: Money  # uninvested HALO cash (after dca + rebalance settles)
     per_symbol_shares: dict[str, int]
-    per_symbol_value: dict[str, Decimal]
+    # Per-symbol market value (money) — dict values use ``Money`` so JSON
+    # output is fixed-point decimal text like every other amount.
+    per_symbol_value: dict[str, Money]
     # Cashflow-ETF (159201) sleeve: market value, whole-lot shares + its
     # dedicated cash pool. The sleeve is funded by the cashflow leg of
     # every DCA period (HALO:cashflow = cashflow_ratio:1) and is never
     # rebalanced/sold.
-    cashflow_value: Decimal = Decimal("0")
+    cashflow_value: Money = Decimal("0")
     cashflow_shares: int = 0
-    cashflow_cash_value: Decimal = Decimal("0")
+    cashflow_cash_value: Money = Decimal("0")
     # Buy-and-hold benchmark: total_value of a lump-sum position opened on
     # the FIRST trading day of from_month with the same TOTAL cash
     # (initial_capital + all monthly amounts), allocated at the target
     # weights. After the opening day the position never rebalances, so
     # this curve shows what the user would have earned by skipping DCA
     # entirely and going all-in at the start.
-    lump_sum_value: Decimal = Decimal("0")
+    lump_sum_value: Money = Decimal("0")
     # Cash-on-cash return on invested capital for the DCA strategy at this
     # snapshot: (total_value - cost_value) / cost_value. Zero when
     # cost_value is 0 (the first month-end before the initial build fires)
     # so the line starts cleanly at the origin. Quantised to 4 decimals
     # (0.01% precision) so the chart can plot it directly.
-    return_pct: Decimal = Decimal("0")
+    return_pct: Money = Decimal("0")
     # Cash-on-cash return for the buy-and-hold lump-sum benchmark at this
     # snapshot: (lump_sum_value - lump_sum_total_cash) /
     # lump_sum_total_cash. Zero when the benchmark never opened.
-    lump_sum_return_pct: Decimal = Decimal("0")
+    lump_sum_return_pct: Money = Decimal("0")
 
 
 class EtfSimulationSummary(BaseModel):
-    final_total_value: Decimal
-    final_cost_value: Decimal
-    final_cash_value: Decimal = Decimal("0")
+    final_total_value: Money
+    final_cost_value: Money
+    final_cash_value: Money = Decimal("0")
     # Cashflow-ETF (159201) sleeve at to_date: market value, whole-lot
     # shares, and its dedicated cash pool.
-    final_cashflow_value: Decimal = Decimal("0")
+    final_cashflow_value: Money = Decimal("0")
     final_cashflow_shares: int = 0
-    final_cashflow_cash: Decimal = Decimal("0")
-    peak_total_value: Decimal = Field(
+    final_cashflow_cash: Money = Decimal("0")
+    peak_total_value: Money = Field(
         description="事件快照中包含定投的最高账户权益；不是净值回撤的峰值"
     )
-    trough_total_value: Decimal = Field(
+    trough_total_value: Money = Field(
         description="事件快照中包含定投的最低账户权益；不是净值回撤的谷值"
     )
-    max_drawdown_pct: Decimal | None = Field(
+    max_drawdown_pct: Money | None = Field(
         description="按持仓每日可用价格估值、剔除外部定投入金后的单位净值最大回撤；不可可靠计算时为空"
     )
-    total_return_pct: Decimal
+    total_return_pct: Money
     rebalance_count: int
     # 季末加码次数(quarterly_topup):欠配符号在季末补买至目标权重,无卖出。
     # 与 rebalance_count(必须含卖出的调仓)分离,2026-08-11 方案 A。
     quarterly_topup_count: int = 0
-    cumulative_friction: Decimal
+    cumulative_friction: Money
     months_simulated: int = Field(description="首末观察日期之间跨越的自然月数（含首尾月）")
     # Buy-and-hold benchmark for the same total cash outlay as the DCA
     # strategy (no rebalancing after opening day).
-    lump_sum_final_value: Decimal = Decimal("0")
+    lump_sum_final_value: Money = Decimal("0")
     # DCA strategy outperformance vs the lump-sum benchmark at to_date.
     # Positive means DCA beat buy-and-hold; negative means lump-sum
     # won. Zero when the benchmark never opened (no NAV history at
     # from_month's first trading day).
-    lump_sum_vs_dca_pct: Decimal = Decimal("0")
+    lump_sum_vs_dca_pct: Money = Decimal("0")
 
 
 class EtfHistorySourceRead(BaseModel):
@@ -334,12 +369,12 @@ class EtfSimulationMeta(BaseModel):
     drawdown_status: Literal["complete", "partial", "unavailable"] = "unavailable"
     drawdown_observed_days: int = 0
     drawdown_missing_dates: list[date] = Field(default_factory=list)
-    commission_rate: Decimal | None = None
-    min_commission: Decimal | None = None
-    slippage_rate: Decimal | None = None
+    commission_rate: Money | None = None
+    min_commission: Money | None = None
+    slippage_rate: Money | None = None
     lump_sum_initial_shares: dict[str, int] = Field(default_factory=dict)
-    lump_sum_initial_cash: Decimal | None = None
-    lump_sum_initial_friction: Decimal | None = None
+    lump_sum_initial_cash: Money | None = None
+    lump_sum_initial_friction: Money | None = None
 
 
 class EtfSimulationResponse(BaseModel):
@@ -383,4 +418,6 @@ __all__ = [
     "EtfSimulationRequest",
     "EtfSimulationResponse",
     "EtfSimulationSummary",
+    "Money",
+    "decimal_string",
 ]
