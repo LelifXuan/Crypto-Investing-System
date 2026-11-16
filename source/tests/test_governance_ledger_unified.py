@@ -15,6 +15,7 @@ Background:
 
     This test enforces that contract.
 """
+
 from __future__ import annotations
 
 import re
@@ -41,7 +42,6 @@ PAGES_WITH_GOVERNANCE = (
     ROOT / "app" / "static" / "pages" / "ashare_etf.js",
     ROOT / "app" / "static" / "pages" / "btc_derivatives.js",
     ROOT / "app" / "static" / "pages" / "strategy" / "adapter.js",
-    ROOT / "app" / "static" / "pages" / "monitoring.js",
 )
 
 
@@ -53,9 +53,7 @@ def test_editorial_owns_base_class() -> None:
     css = _read(EDITORIAL)
     # The §13.2 #3 base class must live in editorial.css (the post-token-
     # ownership single source of truth, see test_undeclared_token_visual_regression).
-    assert ".governance-ledger {" in css, (
-        "editorial.css missing .governance-ledger base class"
-    )
+    assert ".governance-ledger {" in css, "editorial.css missing .governance-ledger base class"
     assert ".governance-ledger__head {" in css, "missing .governance-ledger__head"
     assert ".governance-ledger__grid {" in css, "missing .governance-ledger__grid"
     assert ".governance-ledger__item {" in css, "missing .governance-ledger__item"
@@ -64,11 +62,7 @@ def test_editorial_owns_base_class() -> None:
 
 def test_editorial_declares_every_variant_modifier() -> None:
     css = _read(EDITORIAL)
-    missing = [
-        v
-        for v in EXPECTED_VARIANTS
-        if f".governance-ledger--{v}" not in css
-    ]
+    missing = [v for v in EXPECTED_VARIANTS if f".governance-ledger--{v}" not in css]
     assert not missing, f"editorial.css missing variant modifiers: {missing}"
 
 
@@ -90,9 +84,7 @@ def test_editorial_includes_state_to_tone_mapping() -> None:
         pattern = re.compile(
             rf'data-state="{state}"[^}}]*\.governance-ledger__dot',
         )
-        assert pattern.search(css), (
-            f"editorial.css missing data-state=\"{state}\" dot mapping"
-        )
+        assert pattern.search(css), f'editorial.css missing data-state="{state}" dot mapping'
 
 
 def test_styles_drops_per_page_governance_selectors() -> None:
@@ -162,9 +154,7 @@ def test_governance_js_exposes_render_api() -> None:
 def test_governance_js_lists_every_variant_in_config() -> None:
     src = _read(GOVERNANCE_JS)
     missing = [
-        v
-        for v in EXPECTED_VARIANTS
-        if not re.search(rf'^\s*{v}\s*:\s*\{{', src, re.MULTILINE)
+        v for v in EXPECTED_VARIANTS if not re.search(rf"^\s*{v}\s*:\s*\{{", src, re.MULTILINE)
     ]
     assert not missing, f"GOVERNANCE_VARIANTS missing entries: {missing}"
 
@@ -191,7 +181,7 @@ def test_pages_do_not_inline_full_section_template() -> None:
         src = _read(path)
         rel = path.relative_to(ROOT).as_posix()
         assert '<section class="card governance-ledger' not in src, (
-            f"{rel} still inlines a <section class=\"card governance-ledger ...> "
+            f'{rel} still inlines a <section class="card governance-ledger ...> '
             "template; route through renderGovernanceLedger()"
         )
 

@@ -79,9 +79,7 @@ def wait_true(fn, timeout=5.0):
 
 
 def run_once(browser, pid, route, width, height, attempt):
-    page = browser.new_page(
-        viewport={"width": width, "height": height}, reduced_motion="reduce"
-    )
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
     install_strategy_fixture(page)
     page.add_init_script(INIT.replace("%KEY%", f"{KEY}.{pid}"))
     page.goto(f"{BASE}{route}")

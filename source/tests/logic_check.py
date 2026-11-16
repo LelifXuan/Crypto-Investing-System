@@ -1,6 +1,7 @@
 """Pure Playwright interaction logic check.
 2026-09-01. Viewport 2560x1600 per user request.
 """
+
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -40,8 +41,11 @@ with sync_playwright() as p:
     add("1d) refresh button inside .events-feed-card", in_card_r)
 
     toolbar_count = page.locator(".events-context-actions").count()
-    add("1e) no leftover hero .events-context-actions toolbar",
-        toolbar_count == 0, f"count={toolbar_count}")
+    add(
+        "1e) no leftover hero .events-context-actions toolbar",
+        toolbar_count == 0,
+        f"count={toolbar_count}",
+    )
 
     add("1f) translate button visible", btn_t.is_visible())
     add("1g) refresh button visible", btn_r.is_visible())
@@ -54,12 +58,18 @@ with sync_playwright() as p:
             timeout=3000,
         )
         post_text = page.locator("#events-translate-toggle").text_content()
-        add("1h) translate toggle text changes after click",
-            pre_text != post_text, f"'{pre_text}' -> '{post_text}'")
+        add(
+            "1h) translate toggle text changes after click",
+            pre_text != post_text,
+            f"'{pre_text}' -> '{post_text}'",
+        )
     except Exception:
         post_text = page.locator("#events-translate-toggle").text_content()
-        add("1h) translate toggle text changes after click",
-            False, f"'{pre_text}' -> '{post_text}' (timeout)")
+        add(
+            "1h) translate toggle text changes after click",
+            False,
+            f"'{pre_text}' -> '{post_text}' (timeout)",
+        )
 
     pre_btn_text = page.locator("#events-refresh").text_content()
     page.locator("#events-refresh").click()
@@ -70,26 +80,34 @@ with sync_playwright() as p:
         )
         during_btn_text = page.locator("#events-refresh").text_content()
         during_disabled = page.locator("#events-refresh").is_disabled()
-        add("1j) refresh button state changes after click",
+        add(
+            "1j) refresh button state changes after click",
             during_disabled or during_btn_text != pre_btn_text,
-            f"text '{pre_btn_text}' -> '{during_btn_text}', disabled={during_disabled}")
+            f"text '{pre_btn_text}' -> '{during_btn_text}', disabled={during_disabled}",
+        )
     except Exception:
         during_btn_text = page.locator("#events-refresh").text_content()
-        add("1j) refresh button state changes after click",
-            False, f"'{pre_btn_text}' -> '{during_btn_text}' (timeout)")
+        add(
+            "1j) refresh button state changes after click",
+            False,
+            f"'{pre_btn_text}' -> '{during_btn_text}' (timeout)",
+        )
 
     page.wait_for_timeout(8000)
     event_card_count = page.locator(".event-card").count()
-    add("1k) feed has rendered event-cards after refresh",
-        event_card_count > 0, f"count={event_card_count}")
+    add(
+        "1k) feed has rendered event-cards after refresh",
+        event_card_count > 0,
+        f"count={event_card_count}",
+    )
     ctx.close()
 
     print("\n=== CHECK 2: governance ledger items rendered ===")
     FOOTER_PAGES = {
-        "gold-allocation":     ("/gold-allocation-page",  ".governance-ledger--gold"),
-        "ashare-etf":          ("/ashare-etf-page",       ".governance-ledger--ashare_etf"),
-        "btc-derivatives":     ("/btc-derivatives-page",  ".governance-ledger--btc"),
-        "monitoring-overview": ("/monitoring-page",       ".governance-ledger--monitoring"),
+        "gold-allocation": ("/gold-allocation-page", ".governance-ledger--gold"),
+        "ashare-etf": ("/ashare-etf-page", ".governance-ledger--ashare_etf"),
+        "btc-derivatives": ("/btc-derivatives-page", ".governance-ledger--btc"),
+        "monitoring-overview": ("/monitoring-page", ".governance-ledger--monitoring"),
     }
     for name, (route, sel) in FOOTER_PAGES.items():
         ctx = browser.new_context(viewport=VIEWPORT)
@@ -125,15 +143,19 @@ with sync_playwright() as p:
             head_w = head.bounding_box()["width"]
             grid_w = grid.bounding_box()["width"]
             head_ratio = head_w / (head_w + grid_w)
-            add(f"2.{name}) head column is narrow (auto)",
+            add(
+                f"2.{name}) head column is narrow (auto)",
                 head_ratio < 0.5,
-                f"head={head_w:.0f}px grid={grid_w:.0f}px ratio={head_ratio:.2f}")
+                f"head={head_w:.0f}px grid={grid_w:.0f}px ratio={head_ratio:.2f}",
+            )
 
             head_h = head.bounding_box()["height"]
             first_item_h = items.first.bounding_box()["height"]
-            add(f"2.{name}) item height not 2x > head height",
+            add(
+                f"2.{name}) item height not 2x > head height",
                 first_item_h <= head_h * 1.5,
-                f"head={head_h:.0f}px item={first_item_h:.0f}px")
+                f"head={head_h:.0f}px item={first_item_h:.0f}px",
+            )
         ctx.close()
 
     print("\n=== CHECK 3: gold footer has spacing from chart card above ===")
@@ -147,13 +169,18 @@ with sync_playwright() as p:
     chart_box = chart_card.bounding_box()
     footer_box = footer.bounding_box()
     gap = footer_box["y"] - (chart_box["y"] + chart_box["height"])
-    add("3) gold footer has >8px gap above",
+    add(
+        "3) gold footer has >8px gap above",
         gap > 8,
-        f"chart_bottom={chart_box['y']+chart_box['height']:.0f} footer_top={footer_box['y']:.0f} gap={gap:.0f}px")
+        f"chart_bottom={chart_box['y'] + chart_box['height']:.0f} footer_top={footer_box['y']:.0f} gap={gap:.0f}px",
+    )
 
     footer_margin = footer.evaluate("el => getComputedStyle(el).marginTop")
-    add("3b) gold footer computed margin-top > 0",
-        footer_margin != "0px", f"margin-top={footer_margin}")
+    add(
+        "3b) gold footer computed margin-top > 0",
+        footer_margin != "0px",
+        f"margin-top={footer_margin}",
+    )
     ctx.close()
 
     browser.close()

@@ -12,6 +12,7 @@ Asserts:
 
 Audit reference: source/docs/superpowers/specs/2026-07-31-dropdown-revision-design.md
 """
+
 from __future__ import annotations
 
 import re
@@ -33,8 +34,7 @@ def test_no_border_left_accent_on_selected_item():
         src,
     )
     assert not bad, (
-        "Dropdown selected option must not set border-left-color "
-        "(causes moon/arc artifact)"
+        "Dropdown selected option must not set border-left-color (causes moon/arc artifact)"
     )
 
 
@@ -63,20 +63,23 @@ def test_active_background_distinct_from_selected():
 
 def test_dropdown_js_defines_sync_selected():
     src = _read(DROPDOWN_JS)
-    assert re.search(r"function\s+syncSelected\s*\(", src), \
+    assert re.search(r"function\s+syncSelected\s*\(", src), (
         "syncSelected() function missing in dropdown.js"
+    )
 
 
 def test_dropdown_js_defines_clear_highlight():
     src = _read(DROPDOWN_JS)
-    assert re.search(r"function\s+clearHighlight\s*\(", src), \
+    assert re.search(r"function\s+clearHighlight\s*\(", src), (
         "clearHighlight() function missing in dropdown.js"
+    )
 
 
 def test_dropdown_js_defines_fit_popover():
     src = _read(DROPDOWN_JS)
-    assert re.search(r"function\s+fitPopover\s*\(", src), \
+    assert re.search(r"function\s+fitPopover\s*\(", src), (
         "fitPopover() function missing in dropdown.js"
+    )
 
 
 def test_close_calls_clear_highlight():
@@ -100,8 +103,7 @@ def test_close_calls_clear_highlight():
         i += 1
     assert depth == 0, "close() body has unbalanced braces"
     body = src[start : i - 1]
-    assert "clearHighlight" in body, \
-        "close() must call clearHighlight to satisfy INV-2"
+    assert "clearHighlight" in body, "close() must call clearHighlight to satisfy INV-2"
 
 
 def test_destroy_removes_active_class_and_aria():
@@ -112,19 +114,23 @@ def test_destroy_removes_active_class_and_aria():
     )
     assert destroy_block, "destroy() body not found"
     body = destroy_block.group(1)
-    assert "removeAttribute" in body and "aria-selected" in body, \
+    assert "removeAttribute" in body and "aria-selected" in body, (
         "destroy() must strip aria-selected"
-    assert "ACTIVE_CLASS" in body or "is-active" in body, \
+    )
+    assert "ACTIVE_CLASS" in body or "is-active" in body, (
         "destroy() must strip keyboard-highlight class"
+    )
 
 
 def test_make_option_id_emitted_in_build_item():
     src = _read(DROPDOWN_JS)
     # ensure buildItem receives `root` and `index` and stamps el.id
-    assert re.search(r"function\s+buildItem\s*\(\s*item\s*,\s*value\s*,\s*root\s*,\s*index", src), \
+    assert re.search(r"function\s+buildItem\s*\(\s*item\s*,\s*value\s*,\s*root\s*,\s*index", src), (
         "buildItem must accept root + index for stable per-option ids"
-    assert re.search(r"btn\.id\s*=\s*makeOptionId", src), \
+    )
+    assert re.search(r"btn\.id\s*=\s*makeOptionId", src), (
         "buildItem must stamp el.id = makeOptionId(...)"
+    )
 
 
 def test_aria_controls_and_haspopup_set():
@@ -136,15 +142,14 @@ def test_aria_controls_and_haspopup_set():
 
 def test_dev_only_multi_selected_warning():
     src = _read(DROPDOWN_JS)
-    assert 'console.warn' in src and 'multiple selected options' in src, \
+    assert "console.warn" in src and "multiple selected options" in src, (
         "INV-1 dev-only console.warn missing — should fire when >1 aria-selected items present"
+    )
 
 
 def test_committed_selection_clears_stale_highlight():
     src = _read(DROPDOWN_JS)
-    select_block = src[
-        src.index("function selectValue") : src.index("function indexOfSelected")
-    ]
+    select_block = src[src.index("function selectValue") : src.index("function indexOfSelected")]
     assert "syncSelected(popover, value);" in select_block
     assert "clearHighlight(popover, root);" in select_block
     assert "activeIndex = -1;" in select_block

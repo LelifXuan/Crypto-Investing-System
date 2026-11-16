@@ -1,27 +1,27 @@
-"""Static guards for the compact monitoring source-status ledger."""
+"""Source diagnostics stay in backend metadata rather than the monitoring UI."""
 
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "app" / "static" / "pages" / "monitoring.js").read_text(encoding="utf-8")
-STYLES = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
 
 
-def test_source_availability_does_not_reuse_direction_tones() -> None:
-    block = PAGE[PAGE.index("const SOURCE_STATUS_META"):PAGE.index("const LAYER_LABELS")]
-    assert '"chip-bullish"' not in block
-    assert '"chip-bearish"' not in block
-    for tone in ('"live"', '"stale"', '"offline"', '"unavailable"'):
-        assert tone in block
-    assert 'data-source-state="${meta.tone}"' in PAGE
+def test_monitoring_has_no_source_diagnostic_ledger_or_missing_data_panels():
+    for token in (
+        "SOURCE_STATUS_META",
+        "renderGovernanceLedger",
+        "monitoring-governance",
+        "monitoring-missing-bar",
+        "macro-hidden-details",
+        "缺数据原因",
+        "未获取指标",
+        "API未配置",
+    ):
+        assert token not in PAGE
 
 
-def test_source_rows_have_semantic_time_and_compact_heading() -> None:
-    assert 'class="monitoring-source-heading"' in PAGE
-    assert 'class="monitoring-source-time"' in PAGE
-    assert '<time datetime="${escapeHtml(source.updatedAt)}">' in PAGE
-
-
-def test_source_inline_has_compact_chip_styling() -> None:
-    assert ".monitoring-source-inline" in STYLES
-    assert ".chip-source" in STYLES
+def test_total_outage_has_local_availability_feedback_not_a_market_judgement():
+    assert 'macro?.status === "unavailable"' in PAGE
+    assert "宏观快照暂不可用" in PAGE
+    assert "宏观证据不足" not in PAGE
+    assert 'id="monitoring-refresh"' in PAGE

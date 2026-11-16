@@ -122,7 +122,7 @@ def test_frontend_critical_paths_are_progressive() -> None:
 
     # 2026-07-31: gold_v5.js exports renderGoldV5 (not renderGoldV4 nor
     # renderGoldAllocation — the V5 refactor renamed the entry point).
-    render_gold = gold[gold.index("export async function renderGoldV5"):]
+    render_gold = gold[gold.index("export async function renderGoldV5") :]
     assert "await loadExecutionPlan()" not in render_gold
     # 2026-07-31: gold_v5.js exports a top-level `ready = true` const
     # (not a loadPromise). The lifecycle exports renderGoldV5, unmount, ready.

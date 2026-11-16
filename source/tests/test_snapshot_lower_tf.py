@@ -10,10 +10,11 @@ cache directly and computes a real alignment verdict.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from app.services.cache_registry import strategy_bundle_cache_key
+from app.services.strategy_signal.rule_version import SIGNAL_MODEL_VERSION
 from app.services.strategy_signal.snapshot_builder import StrategySnapshotBuilder
 
 
@@ -23,7 +24,7 @@ def _make_cached(payload: dict, cache_state: str = "fresh"):
         snapshot_at=datetime(2026, 6, 1, tzinfo=UTC),
         data_ts=datetime(2026, 6, 1, tzinfo=UTC),
         source_updated_at=datetime(2026, 6, 1, tzinfo=UTC),
-        expires_at=datetime(2026, 6, 2, tzinfo=UTC),
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
         source_version="v3",
         cost_ms=10,
         cache_state=cache_state,
@@ -51,6 +52,7 @@ def test_load_lower_tf_snapshot_returns_none_when_cache_miss() -> None:
 def test_load_lower_tf_snapshot_returns_payload_when_cache_hit() -> None:
     cached = _make_cached(
         {
+            "snapshot": {"config": {"model_versions": {"strategy_model": SIGNAL_MODEL_VERSION}}},
             "decision": {
                 "strategy_state": "LONG_BIAS",
                 "strategy_state_label": "偏多观察",
@@ -61,7 +63,7 @@ def test_load_lower_tf_snapshot_returns_payload_when_cache_hit() -> None:
                 "mtf_trend_bearish": 35.0,
                 "direction_confidence": 0.6,
                 "next_trigger": "等待 1H 突破",
-            }
+            },
         }
     )
 
@@ -92,9 +94,7 @@ def test_load_lower_tf_snapshot_returns_payload_when_cache_hit() -> None:
 
 def test_load_lower_tf_snapshot_handles_non_dict_payload() -> None:
     cached = _make_cached(["not", "a", "dict"])
-    repo = SimpleNamespace(
-        get_page_snapshot_cache=lambda cache_key: _async_return(cached)
-    )
+    repo = SimpleNamespace(get_page_snapshot_cache=lambda cache_key: _async_return(cached))
     builder = StrategySnapshotBuilder(repository=repo)  # type: ignore[arg-type]
     out = asyncio.run(
         builder._load_lower_tf_snapshot(  # noqa: SLF001

@@ -1,0 +1,95 @@
+{
+  "genesis": {
+    "data": {
+      "genesis_time": "1606824023",
+      "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+      "genesis_fork_version": "0x00000000"
+    }
+  },
+  "header": {
+    "execution_optimistic": false,
+    "finalized": true,
+    "data": {
+      "root": "0xdcf1139a92e790a02f175c6e23e5fe5ae4c0f36697ab0efc12c9be55c7050167",
+      "canonical": true,
+      "header": {
+        "message": {
+          "slot": "15470400",
+          "proposer_index": "2047958",
+          "parent_root": "0xdabf3af47395c943fdc56c1246ce751d2a5f6277e839daa27a4f5d82184550be",
+          "state_root": "0x5000b3c8a63ea79cb547014e6f135d10f080eb367e6f12aa460d31574b244efc",
+          "body_root": "0xa9f234c4d428421d6dc9eeb0db158be194a6b26a32c5c70be98d900413495ae8"
+        },
+        "signature": "0x9934e4b50339fbe64de97bc31e891bff612098b9e473ba3b0dba16ca0abc97f643f7bf792400dc4a78bfe900dd6d111b13f355ba9e042a1b0ad24e5a18a096b53f4047284f2257bfa9623f58dda69a9d7394a13a556905b674e924c0b56a6ee4"
+      }
+    }
+  },
+  "pending": {
+    "version": "fulu",
+    "execution_optimistic": false,
+    "finalized": true,
+    "data": [
+      {
+        "validator_index": "10",
+        "amount": "1000000000",
+        "withdrawable_epoch": "483449"
+      },
+      {
+        "validator_index": "10",
+        "amount": "2000000000",
+        "withdrawable_epoch": "483478"
+      }
+    ]
+  },
+  "validators": {
+    "execution_optimistic": false,
+    "finalized": true,
+    "data": [
+      {
+        "index": "0",
+        "balance": "1000000000",
+        "status": "withdrawal_possible",
+        "validator": {
+          "pubkey": "0x010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101",
+          "withdrawal_credentials": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "effective_balance": "32000000000",
+          "slashed": false,
+          "activation_eligibility_epoch": "0",
+          "activation_epoch": "0",
+          "exit_epoch": "482239",
+          "withdrawable_epoch": "482495"
+        }
+      },
+      {
+        "index": "1",
+        "balance": "2000000000",
+        "status": "withdrawal_possible",
+        "validator": {
+          "pubkey": "0x020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+          "withdrawal_credentials": "0x0100000000000000000000001111111111111111111111111111111111111111",
+          "effective_balance": "32000000000",
+          "slashed": false,
+          "activation_eligibility_epoch": "0",
+          "activation_epoch": "0",
+          "exit_epoch": "482239",
+          "withdrawable_epoch": "482495"
+        }
+      },
+      {
+        "index": "2",
+        "balance": "3000000000",
+        "status": "withdrawal_possible",
+        "validator": {
+          "pubkey": "0x030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303",
+          "withdrawal_credentials": "0x0200000000000000000000001111111111111111111111111111111111111111",
+          "effective_balance": "32000000000",
+          "slashed": false,
+          "activation_eligibility_epoch": "0",
+          "activation_epoch": "0",
+          "exit_epoch": "482239",
+          "withdrawable_epoch": "482495"
+        }
+      }
+    ]
+  }
+}

@@ -108,18 +108,22 @@ async def test_bls_fetch_history_returns_ascending_lookback(monkeypatch) -> None
     provider = BlsMacroProvider()
 
     async def fake_series_json(series_id, startyear, endyear):
-        return {
-            "Results": {
-                "series": [
-                    {
-                        "data": [
-                            {"year": "2026", "period": "M03", "value": "335.1"},
-                            {"year": "2026", "period": "M04", "value": "335.423"},
-                        ]
-                    }
-                ]
-            }
-        }, 0, False
+        return (
+            {
+                "Results": {
+                    "series": [
+                        {
+                            "data": [
+                                {"year": "2026", "period": "M03", "value": "335.1"},
+                                {"year": "2026", "period": "M04", "value": "335.423"},
+                            ]
+                        }
+                    ]
+                }
+            },
+            0,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_series_json", fake_series_json)
 
@@ -135,18 +139,22 @@ async def test_bls_fetch_history_handles_empty_value(monkeypatch) -> None:
     provider = BlsMacroProvider()
 
     async def fake_series_json(series_id, startyear, endyear):
-        return {
-            "Results": {
-                "series": [
-                    {
-                        "data": [
-                            {"year": "2026", "period": "M03", "value": "335.1"},
-                            {"year": "2026", "period": "M04", "value": ""},
-                        ]
-                    }
-                ]
-            }
-        }, 0, False
+        return (
+            {
+                "Results": {
+                    "series": [
+                        {
+                            "data": [
+                                {"year": "2026", "period": "M03", "value": "335.1"},
+                                {"year": "2026", "period": "M04", "value": ""},
+                            ]
+                        }
+                    ]
+                }
+            },
+            0,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_series_json", fake_series_json)
 
@@ -160,18 +168,22 @@ async def test_bls_fetch_history_truncates_to_lookback(monkeypatch) -> None:
     provider = BlsMacroProvider()
 
     async def fake_series_json(series_id, startyear, endyear):
-        return {
-            "Results": {
-                "series": [
-                    {
-                        "data": [
-                            {"year": "2026", "period": f"M{m:02d}", "value": str(300 + m)}
-                            for m in range(1, 13)
-                        ]
-                    }
-                ]
-            }
-        }, 0, False
+        return (
+            {
+                "Results": {
+                    "series": [
+                        {
+                            "data": [
+                                {"year": "2026", "period": f"M{m:02d}", "value": str(300 + m)}
+                                for m in range(1, 13)
+                            ]
+                        }
+                    ]
+                }
+            },
+            0,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_series_json", fake_series_json)
 

@@ -21,8 +21,12 @@ def css_scopes(text: str) -> list[tuple[str, tuple[str, ...]]]:
     Strings/comments are masked so braces in SVG data URLs do not affect scope.
     This deliberately checks structure, not CSS property semantics.
     """
-    text = re.sub(r'/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
-                  lambda m: "\n" * m.group().count("\n") or " ", text, flags=re.S)
+    text = re.sub(
+        r'/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+        lambda m: "\n" * m.group().count("\n") or " ",
+        text,
+        flags=re.S,
+    )
     stack: list[str] = []
     rules = []
     pending = ""
@@ -55,8 +59,14 @@ def test_shared_css_has_balanced_scopes(filename):
 
 def test_desktop_components_are_not_trapped_in_mobile_media():
     rules = css_scopes((STATIC / "styles.css").read_text(encoding="utf-8"))
-    for selector in [".dropdown", ".page-guide-fab", ".page-guide-panel",
-                     ".gold-chart-grid", ".gold-workbench-grid", ".strategy-scan-page"]:
+    for selector in [
+        ".dropdown",
+        ".page-guide-fab",
+        ".page-guide-panel",
+        ".gold-chart-grid",
+        ".gold-workbench-grid",
+        ".strategy-scan-page",
+    ]:
         assert (selector, ()) in rules, f"{selector} has no unconditional base rule"
 
 
@@ -121,8 +131,9 @@ def page(browser):
         </aside>
         <main><div id="page-root">
           <section class="gold-cockpit-header"><section class="gold-workbench-grid">
-            <article class="card gold-workbench-card">配置建议</article>
-            <article class="card gold-workbench-card">合约参考</article>
+            <article class="card gold-workbench-card gold-direction-card">市场方向</article>
+            <article class="card gold-workbench-card gold-spot-dca">配置建议</article>
+            <article class="card gold-workbench-card gold-contract-ref">合约参考</article>
           </section></section>
           <section class="gold-chart-grid">
             <article class="card gold-chart-card">EMA</article>
@@ -175,20 +186,31 @@ def test_controls_have_readable_colors_and_compact_heights(page):
     assert styles[0]["background"] == "rgb(245, 247, 250)"
     assert styles[2]["color"] == "rgb(95, 89, 104)"
     assert styles[2]["opacity"] == "1"
-    assert page.locator(".primary-button").first.evaluate(
-        "e => getComputedStyle(e).backgroundColor") == "rgb(64, 54, 95)"
+    assert (
+        page.locator(".primary-button").first.evaluate("e => getComputedStyle(e).backgroundColor")
+        == "rgb(64, 54, 95)"
+    )
 
 
 @pytest.mark.parametrize("width, columns", [(2560, 2), (1280, 2), (900, 1), (390, 1)])
 def test_gold_columns_and_spacing_at_breakpoints(page, width, columns):
     page.set_viewport_size({"width": width, "height": 1440})
-    for selector in [".gold-workbench-grid", ".gold-chart-grid"]:
+    direction = page.locator(".gold-direction-card").bounding_box()
+    action = page.locator(".gold-spot-dca").bounding_box()
+    reference = page.locator(".gold-contract-ref").bounding_box()
+    if width > 1180:
+        assert abs(direction["y"] - action["y"]) < 1
+        assert reference["x"] == direction["x"] < action["x"]
+    else:
+        assert direction["y"] < action["y"] < reference["y"]
+    for selector in [".gold-chart-grid"]:
         grid = page.locator(selector)
         tracks = grid.evaluate("e => getComputedStyle(e).gridTemplateColumns.split(' ')")
         assert len(tracks) == columns
         assert grid.evaluate("e => getComputedStyle(e).gap") == "16px"
         boxes = grid.locator(":scope > article").evaluate_all(
-            "es => es.map(e => e.getBoundingClientRect().toJSON())")
+            "es => es.map(e => e.getBoundingClientRect().toJSON())"
+        )
         assert abs(boxes[0]["width"] - boxes[1]["width"]) < 1
         if columns == 2:
             assert abs(boxes[0]["y"] - boxes[1]["y"]) < 1
@@ -202,8 +224,10 @@ def test_gold_columns_and_spacing_at_breakpoints(page, width, columns):
 def test_calendar_header_is_compact(page):
     page.evaluate("document.body.dataset.page = 'macro-calendar'")
     assert 80 <= page.locator(".macro-calendar-card").bounding_box()["height"] <= 88
-    assert page.locator(".macro-context-copy h2").evaluate(
-        "e => getComputedStyle(e).fontSize") == "20px"
+    assert (
+        page.locator(".macro-context-copy h2").evaluate("e => getComputedStyle(e).fontSize")
+        == "20px"
+    )
 
 
 def test_guide_stays_at_sidebar_foot_and_outside_sidebar(page):
@@ -238,10 +262,7 @@ def test_structure_chart_surfaces_use_cool_neutral_palette(page):
         </article>
       </section>`;
     }""")
-    expected_background = (
-        "linear-gradient(rgba(251, 252, 254, 0.9), "
-        "rgba(238, 242, 247, 0.82))"
-    )
+    expected_background = "linear-gradient(rgba(251, 252, 254, 0.9), rgba(238, 242, 247, 0.82))"
     for selector in [".structure-chart-panel", ".structure-chart-shell"]:
         styles = page.locator(selector).evaluate("""element => {
           const style = getComputedStyle(element);
@@ -256,28 +277,17 @@ def test_structure_chart_surfaces_use_cool_neutral_palette(page):
     assert "stroke: #fff8ed" not in css
 
 
-def test_monitoring_low_confidence_uses_blue_companion_palette(page):
+def test_monitoring_metrics_have_no_reserved_quality_columns(page):
     page.evaluate("document.body.dataset.page = 'monitoring-overview'")
     page.locator("#page-root").evaluate("""root => {
       root.innerHTML = `<div class="monitoring-metric-rail">
-        <article class="monitoring-topbar-item monitoring-confidence-item">
-          <span>数据置信度</span>
-          <span class="monitoring-confidence-chip" data-confidence-tone="warning">不足</span>
+        <article class="monitoring-topbar-item"><span>宏观总分</span><strong>62</strong></article>
+        <article class="monitoring-topbar-item">
+          <span>技术指标</span><strong>12 项</strong>
         </article>
       </div>`;
     }""")
-    styles = page.locator(".monitoring-confidence-chip").evaluate("""element => {
-      const style = getComputedStyle(element);
-      return {
-        background: style.backgroundColor,
-        border: style.borderColor,
-        color: style.color,
-        boxShadow: style.boxShadow,
-      };
-    }""")
-    assert styles == {
-        "background": "rgb(230, 238, 246)",
-        "border": "rgba(65, 89, 119, 0.14)",
-        "color": "rgb(46, 87, 126)",
-        "boxShadow": "none",
-    }
+    columns = page.locator(".monitoring-metric-rail").evaluate(
+        "el=>getComputedStyle(el).gridTemplateColumns.split(' ').length"
+    )
+    assert columns == 2

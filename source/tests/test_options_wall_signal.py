@@ -61,9 +61,7 @@ def test_max_pain_migration_is_described_as_position_center_not_prediction() -> 
         data_quality_status="live",
     )
 
-    text = f"{result['summary']} " + " ".join(
-        item["explanation"] for item in result["evidence"]
-    )
+    text = f"{result['summary']} " + " ".join(item["explanation"] for item in result["evidence"])
     assert "预测" not in text
     assert "目标价" not in text
     assert "持仓重心" in text

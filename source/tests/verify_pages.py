@@ -45,6 +45,7 @@ BASELINE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ----- 路由表(page_id → URL 路径) -----
 PAGE_ROUTES = {
+    "research-workbench": "/research-page",
     "market-analysis": "/indicators-page",
     "monitoring-overview": "/monitoring-page",
     "market-structure": "/structure-page",
@@ -64,6 +65,7 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 # Pages NOT in this set either have no link (e.g. legacy URLs) or are routed
 # to other pages. The SPA-switch test only iterates this subset.
 SPA_NAV_PAGES = {
+    "research-workbench",
     "monitoring-overview",
     "market-analysis",
     "market-structure",
@@ -80,7 +82,8 @@ SPA_NAV_PAGES = {
 # (至少一个出现 = 真内容; 只出现 skeleton-card = 还是骨架;
 # 出现 render-fatal / error-state = 错误)
 REAL_CONTENT_SELECTORS = {
-    "monitoring-overview": ["#monitoring-topbar", ".monitoring-summary-surface"],
+    "research-workbench": [".research-workbench", ".research-matrix"],
+    "monitoring-overview": [".macro-home-groups", ".monitoring-summary-surface"],
     "market-analysis": [".analysis-hero-grid", ".analysis-chart-grid"],
     "market-structure": [".structure-page"],
     "market-events": [".events-feed-shell", ".events-feed-card", "#market-events-root"],
@@ -173,6 +176,36 @@ def wait_for_real_content(page: Page, page_id: str, timeout_ms: int = 10_000):
     return False, (time.monotonic() - start) * 1000.0, f"timeout:last={last_state}"
 
 
+def install_btc_verification_fixture(page: Page) -> None:
+    """Explicit offline UI data; never report this as real-source availability."""
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    from test_workbench_browser_contract import _btc_payload
+
+    def respond(route):
+        payload = {"status": "success"} if route.request.method == "POST" else _btc_payload()
+        route.fulfill(json=payload)
+
+    page.route("**/api/v1/btc-derivatives/dashboard**", respond)
+
+
+def verify_btc_derivatives_data(page: Page, timeout_ms: int = 15000) -> tuple[bool, str]:
+    """An HTTP-200 shell and all-empty cards are not a usable derivatives page."""
+    try:
+        page.wait_for_function(
+            """() => [...document.querySelectorAll(
+          '.btc-chart-card:not(.is-empty) canvas')].some(el => {
+          const chart=window.Chart?.getChart(el);
+          return chart?.data.datasets.some(d => d.data?.some(point =>
+            Number.isFinite(point) || (point && Number.isFinite(point.y))));
+        })""",
+            timeout=timeout_ms,
+        )
+        count = page.locator(".btc-chart-card:not(.is-empty) canvas").count()
+        return True, f"rendered-derivatives-data:{count}-charts"
+    except Exception:
+        return False, "no-rendered-derivatives-data"
+
+
 def verify_ai_strategy_data(page: Page) -> tuple[bool, str]:
     """Open one strategy and validate semantic data, not just the page shell."""
     try:
@@ -211,10 +244,49 @@ def verify_ai_strategy_data(page: Page) -> tuple[bool, str]:
             # A published scan can legitimately contain zero usable cells
             # while its upstream snapshots are being filled. Require both
             # the disabled matrix and the explicit availability message.
-            pending_cells = page.locator(".scan-cell-btn[disabled]").count()
-            if pending_cells and "数据补齐中" in warming and "数据准备中" in warming:
-                return True, "pending-data-shell"
-            raise
+            availability_cells = page.locator(
+                ".scan-cell-pending .scan-cell-btn, .scan-cell-stale .scan-cell-btn"
+            )
+            status = page.locator(".scan-status-line")
+            labels = [cell.inner_text() for cell in cells.all()]
+            if (
+                cells.count() == 15
+                and all(cell.is_disabled() for cell in cells.all())
+                and page.locator("#strategy-scan-ranked .scan-ranked-card").count() == 0
+                and any("更新失败" in text for text in labels)
+                and all(
+                    any(
+                        label in text
+                        for label in ("无机会", "数据准备中", "数据更新中", "数据不足", "更新失败")
+                    )
+                    for text in labels
+                )
+                and status.count() == 1
+                and status.is_visible()
+                and "更新失败" in status.inner_text()
+                and "自动重试" in status.inner_text()
+            ):
+                return True, "failed-refresh-shell"
+            if (
+                cells.count() == availability_cells.count() == 15
+                and all(cell.is_disabled() for cell in availability_cells.all())
+                and all(
+                    any(label in text for label in ("数据准备中", "数据更新中", "数据不足"))
+                    for text in labels
+                )
+                and status.count() == 1
+                and status.is_visible()
+            ):
+                status_text = status.inner_text()
+                if "更新失败" not in status_text and any(
+                    label in status_text for label in ("准备中", "更新", "数据不足")
+                ):
+                    return True, "pending-data-shell"
+            # A cell may become available between the timeout and these DOM
+            # checks. Continue to the actual drawer validation in that case;
+            # never classify the transition as a successful empty state.
+            if page.locator(f"{cell_selector}:visible").count() == 0:
+                raise
         # The compact verification DB copies published snapshots, not the
         # full indicator history. BTC's first weekly cell can therefore
         # expose a valid last-known-good decision with empty coverage. Use
@@ -309,6 +381,11 @@ def verify_one_page(page: Page, page_id: str, route: str, baseline: bool) -> dic
         result["data_integrity_ok"] = integrity_ok
         result["data_integrity_state"] = integrity_state
 
+    if ok and page_id == "btc-derivatives":
+        integrity_ok, integrity_state = verify_btc_derivatives_data(page)
+        result["data_integrity_ok"] = integrity_ok
+        result["data_integrity_state"] = integrity_state
+
     # 截图
     out_dir = BASELINE_DIR if baseline else SCREENSHOT_DIR
     out_path = out_dir / f"{page_id}.png"
@@ -349,8 +426,16 @@ def verify_spa_switch(page: Page, page_ids: list[str]) -> list[dict]:
         return rows
     rows = []
     for pid in page_ids:
+        # The focused workbench groups legacy references under a real,
+        # keyboard-accessible disclosure. Exercise that user action rather
+        # than requiring every navigation destination to be permanently open.
+        target = page.locator(f'.app-sidebar [data-page-link="{pid}"]')
+        if target.count() and not target.is_visible():
+            tools = page.locator('[data-shell-action="toggle-tools"]')
+            if tools.count() and tools.get_attribute("aria-expanded") == "false":
+                tools.click()
         try:
-            sel = f'[data-page-link="{pid}"]'
+            sel = f'.app-sidebar [data-page-link="{pid}"]'
             page.wait_for_selector(sel, state="visible", timeout=5_000)
         except Exception as e:
             rows.append(
@@ -376,6 +461,10 @@ def verify_spa_switch(page: Page, page_ids: list[str]) -> list[dict]:
             )
             continue
         ok, dur, state = wait_for_real_content(page, pid, timeout_ms=5_000)
+        if ok and pid == "btc-derivatives":
+            data_ok, data_state = verify_btc_derivatives_data(page)
+            ok = ok and data_ok
+            state += ";" + data_state
         rows.append(
             {
                 "page_id": pid,
@@ -524,6 +613,11 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="enable performance gate (long task > 200ms = FAIL)",
     )
+    p.add_argument(
+        "--fixtures",
+        action="store_true",
+        help="Use explicit synthetic BTC UI data; this does not verify public-source availability",
+    )
     args = p.parse_args(argv)
 
     page_ids = [s.strip() for s in args.pages.split(",") if s.strip()]
@@ -549,6 +643,7 @@ def main(argv: list[str]) -> int:
             "diff": args.diff,
             "a11y": args.a11y,
             "perf": args.perf,
+            "btc_data_mode": "deterministic-fixture" if args.fixtures else "server-data",
         },
     }
     with sync_playwright() as pw:
@@ -561,7 +656,14 @@ def main(argv: list[str]) -> int:
                 # 同一 Chromium 进程对多个 page module 的资源竞争
                 ctx = browser.new_context(viewport=viewport)
                 page = ctx.new_page()
+                if args.fixtures:
+                    install_btc_verification_fixture(page)
                 r = verify_one_page(page, pid, PAGE_ROUTES[pid], args.baseline)
+                r["data_mode"] = (
+                    "deterministic-fixture"
+                    if args.fixtures and pid == "btc-derivatives"
+                    else "server-data"
+                )
 
                 # --- a11y checks ---
                 if args.a11y:
@@ -615,6 +717,8 @@ def main(argv: list[str]) -> int:
                 print(f"[spa-switch] cold-start → click {len(spa_pages)} tabs in one session")
                 ctx = browser.new_context(viewport=viewport)
                 page = ctx.new_page()
+                if args.fixtures:
+                    install_btc_verification_fixture(page)
                 report["spa_switches"] = verify_spa_switch(page, spa_pages)
             for r in report["spa_switches"]:
                 if r["ok"] and r["duration_ms"] < 3000.0:

@@ -224,17 +224,16 @@ def test_analysis_assigns_an_axis_profile_to_every_chart() -> None:
     assert 'axisProfile: "volume"' in source
     assert 'axisProfile: "centeredZero"' in source
     assert "finiteInputNumber(item.open)" in source
-    assert "open: Number(item.open)" not in source[
-        source.index("function normalizeOhlcCandles") :
-    ]
+    assert "open: Number(item.open)" not in source[source.index("function normalizeOhlcCandles") :]
     chart_source = (ROOT / "app/static/ui/charts.js").read_text(encoding="utf-8")
     assert "chart.canvas.dataset.axisProfile" in chart_source
     assert "chart.canvas.dataset.axisMin" in chart_source
     assert "chart.canvas.dataset.axisMax" in chart_source
-    assert 'plugins: { adaptiveAxis: { profile: axisProfile } }' in chart_source
+    assert "plugins: { adaptiveAxis: { profile: axisProfile } }" in chart_source
     plugin = chart_source[
-        chart_source.index("const adaptiveAxisPlugin") :
-        chart_source.index("function renderChartError")
+        chart_source.index("const adaptiveAxisPlugin") : chart_source.index(
+            "function renderChartError"
+        )
     ]
     assert "deepMerge(y.ticks" not in plugin
     assert "deepMerge(x.ticks" not in plugin
@@ -261,8 +260,7 @@ def test_hidden_tooltips_do_not_create_mobile_horizontal_overflow() -> None:
     source = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
     tooltip = source[source.index(".tooltip-bubble {") : source.index(".tooltip-bubble::after")]
     visible = source[
-        source.index(".tooltip-anchor:hover .tooltip-bubble") :
-        source.index(".tooltip-link")
+        source.index(".tooltip-anchor:hover .tooltip-bubble") : source.index(".tooltip-link")
     ]
 
     assert "display: none;" in tooltip

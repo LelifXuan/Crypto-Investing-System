@@ -1,9 +1,9 @@
 """Cold-start feedback uses real page markup and CSS, with a held API response."""
 
-from pathlib import Path
-
 import pytest
 from playwright.sync_api import expect, sync_playwright
+from retained_monitoring_component import install_retained_monitoring
+from test_workbench_browser_contract import capture_workbench
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "reduced-motion"])
@@ -11,6 +11,7 @@ def test_monitoring_cold_loading_lifecycle(base_url, outcome):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_retained_monitoring(page)
         motion = "reduce" if outcome == "reduced-motion" else "no-preference"
         page.emulate_media(reduced_motion=motion)
         held = []
@@ -20,7 +21,7 @@ def test_monitoring_cold_loading_lifecycle(base_url, outcome):
         page.goto(f"{base_url}/monitoring-page", wait_until="domcontentloaded")
         spinner = page.locator(".monitoring-cold-spinner").first
         expect(spinner).to_be_visible()
-        expect(page.locator('.monitoring-topbar[aria-busy="true"]')).to_be_visible()
+        expect(page.locator('.monitoring-bottom-bar[aria-busy="true"]')).to_be_visible()
         # Cold-start shell now seeds placeholders in macro-panel / macro-grid /
         # governance / topbar grid (ui-audit U5, 2026-09-16). At least one
         # placeholder span must be non-zero width so the user sees a real skeleton
@@ -49,23 +50,24 @@ def test_monitoring_cold_loading_lifecycle(base_url, outcome):
                 "'.monitoring-cold-spinner')).transform !== first",
                 arg=first,
             )
-        artifacts = Path(__file__).resolve().parents[2] / "reports/monitoring-cold-start-20260904"
-        artifacts.mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=str(artifacts / f"{outcome}-pending.png"), full_page=True)
+        capture_workbench(page, f"monitoring-cold-{outcome}-pending")
         assert held, "The cold dashboard request should be pending"
         if outcome == "failure":
             held[0].fulfill(status=503, json={"detail": "verification unavailable"})
             expect(page.locator(".monitoring-progress-banner")).to_contain_text(
-                "监控快照暂不可用", timeout=35000,
+                "监控快照暂不可用",
+                timeout=35000,
             )
         else:
             held[0].continue_()
-            expect(page.locator(".monitoring-topbar.is-warming")).to_have_count(0, timeout=35000)
+            # The HTTP read must settle; an actual queued refresh may still
+            # keep the compact footer busy until its own tracked job finishes.
+            expect(page.locator(".monitoring-cold-content")).to_have_count(0, timeout=35000)
         expect(spinner).to_have_count(0)
         page.unroute("**/monitoring/dashboard?*")
         expect(page.locator(".monitoring-cold-placeholder")).to_have_count(0)
         # Spinners settle together once the dashboard responds (ui-audit U5).
         expect(page.locator(".monitoring-cold-spinner")).to_have_count(0)
         assert not errors
-        page.screenshot(path=str(artifacts / f"{outcome}-settled.png"), full_page=True)
+        capture_workbench(page, f"monitoring-cold-{outcome}-settled")
         browser.close()

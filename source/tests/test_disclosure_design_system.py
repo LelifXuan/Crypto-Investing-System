@@ -32,7 +32,7 @@ def test_active_pages_render_section_disclosures_through_shared_helper() -> None
     for page_name, path in ACTIVE_PAGES.items():
         source = path.read_text(encoding="utf-8")
         assert "renderDisclosureToggle" in source, page_name
-        assert '../ui/disclosure.js' in source, page_name
+        assert "../ui/disclosure.js" in source, page_name
 
 
 def test_component_tokens_and_all_three_variants_are_documented_in_css() -> None:
@@ -68,17 +68,19 @@ def test_private_page_toggle_classes_no_longer_own_visual_blocks() -> None:
 
 
 def test_disclosure_accessibility_and_motion_contract_is_present() -> None:
-    assert '.disclosure-toggle:focus-visible' in EDITORIAL
-    assert 'outline: 2px solid var(--accent-strong)' in EDITORIAL
+    assert ".disclosure-toggle:focus-visible" in EDITORIAL
+    assert "outline: 2px solid var(--accent-strong)" in EDITORIAL
     assert '.disclosure-toggle[aria-expanded="false"]' in EDITORIAL
     assert "rotate(-90deg)" in EDITORIAL
     assert "@media (pointer: coarse)" in EDITORIAL
     assert "@media (prefers-reduced-motion: reduce)" in EDITORIAL
 
 
-def test_monitoring_missing_detail_has_a_real_toggle_binding() -> None:
+def test_retired_monitoring_diagnostics_do_not_leave_an_empty_disclosure() -> None:
     source = ACTIVE_PAGES["monitoring"].read_text(encoding="utf-8")
-    assert "function bindMonitoringMissingToggle" in source
-    assert 'document.querySelector("[data-missing-toggle]")' in source
-    assert "body.hidden = !nextExpanded" in source
-    assert "setDisclosureState(button, nextExpanded)" in source
+    # The diagnostic panel was removed by the prior monitoring cleanup. Its
+    # toggle must not be restored merely to satisfy the historical assertion.
+    assert "bindMonitoringMissingToggle" not in source
+    assert "data-missing-toggle" not in source
+    assert "function bindMacroGroupToggles" in source
+    assert "setDisclosureState(btn, wasCollapsed)" in source

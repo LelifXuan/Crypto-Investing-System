@@ -24,7 +24,7 @@ def test_alert_route_page_consistency() -> None:
     """
     router = (ROOT / "app/web/router.py").read_text(encoding="utf-8")
 
-    alerts_block = router.split("@web_router.get(\"/alerts-page\")", 1)[1].split(
+    alerts_block = router.split('@web_router.get("/alerts-page")', 1)[1].split(
         "@web_router.get", 1
     )[0]
     assert "RedirectResponse" in alerts_block, (

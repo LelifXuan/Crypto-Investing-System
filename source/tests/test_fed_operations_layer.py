@@ -16,8 +16,12 @@ def test_scoring_registry_covers_fed_operations_indicators():
     data = json.loads(scoring_path.read_text(encoding="utf-8"))
     scored_keys = {entry["indicator_key"] for entry in data["indicators"]}
     required = {
-        "fed_iorb", "fed_on_rrp_rate", "fed_soma_treasury", "fed_soma_mbs",
-        "fed_srf_usage", "fed_discount_window",
+        "fed_iorb",
+        "fed_on_rrp_rate",
+        "fed_soma_treasury",
+        "fed_soma_mbs",
+        "fed_srf_usage",
+        "fed_discount_window",
         "fed_tga_net_change_4w",
     }
     missing = required - scored_keys
@@ -48,8 +52,12 @@ def test_macro_overview_has_fed_operations_layer():
 
     moved_indicators = {"fed_balance_sheet", "bank_reserves", "reverse_repo", "tga"}
     new_indicators = {
-        "fed_iorb", "fed_on_rrp_rate", "fed_soma_treasury", "fed_soma_mbs",
-        "fed_srf_usage", "fed_discount_window",
+        "fed_iorb",
+        "fed_on_rrp_rate",
+        "fed_soma_treasury",
+        "fed_soma_mbs",
+        "fed_srf_usage",
+        "fed_discount_window",
         "fed_tga_net_change_4w",
     }
     fed_indicators = by_module.get("fed_operations", set())

@@ -14,6 +14,7 @@ Asserts that:
    (allow `min-width: 1181` and `min-width: 1500` as the small-desktop
    and wide-desktop lower edges).
 """
+
 from __future__ import annotations
 
 import re
@@ -28,8 +29,24 @@ CSS_FILES = [
 # Canonical 6-group; `520` is an acknowledged mobile-s extreme sub-tier.
 CANONICAL_WIDTHS = {560, 720, 900, 1180, 1500}
 ALLOWED_SUB_TIERS = {520, 721}  # 520 mobile-s extreme; 721 desktop+ lower edge
-OBSOLETE_WIDTHS = {640, 700, 760, 767, 768, 780, 800, 960, 980, 1100,
-                   1181, 1200, 1279, 1280, 1400, 1599}
+OBSOLETE_WIDTHS = {
+    640,
+    700,
+    760,
+    767,
+    768,
+    780,
+    800,
+    960,
+    980,
+    1100,
+    1181,
+    1200,
+    1279,
+    1280,
+    1400,
+    1599,
+}
 
 # A11y / input-feature media queries are exempt.
 A11Y_QUERY_PREFIXES = (
@@ -57,9 +74,7 @@ def _width_queries(source: str) -> list[tuple[str, str]]:
     results: list[tuple[str, str]] = []
     # Greedily capture @media (...width... px...) clauses. We intentionally
     # match per-clause rather than per-file for clarity.
-    for m in re.finditer(
-        r"@media\s*\(\s*(max-width|min-width)\s*:\s*(\d+)px\s*\)", source
-    ):
+    for m in re.finditer(r"@media\s*\(\s*(max-width|min-width)\s*:\s*(\d+)px\s*\)", source):
         op, value = m.group(1), int(m.group(2))
         results.append((op, value))
     return results
@@ -86,7 +101,8 @@ def test_only_canonical_width_breakpoints_used() -> None:
         counts[(op, value)] = counts.get((op, value), 0) + 1
 
     unexpected = [
-        (op, value) for (op, value), _ in counts.items()
+        (op, value)
+        for (op, value), _ in counts.items()
         if value not in CANONICAL_WIDTHS and value not in ALLOWED_SUB_TIERS
     ]
     assert not unexpected, (
@@ -100,9 +116,7 @@ def test_only_canonical_width_breakpoints_used() -> None:
     expected = {720, 900, 1180, 1500}
     present = {v for (_, v) in counts.keys()}
     missing = expected - present
-    assert not missing, (
-        f"canonical width breakpoint groups missing from CSS: {missing}"
-    )
+    assert not missing, f"canonical width breakpoint groups missing from CSS: {missing}"
 
 
 def test_no_obsolete_width_breakpoints_remain() -> None:
@@ -117,8 +131,7 @@ def test_no_obsolete_width_breakpoints_remain() -> None:
                 leaks.append((op, value, css.name))
 
     assert not leaks, (
-        f"obsolete width breakpoint still in use: {leaks}. "
-        f"Obsolete set: {sorted(OBSOLETE_WIDTHS)}"
+        f"obsolete width breakpoint still in use: {leaks}. Obsolete set: {sorted(OBSOLETE_WIDTHS)}"
     )
 
 

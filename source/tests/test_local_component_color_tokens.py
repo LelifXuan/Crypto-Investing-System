@@ -10,6 +10,7 @@ Asserts that:
    by test_chart_series_token_consistency).
 4. No "dead fallback" pattern remains (var(--X, rgba(99,...)) is forbidden).
 """
+
 from __future__ import annotations
 
 import re
@@ -77,9 +78,7 @@ def test_styles_emits_no_consumer_side_indigo_literals() -> None:
         f"expected ≤ 1 for the documented gradient pair stop): {hits[:3]}"
     )
     if len(hits) == 1:
-        assert hits[0].endswith("0.03)"), (
-            f"unexpected residual indigo literal: {hits[0]!r}"
-        )
+        assert hits[0].endswith("0.03)"), f"unexpected residual indigo literal: {hits[0]!r}"
 
 
 def test_no_dead_indigo_fallback_in_var_clamps() -> None:

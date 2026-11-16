@@ -16,7 +16,7 @@ def test_old_page_exits_before_route_skeleton_is_mounted() -> None:
     exit_call = MAIN.index("await transitionOutCurrentPage(pageRoot);", boot)
     skeleton_call = MAIN.index("mountRouteSkeleton(pageRoot, pageMeta);", exit_call)
     assert exit_call < skeleton_call
-    navigate = MAIN[MAIN.index("function navigateToPage"):MAIN.index("function installSpaRouter")]
+    navigate = MAIN[MAIN.index("function navigateToPage") : MAIN.index("function installSpaRouter")]
     assert "pageRoot.innerHTML" not in navigate
     assert "renderNavSkeleton" not in navigate
 

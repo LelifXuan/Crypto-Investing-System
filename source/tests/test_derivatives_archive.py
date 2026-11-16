@@ -108,9 +108,7 @@ def test_archive_migrates_real_legacy_files_once_without_fixture(
         encoding="utf-8",
     )
     (legacy / "daily_history.json").write_text(
-        json.dumps(
-            [{"timestamp": "2026-06-25T00:00:00+00:00", "max_pain_strike": 60_000}]
-        ),
+        json.dumps([{"timestamp": "2026-06-25T00:00:00+00:00", "max_pain_strike": 60_000}]),
         encoding="utf-8",
     )
     archive = DerivativesArchive(tmp_path / "archive")

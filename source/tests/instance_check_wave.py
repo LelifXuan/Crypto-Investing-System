@@ -8,6 +8,7 @@ delay it. That way we can:
      actually moves (opacity profile shifts).
   3. Verify reduced-motion clamps duration.
 """
+
 from __future__ import annotations
 
 import json
@@ -61,6 +62,7 @@ def is_wave_alive(data):
     # matrix(1, 0, 0, scaleY, 0, 0) is non-identity when scaleY != 1.
     # matrix(1, 0, 0, 1, 0, 0) is identity — reject those.
     import re
+
     m = re.match(r"matrix\(\s*1\s*,\s*0\s*,\s*0\s*,\s*([0-9.eE+-]+)\s*,", s[0]["transform"])
     if not m:
         return False, f"transform={s[0]['transform']}"
@@ -84,6 +86,7 @@ def main():
         def slow_route(route):
             time.sleep(1.2)
             route.continue_()
+
         ctx.route("**/api/**", slow_route)
         ctx.route("**/market-prices/**", slow_route)
         ctx.route("**/structure/**", slow_route)
@@ -106,11 +109,13 @@ def main():
                 try:
                     page.wait_for_selector(".chart-skeleton-candle", timeout=8000, state="attached")
                 except Exception as e:
-                    results.append({
-                        "page": page_id,
-                        "phase": "cold-start",
-                        "error": f"no skeleton: {e}",
-                    })
+                    results.append(
+                        {
+                            "page": page_id,
+                            "phase": "cold-start",
+                            "error": f"no skeleton: {e}",
+                        }
+                    )
                     continue
                 time.sleep(0.4)
 
@@ -135,23 +140,25 @@ def main():
                 sample_b = data_b["samples"][0] if data_b and data_b["samples"] else {}
                 opacity_a = [s["opacity"] for s in data_a["samples"]] if data_a else []
                 opacity_b = [s["opacity"] for s in data_b["samples"]] if data_b else []
-                results.append({
-                    "page": page_id,
-                    "phase": "cold-start",
-                    "candle_count": data_a["count"] if data_a else 0,
-                    "wave_alive_A": ok_a,
-                    "wave_alive_B": ok_b,
-                    "msg_A": msg_a,
-                    "msg_B": msg_b,
-                    "first_anim": sample_a.get("animationName"),
-                    "first_delay": sample_a.get("animationDelay"),
-                    "first_transform_A": sample_a.get("transform"),
-                    "first_transform_B": sample_b.get("transform"),
-                    "opacity_profile_A": opacity_a,
-                    "opacity_profile_B": opacity_b,
-                    "wave_moved": moved,
-                    "err_count": len(errs),
-                })
+                results.append(
+                    {
+                        "page": page_id,
+                        "phase": "cold-start",
+                        "candle_count": data_a["count"] if data_a else 0,
+                        "wave_alive_A": ok_a,
+                        "wave_alive_B": ok_b,
+                        "msg_A": msg_a,
+                        "msg_B": msg_b,
+                        "first_anim": sample_a.get("animationName"),
+                        "first_delay": sample_a.get("animationDelay"),
+                        "first_transform_A": sample_a.get("transform"),
+                        "first_transform_B": sample_b.get("transform"),
+                        "opacity_profile_A": opacity_a,
+                        "opacity_profile_B": opacity_b,
+                        "wave_moved": moved,
+                        "err_count": len(errs),
+                    }
+                )
                 errs.clear()
             except Exception as e:
                 results.append({"page": page_id, "phase": "cold-start", "error": str(e)})
@@ -180,15 +187,17 @@ def main():
                     # Chromium serializes 0.01ms as "1e-05s" (scientific).
                     # Both forms represent the same reduced-motion clamp.
                     clamped = durations == {"0.01ms"} or durations == {"1e-05s"}
-                    results.append({
-                        "page": "indicators (reduced-motion)",
-                        "phase": "reduced-motion",
-                        "candle_count": data["count"],
-                        "durations_seen": sorted(durations),
-                        "first_anim": data["samples"][0]["animationName"],
-                        "first_fill_mode": data["samples"][0]["animationFillMode"],
-                        "clamped_to_0_01ms": clamped,
-                    })
+                    results.append(
+                        {
+                            "page": "indicators (reduced-motion)",
+                            "phase": "reduced-motion",
+                            "candle_count": data["count"],
+                            "durations_seen": sorted(durations),
+                            "first_anim": data["samples"][0]["animationName"],
+                            "first_fill_mode": data["samples"][0]["animationFillMode"],
+                            "clamped_to_0_01ms": clamped,
+                        }
+                    )
             except Exception as e:
                 results.append({"phase": "reduced-motion", "error": str(e)})
         finally:
@@ -202,6 +211,7 @@ def main():
         def slow_structure(route):
             time.sleep(1.4)
             route.continue_()
+
         ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         ctx.route("**/api/v1/structure/tab/bundle*", slow_structure)
         page = ctx.new_page()
@@ -221,18 +231,20 @@ def main():
                 page.screenshot(path=str(OUT / "structure_initial_skeleton.png"), full_page=False)
                 if data:
                     ok, msg = is_wave_alive(data)
-                    results.append({
-                        "page": "structure (initial skeleton)",
-                        "phase": "dropdown-switch",
-                        "candle_count": data["count"],
-                        "wave_alive": ok,
-                        "msg": msg,
-                        "first_anim": data["samples"][0]["animationName"],
-                        "first_delay": data["samples"][0]["animationDelay"],
-                        "first_transform": data["samples"][0]["transform"],
-                        "delays_first_8": [s["animationDelay"] for s in data["samples"]],
-                        "opacity_first_8": [s["opacity"] for s in data["samples"]],
-                    })
+                    results.append(
+                        {
+                            "page": "structure (initial skeleton)",
+                            "phase": "dropdown-switch",
+                            "candle_count": data["count"],
+                            "wave_alive": ok,
+                            "msg": msg,
+                            "first_anim": data["samples"][0]["animationName"],
+                            "first_delay": data["samples"][0]["animationDelay"],
+                            "first_transform": data["samples"][0]["transform"],
+                            "delays_first_8": [s["animationDelay"] for s in data["samples"]],
+                            "opacity_first_8": [s["opacity"] for s in data["samples"]],
+                        }
+                    )
             except Exception:
                 pass
 
@@ -244,7 +256,8 @@ def main():
                   if (!btn) return 'no-btn';
                   btn.click();
                   return 'clicked';
-                }""")
+                }"""
+                )
                 time.sleep(0.4)
                 # Pick a non-default option (4h or 1w)
                 picked = page.evaluate("""() => {
@@ -270,27 +283,31 @@ def main():
                     first_sample = data["samples"][0] if data and data["samples"] else {}
                     first8_delays = [s["animationDelay"] for s in data["samples"]] if data else []
                     first8_opacities = [s["opacity"] for s in data["samples"]] if data else []
-                    results.append({
-                        "page": "structure (after switch)",
-                        "phase": "dropdown-switch",
-                        "clicked": clicked,
-                        "picked": picked,
-                        "candle_count": data["count"] if data else 0,
-                        "wave_alive": ok,
-                        "msg": msg,
-                        "first_anim": first_sample.get("animationName"),
-                        "first_delay": first_sample.get("animationDelay"),
-                        "first_transform": first_sample.get("transform"),
-                        "delays_first_8": first8_delays,
-                        "opacity_first_8": first8_opacities,
-                    })
+                    results.append(
+                        {
+                            "page": "structure (after switch)",
+                            "phase": "dropdown-switch",
+                            "clicked": clicked,
+                            "picked": picked,
+                            "candle_count": data["count"] if data else 0,
+                            "wave_alive": ok,
+                            "msg": msg,
+                            "first_anim": first_sample.get("animationName"),
+                            "first_delay": first_sample.get("animationDelay"),
+                            "first_transform": first_sample.get("transform"),
+                            "delays_first_8": first8_delays,
+                            "opacity_first_8": first8_opacities,
+                        }
+                    )
                 except Exception as e:
-                    results.append({
-                        "phase": "dropdown-switch",
-                        "clicked": clicked,
-                        "picked": picked,
-                        "error": str(e),
-                    })
+                    results.append(
+                        {
+                            "phase": "dropdown-switch",
+                            "clicked": clicked,
+                            "picked": picked,
+                            "error": str(e),
+                        }
+                    )
         finally:
             ctx.close()
 
@@ -320,14 +337,18 @@ def main():
                 data = probe(page)
                 page.screenshot(path=str(OUT / "spa_structure.png"), full_page=False)
                 ok, msg = is_wave_alive(data)
-                results.append({
-                    "page": "structure (via SPA)",
-                    "phase": "spa-switch",
-                    "candle_count": data["count"] if data else 0,
-                    "wave_alive": ok,
-                    "msg": msg,
-                    "first_anim": data["samples"][0]["animationName"] if data and data["samples"] else None,
-                })
+                results.append(
+                    {
+                        "page": "structure (via SPA)",
+                        "phase": "spa-switch",
+                        "candle_count": data["count"] if data else 0,
+                        "wave_alive": ok,
+                        "msg": msg,
+                        "first_anim": data["samples"][0]["animationName"]
+                        if data and data["samples"]
+                        else None,
+                    }
+                )
             except Exception as e:
                 results.append({"phase": "spa-switch", "error": str(e)})
         finally:

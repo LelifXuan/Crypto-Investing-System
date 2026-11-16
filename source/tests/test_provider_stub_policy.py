@@ -29,8 +29,7 @@ def test_each_stub_provider_declares_implemented_false() -> None:
             f"{cls.__name__} missing 'implemented' attribute; expected False"
         )
         assert instance.implemented is False, (
-            f"{cls.__name__}.implemented should be False; got "
-            f"{instance.implemented!r}"
+            f"{cls.__name__}.implemented should be False; got {instance.implemented!r}"
         )
 
 
@@ -48,9 +47,7 @@ def test_registry_skips_not_implemented_providers() -> None:
         ("ism", "release_series"),
     ]
     for source_key, source_kind in cases:
-        result = registry.resolve(
-            source_provider=source_key, source_kind=source_kind
-        )
+        result = registry.resolve(source_provider=source_key, source_kind=source_kind)
         assert result is None, (
             f"Registry returned {type(result).__name__} for stub "
             f"({source_key!r}, {source_kind!r}); expected None because "

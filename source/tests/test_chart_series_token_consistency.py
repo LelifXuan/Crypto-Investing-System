@@ -21,6 +21,7 @@ Background:
 
     Audit reference: docs/design-guidelines.md §7.9 (charts) and §13.2 #4.
 """
+
 from __future__ import annotations
 
 import re
@@ -114,9 +115,8 @@ def test_editorial_root_declares_every_series_token() -> None:
         if actual != expected_norm:
             wrong_value.append((token, expected_norm, actual))
     assert not missing, f"editorial.css :root missing series tokens: {missing}"
-    assert not wrong_value, (
-        "Series token value drift in editorial.css: "
-        + ", ".join(f"{a} want={w!r} got={g!r}" for a, w, g in wrong_value)
+    assert not wrong_value, "Series token value drift in editorial.css: " + ", ".join(
+        f"{a} want={w!r} got={g!r}" for a, w, g in wrong_value
     )
 
 
@@ -126,8 +126,8 @@ def test_charts_js_exposes_series_api() -> None:
     for marker in (
         "const SERIES_FALLBACK = Object.freeze(",
         "const CHART_SERIES = Object.freeze(",
-        'export function getSeriesColor(',
-        'export function getPatternFill(',
+        "export function getSeriesColor(",
+        "export function getPatternFill(",
         "globalThis.__CHART_SERIES__",
     ):
         assert marker in src, f"charts.js missing series marker: {marker!r}"
@@ -138,13 +138,31 @@ def test_charts_js_fallBACK_covers_expected_labels() -> None:
     fresh SSR / unit-test bootstrap resolves to the documented hex."""
     src = _read(CHARTS_JS)
     expected_labels = (
-        "EMA12", "EMA30", "EMA60", "EMA120", "EMA200",
-        "VWAP20", "VWAP50", "VWAP100",
-        "RSI", "MACD",
-        "Call OI", "Put OI", "Call Wall", "Put Wall", "Max Pain",
-        "Funding", "IV", "Basis",
-        "XAUT", "MA50", "SMA200",
-        "swing", "neckline", "support", "resistance",
+        "EMA12",
+        "EMA30",
+        "EMA60",
+        "EMA120",
+        "EMA200",
+        "VWAP20",
+        "VWAP50",
+        "VWAP100",
+        "RSI",
+        "MACD",
+        "Call OI",
+        "Put OI",
+        "Call Wall",
+        "Put Wall",
+        "Max Pain",
+        "Funding",
+        "IV",
+        "Basis",
+        "XAUT",
+        "MA50",
+        "SMA200",
+        "swing",
+        "neckline",
+        "support",
+        "resistance",
     )
     # SERIES_FALLBACK keys are valid JS identifiers when they don't contain
     # whitespace, so they appear unquoted (e.g. `EMA12:`). Multi-word keys
@@ -200,8 +218,7 @@ def test_pages_no_more_hex_literals_in_line_or_bar_dataset_calls() -> None:
         src = _read(path)
         matches = inline_hex_pattern.findall(src)
         assert not matches, (
-            f"{path.relative_to(ROOT).as_posix()} still has hex inside line/barDataset: "
-            f"{matches}"
+            f"{path.relative_to(ROOT).as_posix()} still has hex inside line/barDataset: {matches}"
         )
 
 

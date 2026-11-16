@@ -35,12 +35,8 @@ def test_schema_has_availability_state():
     cls_match = re.search(pattern, src, re.DOTALL)
     assert cls_match, "ChipStructureRead 类未找到"
     cls_body = cls_match.group(0)
-    assert "availability_state" in cls_body, (
-        "ChipStructureRead 缺少 availability_state 字段"
-    )
-    assert "availability_reason" in cls_body, (
-        "ChipStructureRead 缺少 availability_reason 字段"
-    )
+    assert "availability_state" in cls_body, "ChipStructureRead 缺少 availability_state 字段"
+    assert "availability_reason" in cls_body, "ChipStructureRead 缺少 availability_reason 字段"
 
 
 def test_schema_risk_score_is_optional():
@@ -90,11 +86,12 @@ def test_alerts_chip_risk_markup_has_availability_guard():
         elif c == "}":
             depth -= 1
         i += 1
-    body = src[sig.start():i]
+    body = src[sig.start() : i]
     # 必须接受 availability 参数
-    has_availability = re.search(
-        r"chipRiskMarkup\(\s*\w+\s*,\s*availability", body
-    ) or "availability" in body[:200]
+    has_availability = (
+        re.search(r"chipRiskMarkup\(\s*\w+\s*,\s*availability", body)
+        or "availability" in body[:200]
+    )
     assert has_availability, "chipRiskMarkup 函数签名必须含 availability 参数"
     # 必须引用 chipAvailabilityGuards
     assert "chipAvailabilityGuards" in body, (
@@ -131,7 +128,7 @@ def test_alerts_chip_state_markup_has_unavailable_and_stale_lkg():
         elif c == "}":
             depth -= 1
         i += 1
-    body = src[sig.start():i]
+    body = src[sig.start() : i]
     assert "unavailable" in body, "chipStateMarkup 缺少 unavailable 枚举"
     assert "stale_lkg" in body, "chipStateMarkup 缺少 stale_lkg 枚举"
 
@@ -158,11 +155,9 @@ def test_final_decision_no_risk_score_extreme_conflict():
         if re.match(r"^    def _final_action\(", line) or re.match(r"^    @staticmethod", line):
             end_line = idx - 1
             break
-    body = "\n".join(lines[start_line - 1:end_line])
+    body = "\n".join(lines[start_line - 1 : end_line])
     # 删掉所有 # 开头的注释行后, 再断言不能出现 risk_score_extreme 的 append
-    code_only = "\n".join(
-        line for line in body.split("\n") if not line.strip().startswith("#")
-    )
+    code_only = "\n".join(line for line in body.split("\n") if not line.strip().startswith("#"))
     assert 'conflicts.append("risk_score_extreme"' not in code_only, (
         "_conflicts 函数体内仍含 conflicts.append('risk_score_extreme'), 与 B1+B2 修复冲突"
     )

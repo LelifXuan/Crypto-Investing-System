@@ -18,6 +18,7 @@ Usage:
   python tests/perf_gate.py --pages all
   python tests/perf_gate.py --pages monitoring-overview --threshold-lcp 3.0
 """
+
 from __future__ import annotations
 
 import argparse
@@ -63,20 +64,20 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 
 # Thresholds
 DEFAULT_THRESHOLDS = {
-    "long_task_warn": 100,    # ms
-    "long_task_fail": 200,    # ms
+    "long_task_warn": 100,  # ms
+    "long_task_fail": 200,  # ms
     "dom_nodes_warn": 3000,
     "dom_nodes_fail": 5000,
-    "lcp_warn": 2500,         # ms
-    "lcp_fail": 4000,         # ms
+    "lcp_warn": 2500,  # ms
+    "lcp_fail": 4000,  # ms
     "cls_warn": 0.1,
     "cls_fail": 0.25,
-    "fcp_warn": 1800,         # ms
-    "fcp_fail": 3000,         # ms
-    "js_size_warn": 500,      # KB
-    "js_size_fail": 1000,     # KB
-    "css_size_warn": 200,     # KB
-    "css_size_fail": 500,     # KB
+    "fcp_warn": 1800,  # ms
+    "fcp_fail": 3000,  # ms
+    "js_size_warn": 500,  # KB
+    "js_size_fail": 1000,  # KB
+    "css_size_warn": 200,  # KB
+    "css_size_fail": 500,  # KB
     "requests_warn": 50,
     "requests_fail": 100,
 }
@@ -176,58 +177,154 @@ def scan_page(page, page_id: str, thresholds: dict) -> dict:
     # 1. Long Task
     lt = metrics["longTaskMax"]
     if lt > thresholds["long_task_fail"]:
-        findings.append({"check": "long-task", "severity": "FAIL", "detail": f"Max long task: {lt:.0f}ms > {thresholds['long_task_fail']}ms"})
+        findings.append(
+            {
+                "check": "long-task",
+                "severity": "FAIL",
+                "detail": f"Max long task: {lt:.0f}ms > {thresholds['long_task_fail']}ms",
+            }
+        )
     elif lt > thresholds["long_task_warn"]:
-        findings.append({"check": "long-task", "severity": "WARN", "detail": f"Max long task: {lt:.0f}ms > {thresholds['long_task_warn']}ms"})
+        findings.append(
+            {
+                "check": "long-task",
+                "severity": "WARN",
+                "detail": f"Max long task: {lt:.0f}ms > {thresholds['long_task_warn']}ms",
+            }
+        )
 
     # 2. DOM nodes
     dn = metrics["domNodes"]
     if dn > thresholds["dom_nodes_fail"]:
-        findings.append({"check": "dom-nodes", "severity": "FAIL", "detail": f"DOM nodes: {dn} > {thresholds['dom_nodes_fail']}"})
+        findings.append(
+            {
+                "check": "dom-nodes",
+                "severity": "FAIL",
+                "detail": f"DOM nodes: {dn} > {thresholds['dom_nodes_fail']}",
+            }
+        )
     elif dn > thresholds["dom_nodes_warn"]:
-        findings.append({"check": "dom-nodes", "severity": "WARN", "detail": f"DOM nodes: {dn} > {thresholds['dom_nodes_warn']}"})
+        findings.append(
+            {
+                "check": "dom-nodes",
+                "severity": "WARN",
+                "detail": f"DOM nodes: {dn} > {thresholds['dom_nodes_warn']}",
+            }
+        )
 
     # 3. LCP
     lcp = metrics["lcp"]
     if lcp > thresholds["lcp_fail"]:
-        findings.append({"check": "lcp", "severity": "FAIL", "detail": f"LCP: {lcp:.0f}ms > {thresholds['lcp_fail']}ms"})
+        findings.append(
+            {
+                "check": "lcp",
+                "severity": "FAIL",
+                "detail": f"LCP: {lcp:.0f}ms > {thresholds['lcp_fail']}ms",
+            }
+        )
     elif lcp > thresholds["lcp_warn"]:
-        findings.append({"check": "lcp", "severity": "WARN", "detail": f"LCP: {lcp:.0f}ms > {thresholds['lcp_warn']}ms"})
+        findings.append(
+            {
+                "check": "lcp",
+                "severity": "WARN",
+                "detail": f"LCP: {lcp:.0f}ms > {thresholds['lcp_warn']}ms",
+            }
+        )
 
     # 4. CLS
     cls = metrics["cls"]
     if cls > thresholds["cls_fail"]:
-        findings.append({"check": "cls", "severity": "FAIL", "detail": f"CLS: {cls:.3f} > {thresholds['cls_fail']}"})
+        findings.append(
+            {
+                "check": "cls",
+                "severity": "FAIL",
+                "detail": f"CLS: {cls:.3f} > {thresholds['cls_fail']}",
+            }
+        )
     elif cls > thresholds["cls_warn"]:
-        findings.append({"check": "cls", "severity": "WARN", "detail": f"CLS: {cls:.3f} > {thresholds['cls_warn']}"})
+        findings.append(
+            {
+                "check": "cls",
+                "severity": "WARN",
+                "detail": f"CLS: {cls:.3f} > {thresholds['cls_warn']}",
+            }
+        )
 
     # 5. FCP
     fcp = metrics["fcp"]
     if fcp > thresholds["fcp_fail"]:
-        findings.append({"check": "fcp", "severity": "FAIL", "detail": f"FCP: {fcp:.0f}ms > {thresholds['fcp_fail']}ms"})
+        findings.append(
+            {
+                "check": "fcp",
+                "severity": "FAIL",
+                "detail": f"FCP: {fcp:.0f}ms > {thresholds['fcp_fail']}ms",
+            }
+        )
     elif fcp > thresholds["fcp_warn"]:
-        findings.append({"check": "fcp", "severity": "WARN", "detail": f"FCP: {fcp:.0f}ms > {thresholds['fcp_warn']}ms"})
+        findings.append(
+            {
+                "check": "fcp",
+                "severity": "WARN",
+                "detail": f"FCP: {fcp:.0f}ms > {thresholds['fcp_warn']}ms",
+            }
+        )
 
     # 6. JS size
     js_kb = metrics["totalJsSize"] / 1024
     if js_kb > thresholds["js_size_fail"]:
-        findings.append({"check": "js-size", "severity": "FAIL", "detail": f"JS: {js_kb:.0f}KB > {thresholds['js_size_fail']}KB"})
+        findings.append(
+            {
+                "check": "js-size",
+                "severity": "FAIL",
+                "detail": f"JS: {js_kb:.0f}KB > {thresholds['js_size_fail']}KB",
+            }
+        )
     elif js_kb > thresholds["js_size_warn"]:
-        findings.append({"check": "js-size", "severity": "WARN", "detail": f"JS: {js_kb:.0f}KB > {thresholds['js_size_warn']}KB"})
+        findings.append(
+            {
+                "check": "js-size",
+                "severity": "WARN",
+                "detail": f"JS: {js_kb:.0f}KB > {thresholds['js_size_warn']}KB",
+            }
+        )
 
     # 7. CSS size
     css_kb = metrics["totalCssSize"] / 1024
     if css_kb > thresholds["css_size_fail"]:
-        findings.append({"check": "css-size", "severity": "FAIL", "detail": f"CSS: {css_kb:.0f}KB > {thresholds['css_size_fail']}KB"})
+        findings.append(
+            {
+                "check": "css-size",
+                "severity": "FAIL",
+                "detail": f"CSS: {css_kb:.0f}KB > {thresholds['css_size_fail']}KB",
+            }
+        )
     elif css_kb > thresholds["css_size_warn"]:
-        findings.append({"check": "css-size", "severity": "WARN", "detail": f"CSS: {css_kb:.0f}KB > {thresholds['css_size_warn']}KB"})
+        findings.append(
+            {
+                "check": "css-size",
+                "severity": "WARN",
+                "detail": f"CSS: {css_kb:.0f}KB > {thresholds['css_size_warn']}KB",
+            }
+        )
 
     # 8. Requests
     req = metrics["totalRequests"]
     if req > thresholds["requests_fail"]:
-        findings.append({"check": "requests", "severity": "FAIL", "detail": f"Requests: {req} > {thresholds['requests_fail']}"})
+        findings.append(
+            {
+                "check": "requests",
+                "severity": "FAIL",
+                "detail": f"Requests: {req} > {thresholds['requests_fail']}",
+            }
+        )
     elif req > thresholds["requests_warn"]:
-        findings.append({"check": "requests", "severity": "WARN", "detail": f"Requests: {req} > {thresholds['requests_warn']}"})
+        findings.append(
+            {
+                "check": "requests",
+                "severity": "WARN",
+                "detail": f"Requests: {req} > {thresholds['requests_warn']}",
+            }
+        )
 
     fail_count = sum(1 for f in findings if f["severity"] == "FAIL")
     warn_count = sum(1 for f in findings if f["severity"] == "WARN")
@@ -291,9 +388,11 @@ def main(argv: list[str]) -> int:
             result = scan_page(page, pid, thresholds)
             tag = result["verdict"]
             m = result["metrics"]
-            print(f"{tag}  LCP={m['lcp_ms']:.0f}ms CLS={m['cls']:.3f} "
-                  f"DOM={m['dom_nodes']} JS={m['js_size_kb']:.0f}KB "
-                  f"longtask={m['long_task_max_ms']:.0f}ms")
+            print(
+                f"{tag}  LCP={m['lcp_ms']:.0f}ms CLS={m['cls']:.3f} "
+                f"DOM={m['dom_nodes']} JS={m['js_size_kb']:.0f}KB "
+                f"longtask={m['long_task_max_ms']:.0f}ms"
+            )
             report["per_page"].append(result)
             ctx.close()
 
@@ -314,8 +413,10 @@ def main(argv: list[str]) -> int:
 
     print()
     print("=" * 60)
-    print(f"perf gate: {page_fails} FAIL, {page_warns} WARN pages | "
-          f"{total_fail} fails, {total_warn} warns total")
+    print(
+        f"perf gate: {page_fails} FAIL, {page_warns} WARN pages | "
+        f"{total_fail} fails, {total_warn} warns total"
+    )
     print("=" * 60)
 
     out_log = SCREENSHOT_DIR / "perf_report.json"

@@ -1,4 +1,5 @@
 """Guard: no native <select markup remaining in page JS modules."""
+
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,7 @@ def test_no_native_select_markup(rel_path):
     assert p.exists(), f"missing page module: {rel_path}"
     src = p.read_text(encoding="utf-8")
     # strip JS line comments (// ...) to avoid false positives in commented-out code
-    cleaned = "\n".join(
-        ln for ln in src.splitlines() if not ln.lstrip().startswith("//")
-    )
+    cleaned = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("//"))
     assert "<select " not in cleaned and "<select>" not in cleaned, (
         f"{rel_path} still uses native <select>; replace with "
         '<button class="dropdown"> + mountDropdown'

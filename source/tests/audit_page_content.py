@@ -29,6 +29,7 @@ Per-page verdict rules (each page must pass ALL applicable checks):
   - no empty-data markers in visible text
   - every chart canvas has at least one dataset with >= 2 data points
 """
+
 from __future__ import annotations
 
 import argparse
@@ -100,42 +101,63 @@ EMPTY_MARKERS_BY_PAGE = {
 # 数据渲染后的承载物:统计卡、表格、列表项)。命中 0 个 = 内容未渲染。
 REQUIRED_EVIDENCE = {
     "market-analysis": [
-        ".analysis-hero-card", ".realtime-card", ".signal-card", ".status-grid",
+        ".analysis-hero-card",
+        ".realtime-card",
+        ".signal-card",
+        ".status-grid",
     ],
     "monitoring-overview": [
-        ".terminal-summary-card", ".monitoring-topbar-grid",
-        ".macro-indicator-card", "table tbody tr",
+        ".terminal-summary-card",
+        ".monitoring-topbar-grid",
+        ".macro-indicator-card",
+        "table tbody tr",
     ],
     "market-structure": [
-        ".structure-summary-grid", ".metric-box", ".structure-main-card",
+        ".structure-summary-grid",
+        ".metric-box",
+        ".structure-main-card",
         "table tbody tr",
     ],
     "market-events": [
-        ".events-feed-card", ".event-card.event-feed-item",
-        ".events-metrics-grid", ".supply-calendar-card",
+        ".events-feed-card",
+        ".event-card.event-feed-item",
+        ".events-metrics-grid",
+        ".supply-calendar-card",
     ],
     "macro-calendar": [
-        "#macro-summary-cards", "#macro-statusbar", ".calendar-grid",
+        "#macro-summary-cards",
+        "#macro-statusbar",
+        ".calendar-grid",
         ".table-wrap table tbody tr",
     ],
     "knowledge-base": [
-        ".knowledge-metrics", ".knowledge-card-grid", ".knowledge-card-summary",
+        ".knowledge-metrics",
+        ".knowledge-card-grid",
+        ".knowledge-card-summary",
         ".knowledge-chip-row",
     ],
     "ashare-etf": [
-        "#etf-equity-curve", ".etf-equity-stat", ".etf-plan-summary",
+        "#etf-equity-curve",
+        ".etf-equity-stat",
+        ".etf-plan-summary",
         ".etf-execution-table-card",
     ],
     "btc-derivatives": [
-        ".btc-decision-card", ".btc-evidence-grid", ".btc-maturity-ladder",
+        ".btc-decision-card",
+        ".btc-evidence-grid",
+        ".btc-maturity-ladder",
         ".btc-table-card table tbody tr",
     ],
     "ai-strategy": [
-        ".scan-matrix-table", ".scan-cell", ".strategy-scan-page",
+        ".scan-matrix-table",
+        ".scan-cell",
+        ".strategy-scan-page",
         ".strategy-operation-card-title",
     ],
     "gold-allocation": [
-        ".gold-workbench-card", ".gold-mini-card", ".gold-price-value",
+        ".gold-workbench-card",
+        ".gold-mini-card",
+        ".gold-price-value",
         ".gold-weight-row",
     ],
 }
@@ -268,15 +290,29 @@ def audit_one_page(page: Page, page_id: str, route: str, wait_ms: int) -> dict:
 
     # 关键数值:统计卡 / 表格首行文本
     samples: dict[str, list[str]] = {}
-    for sel in [".etf-equity-stat", ".etf-plan-summary", ".etf-execution-table-card",
-                ".analysis-hero-card", ".realtime-card", ".signal-card",
-                ".terminal-summary-card", ".monitoring-topbar-grid",
-                ".macro-indicator-card", ".structure-summary-tile", ".metric-box",
-                ".events-feed-card", ".event-card.event-feed-item",
-                "#macro-summary-cards", "#macro-statusbar",
-                ".knowledge-metrics", ".knowledge-card-grid",
-                ".btc-decision-card", ".btc-evidence-grid",
-                ".gold-workbench-card", ".gold-mini-card"]:
+    for sel in [
+        ".etf-equity-stat",
+        ".etf-plan-summary",
+        ".etf-execution-table-card",
+        ".analysis-hero-card",
+        ".realtime-card",
+        ".signal-card",
+        ".terminal-summary-card",
+        ".monitoring-topbar-grid",
+        ".macro-indicator-card",
+        ".structure-summary-tile",
+        ".metric-box",
+        ".events-feed-card",
+        ".event-card.event-feed-item",
+        "#macro-summary-cards",
+        "#macro-statusbar",
+        ".knowledge-metrics",
+        ".knowledge-card-grid",
+        ".btc-decision-card",
+        ".btc-evidence-grid",
+        ".gold-workbench-card",
+        ".gold-mini-card",
+    ]:
         try:
             loc = page.locator(sel)
             cnt = min(loc.count(), 6)
@@ -314,13 +350,7 @@ def audit_one_page(page: Page, page_id: str, route: str, wait_ms: int) -> dict:
     except Exception:
         pass
 
-    ok = (
-        not errors
-        and not pageerrors
-        and not failed
-        and not marker_hits
-        and not chart_empty
-    )
+    ok = not errors and not pageerrors and not failed and not marker_hits and not chart_empty
     return {
         "page_id": page_id,
         "ok": ok,
@@ -386,7 +416,8 @@ def main(argv: list[str]) -> int:
                 if isinstance(ds, list):
                     inner = ", ".join(
                         "%spts/%snn" % (d.get("n", 0), d.get("nonNull", 0))
-                        for d in ds if isinstance(d, dict)
+                        for d in ds
+                        if isinstance(d, dict)
                     )
                     parts.append("%s=[%s]" % (k, inner))
                 else:

@@ -160,7 +160,7 @@ def test_feature_components_do_not_emit_microstructure_scores() -> None:
     assert not (removed_keys & set(components))
     assert components["mtf_trend_source"] == "ema+adx+vwap"
     assert components["structure_source"] == "structure_overall"
-    assert components["momentum_source"] == "rsi[14]+macd_hist,5-20-60-frame-reuse"
+    assert components["momentum_source"] == "closed-candles:rsi-wilder-5-20-60+macd-12-26-9-offset"
 
 
 def test_feature_components_keep_momentum_independent_from_direction_score() -> None:
@@ -191,6 +191,9 @@ def test_feature_components_keep_momentum_independent_from_direction_score() -> 
         "macd_prev_short": 0.5,
         "macd_prev_mid": 0.5,
         "macd_prev_long": 0.5,
+        "rsi_history_short": [50.0] * 90,
+        "rsi_history_mid": [50.0] * 90,
+        "rsi_history_long": [50.0] * 90,
     }
     bullish_direction = StrategySnapshotBuilder._feature_components(
         **base,
@@ -212,18 +215,17 @@ def test_feature_components_keep_momentum_independent_from_direction_score() -> 
         assert bullish_direction[key] == bearish_direction[key], (
             f"{key} depends on direction_metrics"
         )
-    assert bullish_direction["direction_score_aggregate"] != bearish_direction[
-        "direction_score_aggregate"
-    ]
+    assert (
+        bullish_direction["direction_score_aggregate"]
+        != bearish_direction["direction_score_aggregate"]
+    )
 
 
 def test_independence_trend_does_not_drive_structure() -> None:
     """Changing trend inputs must not change structure output."""
     structure_baseline = _build_structure_score({"bias": "bullish"})
     # wild trend input
-    _build_trend_score(
-        {"ema_20": 200, "ema_50": 100, "ema_200": 50, "adx_14": 50}
-    )
+    _build_trend_score({"ema_20": 200, "ema_50": 100, "ema_200": 50, "adx_14": 50})
     structure_after = _build_structure_score({"bias": "bullish"})
     assert structure_baseline == structure_after
 

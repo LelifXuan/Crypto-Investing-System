@@ -17,9 +17,7 @@ from app.services.monitoring_decision_review import (
 
 async def _make_session() -> tuple[AsyncSession, async_sessionmaker, object]:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    session_factory = async_sessionmaker(
-        engine, class_=AsyncSession, expire_on_commit=False
-    )
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     return session_factory(), session_factory, engine
@@ -44,8 +42,7 @@ def _make_cache(
     }
     return ComputedDatasetCache(
         cache_key=(
-            "monitoring_decision_brief:"
-            f"{instrument_id}:{timeframe}:{snapshot_id}:decision_brief_v1"
+            f"monitoring_decision_brief:{instrument_id}:{timeframe}:{snapshot_id}:decision_brief_v1"
         ),
         dataset_type=DECISION_BRIEF_DATASET_TYPE,
         instrument_id=instrument_id,

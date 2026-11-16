@@ -17,6 +17,7 @@ Both helpers are pure (fake ctx / fake scale in, pixel or baseline out), so
 these tests execute the real shipped implementation under node instead of
 asserting against a copy of it.
 """
+
 from __future__ import annotations
 
 import json
@@ -37,11 +38,32 @@ _HELPERS_END = "const referenceLines"
 # and the real wall values (75000 / 79000 / 80000) plus the strikes that
 # bracket spot (86000 / 88000).
 STRIKE_LABELS = [
-    "62000.0", "64000.0", "66000.0", "70000.0", "72000.0", "74000.0",
-    "75000.0", "76000.0", "78000.0", "79000.0", "80000.0", "82000.0",
-    "84000.0", "86000.0", "88000.0", "90000.0", "92000.0", "94000.0",
-    "96000.0", "98000.0", "100000.0", "102000.0", "104000.0", "106000.0",
-    "108000.0", "110000.0",
+    "62000.0",
+    "64000.0",
+    "66000.0",
+    "70000.0",
+    "72000.0",
+    "74000.0",
+    "75000.0",
+    "76000.0",
+    "78000.0",
+    "79000.0",
+    "80000.0",
+    "82000.0",
+    "84000.0",
+    "86000.0",
+    "88000.0",
+    "90000.0",
+    "92000.0",
+    "94000.0",
+    "96000.0",
+    "98000.0",
+    "100000.0",
+    "102000.0",
+    "104000.0",
+    "106000.0",
+    "108000.0",
+    "110000.0",
 ]
 
 
@@ -143,9 +165,7 @@ class TestReferenceLabelCollision:
         row cap bounds how far the baseline can drift."""
         baselines = _run_layout([("Wall", 400, 50)] * 6)
         assert baselines[0] == 50
-        assert max(baselines) <= 50 + 12 * 4, (
-            "baseline drift must stay within the row cap"
-        )
+        assert max(baselines) <= 50 + 12 * 4, "baseline drift must stay within the row cap"
         assert baselines == sorted(baselines), "labels fill rows top-down in order"
 
 
@@ -167,9 +187,7 @@ class TestReferenceLineXResolution:
         88000 (index 14) strikes and used to be dropped entirely."""
         (pixel,) = _run_resolver([86010.14])
         low, high = 100 + 13 * 10, 100 + 14 * 10
-        assert low < pixel < high, (
-            f"spot must fall between the bracket strikes, got {pixel}"
-        )
+        assert low < pixel < high, f"spot must fall between the bracket strikes, got {pixel}"
         assert pixel == pytest.approx(100 + (13 + 10.14 / 2000) * 10, abs=0.01)
 
     def test_value_outside_the_labelled_range_is_dropped(self, node_available):
@@ -183,7 +201,7 @@ class TestReferenceLineXResolution:
 class TestReferenceLinesWiring:
     def test_plugin_resolves_vertical_x_through_the_resolver(self):
         src = _read()
-        plugin = src[src.index("const referenceLines"):src.index("const expiryAnchors")]
+        plugin = src[src.index("const referenceLines") : src.index("const expiryAnchors")]
         assert "resolveReferenceLineX(chart, xScale, annotation.x)" in plugin, (
             "vertical annotations must go through resolveReferenceLineX"
         )
@@ -191,7 +209,7 @@ class TestReferenceLinesWiring:
     def test_plugin_routes_labels_through_the_reservation_helper(self):
         """A refactor that drops the helper would silently restore the overlap."""
         src = _read()
-        plugin = src[src.index("const referenceLines"):src.index("const expiryAnchors")]
+        plugin = src[src.index("const referenceLines") : src.index("const expiryAnchors")]
         assert "reserveReferenceLabelY(" in plugin, (
             "referenceLines must place its labels via reserveReferenceLabelY"
         )
@@ -200,7 +218,7 @@ class TestReferenceLinesWiring:
         """Hoisting `placed` to module scope would leak occupied rows across
         every redraw and every chart on the page, pushing labels steadily down."""
         src = _read()
-        plugin = src[src.index("const referenceLines"):src.index("const expiryAnchors")]
+        plugin = src[src.index("const referenceLines") : src.index("const expiryAnchors")]
         body = plugin[: plugin.index("config.annotations")]
         assert "const placedLabels = []" in body, (
             "the occupied-box list must be allocated inside afterDatasetsDraw"
@@ -210,7 +228,7 @@ class TestReferenceLinesWiring:
         """Collision uses ctx.measureText, so the font set before measuring
         must be the same constant future edits change."""
         src = _read()
-        plugin = src[src.index("const referenceLines"):src.index("const expiryAnchors")]
+        plugin = src[src.index("const referenceLines") : src.index("const expiryAnchors")]
         assert "ctx.font = REFERENCE_LABEL_FONT" in plugin, (
             "referenceLines must set ctx.font from REFERENCE_LABEL_FONT before "
             "measuring, otherwise the measured widths do not match the drawn text"

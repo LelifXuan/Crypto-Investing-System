@@ -19,10 +19,7 @@ def test_chip_payload_declares_signed_scale_and_proxy_label() -> None:
     repo = SimpleNamespace()
     service = ChipStructureService(repository=repo)  # type: ignore[arg-type]
 
-    candles = [
-        {"close": 100.0 + i * 0.5}
-        for i in range(40)
-    ]
+    candles = [{"close": 100.0 + i * 0.5} for i in range(40)]
 
     async def _fake_load(instrument_id: str, timeframe: str) -> list[dict]:
         return candles

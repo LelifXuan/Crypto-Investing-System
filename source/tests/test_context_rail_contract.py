@@ -10,6 +10,7 @@ at which point ``ui/contextRail.js`` had no consumers left and was deleted.
 The rail must not come back: a page mounting it would import a module that no
 longer exists.
 """
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +33,7 @@ def test_context_rail_module_is_gone() -> None:
 
 
 def test_no_page_mounts_the_context_rail() -> None:
-    offenders = [
-        name for name, source in _page_sources().items() if "mountContextRail" in source
-    ]
+    offenders = [name for name, source in _page_sources().items() if "mountContextRail" in source]
     assert offenders == [], f"these pages still mount the removed rail: {offenders}"
 
 

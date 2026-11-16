@@ -1,0 +1,1604 @@
+{
+  "schema_objects": [
+    [
+      "table",
+      "account_equity_snapshots",
+      "account_equity_snapshots",
+      "CREATE TABLE account_equity_snapshots (\n\tid INTEGER NOT NULL, \n\tsnapshot_id VARCHAR(128) NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tequity NUMERIC(38, 18) NOT NULL, \n\tcurrency VARCHAR(16) NOT NULL, \n\tfx_snapshot_id VARCHAR(128), \n\tvaluation_time DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_account_equity_snapshots PRIMARY KEY (id), \n\tCONSTRAINT uq_account_equity_snapshot UNIQUE (account_id, snapshot_id), \n\tCONSTRAINT fk_account_equity_snapshots_account_id_accounts FOREIGN KEY(account_id) REFERENCES accounts (account_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_account_equity_snapshots_fx_snapshot_id_fx_valuation_snapshots FOREIGN KEY(fx_snapshot_id) REFERENCES fx_valuation_snapshots (snapshot_id)\n)"
+    ],
+    [
+      "table",
+      "accounts",
+      "accounts",
+      "CREATE TABLE accounts (\n\taccount_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\tvenue VARCHAR NOT NULL, \n\tbase_currency VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_accounts PRIMARY KEY (account_id), \n\tCONSTRAINT fk_accounts_tenant_id_tenants FOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id)\n)"
+    ],
+    [
+      "table",
+      "alembic_version",
+      "alembic_version",
+      "CREATE TABLE alembic_version (\n\tversion_num VARCHAR(32) NOT NULL, \n\tCONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)\n)"
+    ],
+    [
+      "table",
+      "computed_dataset_cache",
+      "computed_dataset_cache",
+      "CREATE TABLE computed_dataset_cache (\n\tdataset_cache_id INTEGER NOT NULL, \n\tcache_key VARCHAR NOT NULL, \n\tdataset_type VARCHAR NOT NULL, \n\tinstrument_id VARCHAR, \n\ttimeframe VARCHAR, \n\tsource_data_ts DATETIME, \n\tsource_hash VARCHAR, \n\tpayload_json JSON NOT NULL, \n\tcache_state VARCHAR NOT NULL, \n\tsource_version VARCHAR NOT NULL, \n\tcalculated_at DATETIME DEFAULT CURRENT_TIMESTAMP, \n\texpires_at DATETIME, \n\tcost_ms INTEGER, \n\terror_message VARCHAR, \n\tmeta_json JSON NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_computed_dataset_cache PRIMARY KEY (dataset_cache_id), \n\tCONSTRAINT uq_computed_dataset_cache_key UNIQUE (cache_key)\n)"
+    ],
+    [
+      "table",
+      "decision_input_snapshots",
+      "decision_input_snapshots",
+      "CREATE TABLE decision_input_snapshots (\n\tsnapshot_id VARCHAR(128) NOT NULL, \n\tinstrument_id VARCHAR(128) NOT NULL, \n\tobserved_at DATETIME NOT NULL, \n\tmark_price NUMERIC(38, 18), \n\tsource_version VARCHAR(64) NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_decision_input_snapshots PRIMARY KEY (snapshot_id)\n)"
+    ],
+    [
+      "table",
+      "domain_snapshot_records",
+      "domain_snapshot_records",
+      "CREATE TABLE domain_snapshot_records (\n\tsnapshot_id VARCHAR(160) NOT NULL, \n\tdomain VARCHAR(64) NOT NULL, \n\tinstrument_id VARCHAR(128) NOT NULL, \n\ttimeframe VARCHAR(32), \n\tobserved_at DATETIME NOT NULL, \n\texpires_at DATETIME, \n\tsource_version VARCHAR(64) NOT NULL, \n\tcompleteness NUMERIC(18, 8) NOT NULL, \n\terror_code VARCHAR(128), \n\tsource_manifest_hash VARCHAR(64) NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP, \n\tCONSTRAINT pk_domain_snapshot_records PRIMARY KEY (snapshot_id)\n)"
+    ],
+    [
+      "table",
+      "event_outbox",
+      "event_outbox",
+      "CREATE TABLE event_outbox (\n\toutbox_id INTEGER NOT NULL, \n\tevent_id TEXT NOT NULL, \n\tevent_type TEXT NOT NULL, \n\tstatus TEXT NOT NULL, \n\tattempts INTEGER NOT NULL, \n\tavailable_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tprocessed_at DATETIME, \n\tlast_error TEXT, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_event_outbox PRIMARY KEY (outbox_id), \n\tCONSTRAINT uq_event_outbox_event_id UNIQUE (event_id), \n\tCONSTRAINT fk_event_outbox_event_id_event_store FOREIGN KEY(event_id) REFERENCES event_store (event_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "event_store",
+      "event_store",
+      "CREATE TABLE event_store (\n\tevent_id TEXT NOT NULL, \n\tevent_type TEXT NOT NULL, \n\tschema_version INTEGER NOT NULL, \n\tsource TEXT NOT NULL, \n\tpartition_key TEXT NOT NULL, \n\tidempotency_key TEXT, \n\tts_event DATETIME NOT NULL, \n\tts_ingest DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\ttrace_id TEXT, \n\tspan_id TEXT, \n\tpayload JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_event_store PRIMARY KEY (event_id)\n)"
+    ],
+    [
+      "table",
+      "fill_lot_allocations",
+      "fill_lot_allocations",
+      "CREATE TABLE fill_lot_allocations (\n\tid INTEGER NOT NULL, \n\tclosing_fill_row_id INTEGER NOT NULL, \n\tposition_lot_id INTEGER NOT NULL, \n\tallocated_qty NUMERIC(38, 18) NOT NULL, \n\tentry_price NUMERIC(38, 18) NOT NULL, \n\texit_price NUMERIC(38, 18) NOT NULL, \n\trealized_pnl NUMERIC(38, 18) NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_fill_lot_allocations PRIMARY KEY (id), \n\tCONSTRAINT uq_fill_lot_allocation UNIQUE (closing_fill_row_id, position_lot_id), \n\tCONSTRAINT ck_fill_lot_allocations_ck_lot_allocation_quantity_positive CHECK (allocated_qty > 0), \n\tCONSTRAINT fk_fill_lot_allocations_closing_fill_row_id_fills FOREIGN KEY(closing_fill_row_id) REFERENCES fills (id), \n\tCONSTRAINT fk_fill_lot_allocations_position_lot_id_position_lots FOREIGN KEY(position_lot_id) REFERENCES position_lots (id)\n)"
+    ],
+    [
+      "table",
+      "fills",
+      "fills",
+      "CREATE TABLE fills (\n\tid INTEGER NOT NULL, \n\torder_id INTEGER, \n\taccount_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tfill_id VARCHAR(128) NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tqty NUMERIC(38, 18) NOT NULL, \n\tprice NUMERIC(38, 18) NOT NULL, \n\tfee NUMERIC(38, 18) NOT NULL, \n\tfee_currency VARCHAR(16) NOT NULL, \n\tliquidity VARCHAR(8) NOT NULL, \n\tsource VARCHAR(32) NOT NULL, \n\tts_event DATETIME NOT NULL, \n\tts_ingest DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_fills PRIMARY KEY (id), \n\tCONSTRAINT uq_fill_idempotency UNIQUE (source, account_id, fill_id), \n\tCONSTRAINT fk_fills_order_id_orders FOREIGN KEY(order_id) REFERENCES orders (id) ON DELETE SET NULL, \n\tCONSTRAINT fk_fills_account_id_accounts FOREIGN KEY(account_id) REFERENCES accounts (account_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_fills_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "funding_events",
+      "funding_events",
+      "CREATE TABLE funding_events (\n\tid INTEGER NOT NULL, \n\tsource VARCHAR(32) NOT NULL, \n\tevent_id VARCHAR(128) NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tamount NUMERIC(38, 18) NOT NULL, \n\tcurrency VARCHAR(16) NOT NULL, \n\tfx_snapshot_id VARCHAR(128), \n\tfunding_interval_hours NUMERIC(38, 18), \n\tts_event DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_funding_events PRIMARY KEY (id), \n\tCONSTRAINT uq_funding_event UNIQUE (source, account_id, event_id), \n\tCONSTRAINT ck_funding_events_ck_funding_interval_positive CHECK (funding_interval_hours IS NULL OR funding_interval_hours > 0), \n\tCONSTRAINT fk_funding_events_account_id_accounts FOREIGN KEY(account_id) REFERENCES accounts (account_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_funding_events_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_funding_events_fx_snapshot_id_fx_valuation_snapshots FOREIGN KEY(fx_snapshot_id) REFERENCES fx_valuation_snapshots (snapshot_id)\n)"
+    ],
+    [
+      "table",
+      "fx_valuation_snapshots",
+      "fx_valuation_snapshots",
+      "CREATE TABLE fx_valuation_snapshots (\n\tsnapshot_id VARCHAR(128) NOT NULL, \n\tbase_currency VARCHAR(16) NOT NULL, \n\tquote_currency VARCHAR(16) NOT NULL, \n\trate NUMERIC(38, 18) NOT NULL, \n\tsource VARCHAR(64) NOT NULL, \n\tobserved_at DATETIME NOT NULL, \n\tavailable_at DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_fx_valuation_snapshots PRIMARY KEY (snapshot_id), \n\tCONSTRAINT ck_fx_valuation_snapshots_ck_fx_rate_positive CHECK (rate > 0), \n\tCONSTRAINT ck_fx_valuation_snapshots_ck_fx_available_after_observed CHECK (available_at >= observed_at)\n)"
+    ],
+    [
+      "table",
+      "gold_execution_events",
+      "gold_execution_events",
+      "CREATE TABLE gold_execution_events (\n\tevent_id VARCHAR(64) NOT NULL, \n\ttenant_id VARCHAR(128) NOT NULL, \n\tuser_id VARCHAR(128) NOT NULL, \n\tidempotency_key VARCHAR(128) NOT NULL, \n\tevent_type VARCHAR(32) NOT NULL, \n\tamount NUMERIC(38, 18) NOT NULL, \n\tprice NUMERIC(38, 18), \n\tquantity NUMERIC(38, 18), \n\texecuted_at DATETIME NOT NULL, \n\tmetadata_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_gold_execution_events PRIMARY KEY (event_id), \n\tCONSTRAINT uq_gold_execution_idempotency UNIQUE (tenant_id, user_id, idempotency_key)\n)"
+    ],
+    [
+      "table",
+      "gold_oi_daily_snapshots",
+      "gold_oi_daily_snapshots",
+      "CREATE TABLE gold_oi_daily_snapshots (\n\tsnapshot_id VARCHAR(64) NOT NULL, \n\tsource VARCHAR(64) NOT NULL, \n\tcontract VARCHAR(64) NOT NULL, \n\tbucket_date DATE NOT NULL, \n\topen_interest NUMERIC(38, 18) NOT NULL, \n\tobserved_at DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_gold_oi_daily_snapshots PRIMARY KEY (snapshot_id), \n\tCONSTRAINT uq_gold_oi_daily_bucket UNIQUE (source, contract, bucket_date)\n)"
+    ],
+    [
+      "table",
+      "gold_policy_versions",
+      "gold_policy_versions",
+      "CREATE TABLE gold_policy_versions (\n\tpolicy_id VARCHAR(64) NOT NULL, \n\ttenant_id VARCHAR(128) NOT NULL, \n\tuser_id VARCHAR(128) NOT NULL, \n\tversion INTEGER NOT NULL, \n\tbase_currency VARCHAR(16) NOT NULL, \n\tportfolio_total NUMERIC(38, 18) NOT NULL, \n\tgold_current_value NUMERIC(38, 18) NOT NULL, \n\tavailable_cash NUMERIC(38, 18), \n\ttarget_min NUMERIC(18, 8) NOT NULL, \n\ttarget_max NUMERIC(18, 8) NOT NULL, \n\tbase_dca_amount NUMERIC(38, 18) NOT NULL, \n\tfixed_dip_add_amount NUMERIC(38, 18) NOT NULL, \n\tcooldown_days INTEGER NOT NULL, \n\tquote_max_age_seconds INTEGER NOT NULL, \n\tconfirmations_required INTEGER NOT NULL, \n\tdrawdown_threshold NUMERIC(18, 8) NOT NULL, \n\tpause_base_when_overweight BOOLEAN NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_gold_policy_versions PRIMARY KEY (policy_id), \n\tCONSTRAINT uq_gold_policy_version UNIQUE (tenant_id, user_id, version)\n)"
+    ],
+    [
+      "table",
+      "idempotency_keys",
+      "idempotency_keys",
+      "CREATE TABLE idempotency_keys (\n\tkey_id INTEGER NOT NULL, \n\tidempotency_key TEXT NOT NULL, \n\trequest_path TEXT NOT NULL, \n\trequest_hash TEXT NOT NULL, \n\tstate TEXT NOT NULL, \n\tresponse_status INTEGER, \n\tresponse_body TEXT, \n\tcontent_type TEXT, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_idempotency_keys PRIMARY KEY (key_id), \n\tCONSTRAINT uq_idempotency_keys_path_key UNIQUE (idempotency_key, request_path)\n)"
+    ],
+    [
+      "table",
+      "indicator_alert_events",
+      "indicator_alert_events",
+      "CREATE TABLE indicator_alert_events (\n\talert_event_id VARCHAR NOT NULL, \n\trule_key VARCHAR NOT NULL, \n\tindicator_key VARCHAR NOT NULL, \n\tobservation_id VARCHAR, \n\tseverity VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tinstrument_id VARCHAR, \n\tasset_code VARCHAR, \n\ttimeframe VARCHAR, \n\ttriggered_at DATETIME NOT NULL, \n\tresolved_at DATETIME, \n\tdedupe_key VARCHAR NOT NULL, \n\ttitle VARCHAR NOT NULL, \n\tmessage VARCHAR NOT NULL, \n\tevent_payload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_alert_events PRIMARY KEY (alert_event_id), \n\tCONSTRAINT uq_indicator_alert_events_dedupe UNIQUE (dedupe_key), \n\tCONSTRAINT fk_indicator_alert_events_rule_key_indicator_alert_rules FOREIGN KEY(rule_key) REFERENCES indicator_alert_rules (rule_key)\n)"
+    ],
+    [
+      "table",
+      "indicator_alert_rules",
+      "indicator_alert_rules",
+      "CREATE TABLE indicator_alert_rules (\n\trule_key VARCHAR NOT NULL, \n\tindicator_key VARCHAR NOT NULL, \n\tenabled BOOLEAN NOT NULL, \n\tseverity VARCHAR NOT NULL, \n\tcategory VARCHAR NOT NULL, \n\tscope_type VARCHAR NOT NULL, \n\tcondition_type VARCHAR NOT NULL, \n\tcomparator VARCHAR, \n\tthreshold_num NUMERIC(30, 10), \n\tlower_threshold_num NUMERIC(30, 10), \n\tupper_threshold_num NUMERIC(30, 10), \n\tstate_value VARCHAR, \n\tpercentile_ref_window_points INTEGER, \n\tconsecutive_points INTEGER, \n\tdedupe_window_seconds INTEGER NOT NULL, \n\tcooldown_seconds INTEGER NOT NULL, \n\taction_channels_json JSON NOT NULL, \n\tmessage_template VARCHAR NOT NULL, \n\textra_config_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_alert_rules PRIMARY KEY (rule_key), \n\tCONSTRAINT fk_indicator_alert_rules_indicator_key_indicator_definitions FOREIGN KEY(indicator_key) REFERENCES indicator_definitions (indicator_key)\n)"
+    ],
+    [
+      "table",
+      "indicator_definitions",
+      "indicator_definitions",
+      "CREATE TABLE indicator_definitions (\n\tindicator_key VARCHAR NOT NULL, \n\tdisplay_name VARCHAR NOT NULL, \n\tcategory VARCHAR NOT NULL, \n\tfamily VARCHAR NOT NULL, \n\tsource_provider VARCHAR NOT NULL, \n\tsource_kind VARCHAR NOT NULL, \n\tcalc_engine VARCHAR NOT NULL, \n\tcalc_params_json JSON NOT NULL, \n\tsupported_assets_json JSON NOT NULL, \n\tsupported_timeframes_json JSON NOT NULL, \n\toutput_fields_json JSON NOT NULL, \n\tsignal_states_json JSON NOT NULL, \n\tdefault_thresholds_json JSON NOT NULL, \n\tuse_cases_json JSON NOT NULL, \n\tis_enabled BOOLEAN NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_definitions PRIMARY KEY (indicator_key)\n)"
+    ],
+    [
+      "table",
+      "indicator_monitoring_policies",
+      "indicator_monitoring_policies",
+      "CREATE TABLE indicator_monitoring_policies (\n\tpolicy_id VARCHAR NOT NULL, \n\tindicator_key VARCHAR NOT NULL, \n\tscope_type VARCHAR NOT NULL, \n\tinstrument_id VARCHAR, \n\tasset_code VARCHAR, \n\ttimeframe VARCHAR, \n\tmode VARCHAR NOT NULL, \n\tinterval_seconds INTEGER, \n\tcron_expr VARCHAR, \n\ttimezone VARCHAR, \n\tevent_key VARCHAR, \n\tcalendar_source VARCHAR, \n\trelease_key VARCHAR, \n\tfallback_interval_seconds INTEGER, \n\tpriority INTEGER NOT NULL, \n\tis_enabled BOOLEAN NOT NULL, \n\tlast_run_at DATETIME, \n\tnext_run_at DATETIME, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_monitoring_policies PRIMARY KEY (policy_id), \n\tCONSTRAINT uq_indicator_monitoring_policies_scope UNIQUE (indicator_key, scope_type, instrument_id, asset_code, timeframe), \n\tCONSTRAINT fk_indicator_monitoring_policies_indicator_key_indicator_definitions FOREIGN KEY(indicator_key) REFERENCES indicator_definitions (indicator_key)\n)"
+    ],
+    [
+      "table",
+      "indicator_observations",
+      "indicator_observations",
+      "CREATE TABLE indicator_observations (\n\tobservation_id VARCHAR NOT NULL, \n\tdedupe_key VARCHAR NOT NULL, \n\tindicator_key VARCHAR NOT NULL, \n\tcategory VARCHAR NOT NULL, \n\tinstrument_id VARCHAR, \n\tasset_code VARCHAR, \n\tcountry_code VARCHAR, \n\ttimeframe VARCHAR, \n\tobservation_ts DATETIME NOT NULL, \n\teffective_start_ts DATETIME, \n\teffective_end_ts DATETIME, \n\tvalue_num NUMERIC(30, 10), \n\tvalue_text VARCHAR, \n\tvalue_json JSON NOT NULL, \n\tbaseline_num NUMERIC(30, 10), \n\tdelta_num NUMERIC(30, 10), \n\tzscore_num NUMERIC(20, 8), \n\tpercentile_num NUMERIC(10, 4), \n\tsignal_state VARCHAR, \n\tsignal_score NUMERIC(10, 4), \n\tsource_provider VARCHAR NOT NULL, \n\tsource_ref VARCHAR, \n\tsource_granularity VARCHAR, \n\tis_preliminary BOOLEAN NOT NULL, \n\tquality_score NUMERIC(5, 2) NOT NULL, \n\trun_id VARCHAR, \n\tinserted_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_observations PRIMARY KEY (observation_id), \n\tCONSTRAINT uq_indicator_observations_dedupe UNIQUE (dedupe_key), \n\tCONSTRAINT fk_indicator_observations_indicator_key_indicator_definitions FOREIGN KEY(indicator_key) REFERENCES indicator_definitions (indicator_key)\n)"
+    ],
+    [
+      "table",
+      "indicator_refresh_policies",
+      "indicator_refresh_policies",
+      "CREATE TABLE indicator_refresh_policies (\n\tpolicy_id INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tprice_kind VARCHAR NOT NULL, \n\tsource_preference VARCHAR NOT NULL, \n\tis_enabled BOOLEAN NOT NULL, \n\tpersist_candles BOOLEAN NOT NULL, \n\tfetch_limit INTEGER NOT NULL, \n\tparameters_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_refresh_policies PRIMARY KEY (policy_id), \n\tCONSTRAINT uq_indicator_refresh_policies_unique UNIQUE (instrument_id, timeframe, price_kind, source_preference), \n\tCONSTRAINT fk_indicator_refresh_policies_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "indicator_runs",
+      "indicator_runs",
+      "CREATE TABLE indicator_runs (\n\trun_id VARCHAR NOT NULL, \n\tindicator_key VARCHAR NOT NULL, \n\tscope_type VARCHAR NOT NULL, \n\tscope_ref VARCHAR, \n\tstatus VARCHAR NOT NULL, \n\ttrigger_type VARCHAR NOT NULL, \n\ttrigger_ref VARCHAR, \n\tstarted_at DATETIME NOT NULL, \n\tfinished_at DATETIME, \n\trows_written INTEGER NOT NULL, \n\terror_code VARCHAR, \n\terror_message VARCHAR, \n\tstats_json JSON NOT NULL, \n\tCONSTRAINT pk_indicator_runs PRIMARY KEY (run_id)\n)"
+    ],
+    [
+      "table",
+      "indicator_values",
+      "indicator_values",
+      "CREATE TABLE indicator_values (\n\tindicator_value_id INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tindicator_name VARCHAR NOT NULL, \n\tparams_hash VARCHAR NOT NULL, \n\tts_value DATETIME NOT NULL, \n\tvalue_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_indicator_values PRIMARY KEY (indicator_value_id), \n\tCONSTRAINT uq_indicator_values_unique UNIQUE (instrument_id, timeframe, indicator_name, params_hash, ts_value), \n\tCONSTRAINT fk_indicator_values_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "instruments",
+      "instruments",
+      "CREATE TABLE instruments (\n\tinstrument_id VARCHAR NOT NULL, \n\tvenue VARCHAR NOT NULL, \n\tsymbol VARCHAR NOT NULL, \n\tasset_class VARCHAR NOT NULL, \n\tbase_ccy VARCHAR NOT NULL, \n\tquote_ccy VARCHAR NOT NULL, \n\tsettle_ccy VARCHAR NOT NULL, \n\ttick_size NUMERIC(38, 18) NOT NULL, \n\tlot_size NUMERIC(38, 18) NOT NULL, \n\tcontract_multiplier NUMERIC(38, 18) NOT NULL, \n\tmargin_model VARCHAR NOT NULL, \n\tmetadata JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_instruments PRIMARY KEY (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "macro_event_calendar",
+      "macro_event_calendar",
+      "CREATE TABLE macro_event_calendar (\n\tevent_id VARCHAR NOT NULL, \n\tprovider_key VARCHAR NOT NULL, \n\tevent_key VARCHAR NOT NULL, \n\tcountry_code VARCHAR NOT NULL, \n\ttitle VARCHAR NOT NULL, \n\tscheduled_at DATETIME NOT NULL, \n\tactual_value_num NUMERIC(30, 10), \n\tconsensus_value_num NUMERIC(30, 10), \n\tprevious_value_num NUMERIC(30, 10), \n\tsurprise_num NUMERIC(30, 10), \n\timportance VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tsource_ref VARCHAR, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, observation_period VARCHAR, released_at DATETIME, available_at DATETIME, revised_at DATETIME, vintage VARCHAR, \n\tCONSTRAINT pk_macro_event_calendar PRIMARY KEY (event_id), \n\tCONSTRAINT uq_macro_event_calendar_unique UNIQUE (provider_key, event_key, scheduled_at)\n)"
+    ],
+    [
+      "table",
+      "macro_source_health",
+      "macro_source_health",
+      "CREATE TABLE macro_source_health (\n\tid INTEGER NOT NULL, \n\tprovider_key VARCHAR NOT NULL, \n\tsource_key VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tmessage VARCHAR, \n\tlast_success_at DATETIME, \n\tlast_failure_at DATETIME, \n\tlatency_ms INTEGER, \n\tpayload_json JSON NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_macro_source_health PRIMARY KEY (id), \n\tCONSTRAINT uq_macro_source_health_source UNIQUE (provider_key, source_key)\n)"
+    ],
+    [
+      "table",
+      "mark_prices",
+      "mark_prices",
+      "CREATE TABLE mark_prices (\n\tmark_id INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tmark_price NUMERIC(38, 18) NOT NULL, \n\tsource VARCHAR NOT NULL, \n\tts_event DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_mark_prices PRIMARY KEY (mark_id), \n\tCONSTRAINT fk_mark_prices_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "market_candles",
+      "market_candles",
+      "CREATE TABLE market_candles (\n\tcandle_id INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tts_open DATETIME NOT NULL, \n\topen NUMERIC(38, 18) NOT NULL, \n\thigh NUMERIC(38, 18) NOT NULL, \n\tlow NUMERIC(38, 18) NOT NULL, \n\tclose NUMERIC(38, 18) NOT NULL, \n\tvolume NUMERIC(38, 18) NOT NULL, \n\tsource VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_market_candles PRIMARY KEY (candle_id), \n\tCONSTRAINT uq_market_candles_unique UNIQUE (instrument_id, timeframe, ts_open, source), \n\tCONSTRAINT fk_market_candles_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "market_event_instruments",
+      "market_event_instruments",
+      "CREATE TABLE market_event_instruments (\n\tevent_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tCONSTRAINT pk_market_event_instruments PRIMARY KEY (event_id, instrument_id), \n\tCONSTRAINT fk_market_event_instruments_event_id_market_events FOREIGN KEY(event_id) REFERENCES market_events (event_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_market_event_instruments_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "market_event_translation_map",
+      "market_event_translation_map",
+      "CREATE TABLE market_event_translation_map (\n\tid INTEGER NOT NULL, \n\tevent_id VARCHAR NOT NULL, \n\tfield_name VARCHAR NOT NULL, \n\tprovider VARCHAR NOT NULL, \n\tsource_language VARCHAR NOT NULL, \n\ttarget_language VARCHAR NOT NULL, \n\tnormalized_text_hash VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\ttranslated_text VARCHAR, \n\terror_message VARCHAR, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_market_event_translation_map PRIMARY KEY (id), \n\tCONSTRAINT uq_market_event_translation_map UNIQUE (event_id, field_name, provider, target_language), \n\tCONSTRAINT fk_market_event_translation_map_event_id_market_events FOREIGN KEY(event_id) REFERENCES market_events (event_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "market_events",
+      "market_events",
+      "CREATE TABLE market_events (\n\tevent_id VARCHAR NOT NULL, \n\tcategory VARCHAR NOT NULL, \n\ttitle VARCHAR NOT NULL, \n\tsummary VARCHAR, \n\tsource VARCHAR NOT NULL, \n\treliability VARCHAR NOT NULL, \n\tts_event DATETIME NOT NULL, \n\tts_ingest DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, published_at DATETIME, available_at DATETIME, translated_at DATETIME, is_frozen BOOLEAN NOT NULL DEFAULT 0, \n\tCONSTRAINT pk_market_events PRIMARY KEY (event_id)\n)"
+    ],
+    [
+      "table",
+      "orders",
+      "orders",
+      "CREATE TABLE orders (\n\tid INTEGER NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\torder_type VARCHAR(16) NOT NULL, \n\tprice NUMERIC(38, 18) NOT NULL, \n\tqty NUMERIC(38, 18) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\texchange_order_id VARCHAR(128), \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_orders PRIMARY KEY (id), \n\tCONSTRAINT fk_orders_account_id_accounts FOREIGN KEY(account_id) REFERENCES accounts (account_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_orders_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "page_snapshot_cache",
+      "page_snapshot_cache",
+      "CREATE TABLE page_snapshot_cache (\n\tcache_id INTEGER NOT NULL, \n\tcache_key VARCHAR NOT NULL, \n\tpage_type VARCHAR NOT NULL, \n\tinstrument_id VARCHAR, \n\ttimeframe VARCHAR, \n\tpayload_json JSON NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tcache_state VARCHAR NOT NULL, \n\tsnapshot_at DATETIME, \n\tdata_ts DATETIME, \n\texpires_at DATETIME, \n\tsource_updated_at DATETIME, \n\tsource_version VARCHAR NOT NULL, \n\tcost_ms INTEGER, \n\tlast_error VARCHAR, \n\tmeta_json JSON NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_page_snapshot_cache PRIMARY KEY (cache_id), \n\tCONSTRAINT uq_page_snapshot_cache_key UNIQUE (cache_key)\n)"
+    ],
+    [
+      "table",
+      "position_ledger_entries",
+      "position_ledger_entries",
+      "CREATE TABLE position_ledger_entries (\n\tid INTEGER NOT NULL, \n\tposition_id INTEGER NOT NULL, \n\tfill_row_id INTEGER NOT NULL, \n\tsequence INTEGER NOT NULL, \n\tsigned_qty_delta NUMERIC(38, 18) NOT NULL, \n\tsigned_qty_before NUMERIC(38, 18) NOT NULL, \n\tsigned_qty_after NUMERIC(38, 18) NOT NULL, \n\tavg_price_before NUMERIC(38, 18) NOT NULL, \n\tavg_price_after NUMERIC(38, 18) NOT NULL, \n\trealized_pnl_delta NUMERIC(38, 18) NOT NULL, \n\trealized_pnl_currency VARCHAR(16) NOT NULL, \n\tcost_method VARCHAR(16) NOT NULL, \n\tpnl_method_version VARCHAR(32) NOT NULL, \n\tts_event DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_position_ledger_entries PRIMARY KEY (id), \n\tCONSTRAINT uq_position_ledger_sequence UNIQUE (position_id, sequence), \n\tCONSTRAINT uq_position_ledger_fill UNIQUE (fill_row_id), \n\tCONSTRAINT ck_position_ledger_entries_ck_ledger_cost_method CHECK (cost_method IN ('AVG_COST', 'FIFO')), \n\tCONSTRAINT fk_position_ledger_entries_position_id_positions FOREIGN KEY(position_id) REFERENCES positions (id) ON DELETE CASCADE, \n\tCONSTRAINT fk_position_ledger_entries_fill_row_id_fills FOREIGN KEY(fill_row_id) REFERENCES fills (id)\n)"
+    ],
+    [
+      "table",
+      "position_lots",
+      "position_lots",
+      "CREATE TABLE position_lots (\n\tid INTEGER NOT NULL, \n\tposition_id INTEGER NOT NULL, \n\topening_fill_row_id INTEGER NOT NULL, \n\tlot_side VARCHAR(8) NOT NULL, \n\toriginal_qty NUMERIC(38, 18) NOT NULL, \n\tentry_price NUMERIC(38, 18) NOT NULL, \n\topened_at DATETIME NOT NULL, \n\tCONSTRAINT pk_position_lots PRIMARY KEY (id), \n\tCONSTRAINT ck_position_lots_ck_position_lot_quantity_positive CHECK (original_qty > 0), \n\tCONSTRAINT ck_position_lots_ck_position_lot_price_positive CHECK (entry_price > 0), \n\tCONSTRAINT fk_position_lots_position_id_positions FOREIGN KEY(position_id) REFERENCES positions (id) ON DELETE CASCADE, \n\tCONSTRAINT fk_position_lots_opening_fill_row_id_fills FOREIGN KEY(opening_fill_row_id) REFERENCES fills (id)\n)"
+    ],
+    [
+      "table",
+      "positions",
+      "positions",
+      "CREATE TABLE positions (\n\tid INTEGER NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\tside VARCHAR(8) NOT NULL, \n\tnet_qty NUMERIC(38, 18) NOT NULL, \n\tavg_entry_price NUMERIC(38, 18) NOT NULL, \n\tcost_method VARCHAR(16) NOT NULL, \n\trealized_pnl NUMERIC(38, 18) NOT NULL, \n\tunrealized_pnl NUMERIC(38, 18) NOT NULL, \n\tleverage NUMERIC(18, 8) NOT NULL, \n\tliquidation_price NUMERIC(38, 18), \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_positions PRIMARY KEY (id), \n\tCONSTRAINT uq_position_account_instrument_side UNIQUE (account_id, instrument_id, side), \n\tCONSTRAINT fk_positions_account_id_accounts FOREIGN KEY(account_id) REFERENCES accounts (account_id) ON DELETE CASCADE, \n\tCONSTRAINT fk_positions_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "signal_outcome",
+      "signal_outcome",
+      "CREATE TABLE signal_outcome (\n\tid INTEGER NOT NULL, \n\tsignal_type VARCHAR NOT NULL, \n\tsignal_ref VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsignal_ts DATETIME NOT NULL, \n\tentry_ref_price NUMERIC(38, 18) NOT NULL, \n\tbars_1 INTEGER, \n\tbars_3 INTEGER, \n\tbars_6 INTEGER, \n\tbars_12 INTEGER, \n\tbars_24 INTEGER, \n\treturn_1 NUMERIC(18, 8), \n\treturn_3 NUMERIC(18, 8), \n\treturn_6 NUMERIC(18, 8), \n\treturn_12 NUMERIC(18, 8), \n\treturn_24 NUMERIC(18, 8), \n\tmfe NUMERIC(18, 8), \n\tmae NUMERIC(18, 8), \n\tstop_hit_first BOOLEAN, \n\ttake_profit_hit_first BOOLEAN, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_signal_outcome PRIMARY KEY (id), \n\tCONSTRAINT uq_signal_outcome_signal UNIQUE (signal_type, signal_ref, timeframe, signal_ts)\n)"
+    ],
+    [
+      "table",
+      "strategies",
+      "strategies",
+      "CREATE TABLE strategies (\n\tstrategy_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\tname VARCHAR NOT NULL, \n\ttags JSON NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategies PRIMARY KEY (strategy_id)\n)"
+    ],
+    [
+      "table",
+      "strategy_decision",
+      "strategy_decision",
+      "CREATE TABLE strategy_decision (\n\tid INTEGER NOT NULL, \n\tdecision_id VARCHAR(128) NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tdecision_ts DATETIME NOT NULL, \n\tcurrent_price NUMERIC(38, 18), \n\taction VARCHAR NOT NULL, \n\tdirection VARCHAR NOT NULL, \n\tconfidence_score NUMERIC(10, 4), \n\texecution_score NUMERIC(10, 4), \n\trisk_score NUMERIC(10, 4), \n\tcapital_ceiling_pct NUMERIC(10, 4), \n\tposition_side VARCHAR, \n\tposition_notional NUMERIC(38, 18), \n\tmodel_version VARCHAR NOT NULL, \n\tconfig_version VARCHAR NOT NULL, \n\tinput_hash VARCHAR(128) NOT NULL, \n\tevidence_json JSON NOT NULL, \n\tconflict_json JSON NOT NULL, \n\taction_plan_json JSON NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_decision PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_decision_id UNIQUE (decision_id)\n)"
+    ],
+    [
+      "table",
+      "strategy_decision_outcome",
+      "strategy_decision_outcome",
+      "CREATE TABLE strategy_decision_outcome (\n\tid INTEGER NOT NULL, \n\tdecision_id VARCHAR(128) NOT NULL, \n\tbars_1_return NUMERIC(18, 8), \n\tbars_3_return NUMERIC(18, 8), \n\tbars_6_return NUMERIC(18, 8), \n\tbars_12_return NUMERIC(18, 8), \n\tbars_24_return NUMERIC(18, 8), \n\tfee_adjusted_return NUMERIC(18, 8), \n\tslippage_adjusted_return NUMERIC(18, 8), \n\tmfe NUMERIC(18, 8), \n\tmae NUMERIC(18, 8), \n\tstop_hit_first BOOLEAN, \n\ttake_profit_hit_first BOOLEAN, \n\tconfirmation_hit BOOLEAN, \n\tinvalidation_hit BOOLEAN, \n\treview_label VARCHAR, \n\tattribution_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_decision_outcome PRIMARY KEY (id)\n)"
+    ],
+    [
+      "table",
+      "strategy_iteration_proposal",
+      "strategy_iteration_proposal",
+      "CREATE TABLE strategy_iteration_proposal (\n\tid INTEGER NOT NULL, \n\tproposal_id VARCHAR(128) NOT NULL, \n\tinstrument_id VARCHAR, \n\ttimeframe VARCHAR, \n\tproposal_type VARCHAR NOT NULL, \n\ttarget_module VARCHAR NOT NULL, \n\tpriority VARCHAR NOT NULL, \n\tevidence_count INTEGER NOT NULL, \n\treason VARCHAR NOT NULL, \n\tsuggested_change_json JSON NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_iteration_proposal PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_iteration_proposal_id UNIQUE (proposal_id)\n)"
+    ],
+    [
+      "table",
+      "strategy_recommendation",
+      "strategy_recommendation",
+      "CREATE TABLE strategy_recommendation (\n\tid INTEGER NOT NULL, \n\trecommendation_id VARCHAR(128) NOT NULL, \n\tinstrument_id VARCHAR(64) NOT NULL, \n\ttimeframe VARCHAR(32) NOT NULL, \n\trecommendation_ts DATETIME NOT NULL, \n\ttemplate_key VARCHAR(128), \n\tdirection VARCHAR(32) NOT NULL, \n\tbias_label VARCHAR(64) NOT NULL, \n\tconfidence_score NUMERIC(10, 4) NOT NULL, \n\tstrength_score NUMERIC(10, 4) NOT NULL, \n\tentry_price_range_json JSON NOT NULL, \n\tstop_loss_price NUMERIC(38, 18), \n\ttake_profit_prices_json JSON NOT NULL, \n\trisk_reward_ratio NUMERIC(10, 4), \n\tposition_size_pct NUMERIC(10, 4), \n\tcurrent_market_json JSON NOT NULL, \n\tentry_conditions_json JSON NOT NULL, \n\texit_conditions_json JSON NOT NULL, \n\trisk_warnings_json JSON NOT NULL, \n\tmarket_conflicts_json JSON NOT NULL, \n\treasoning VARCHAR, \n\tstatus VARCHAR(32) NOT NULL, \n\texpires_at DATETIME, \n\ttriggered_at DATETIME, \n\ttriggered_price NUMERIC(38, 18), \n\tmodel_version VARCHAR(64) NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_recommendation PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_recommendation_unique UNIQUE (instrument_id, timeframe, recommendation_ts)\n)"
+    ],
+    [
+      "table",
+      "strategy_signal",
+      "strategy_signal",
+      "CREATE TABLE strategy_signal (\n\tid INTEGER NOT NULL, \n\tsignal_key VARCHAR(128) NOT NULL, \n\trecommendation_id VARCHAR(128), \n\ttemplate_key VARCHAR(128), \n\tsignal_type VARCHAR(64) NOT NULL, \n\tinstrument_id VARCHAR(64) NOT NULL, \n\ttimeframe VARCHAR(32) NOT NULL, \n\tsignal_ts DATETIME NOT NULL, \n\tdirection VARCHAR(32) NOT NULL, \n\tsignal_state VARCHAR(32) NOT NULL, \n\tconfidence_score NUMERIC(10, 4), \n\tentry_price NUMERIC(38, 18), \n\tstop_loss_price NUMERIC(38, 18), \n\ttake_profit_price NUMERIC(38, 18), \n\trisk_reward_ratio NUMERIC(10, 4), \n\tposition_size_pct NUMERIC(10, 4), \n\tsignal_source VARCHAR(64) NOT NULL, \n\ttrigger_indicators_json JSON NOT NULL, \n\tcontext_snapshot_json JSON NOT NULL, \n\tmarket_condition_json JSON NOT NULL, \n\tmetadata_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_signal PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_signal_unique UNIQUE (signal_key, timeframe, signal_ts)\n)"
+    ],
+    [
+      "table",
+      "strategy_signal_outcome",
+      "strategy_signal_outcome",
+      "CREATE TABLE strategy_signal_outcome (\n\tid INTEGER NOT NULL, \n\tsignal_key VARCHAR(128) NOT NULL, \n\tsignal_type VARCHAR(64) NOT NULL, \n\trecommendation_id VARCHAR(128), \n\tinstrument_id VARCHAR(64) NOT NULL, \n\ttimeframe VARCHAR(32) NOT NULL, \n\tsignal_ts DATETIME NOT NULL, \n\tdirection VARCHAR(32) NOT NULL, \n\tentry_ref_price NUMERIC(38, 18), \n\texit_price NUMERIC(38, 18), \n\toutcome_status VARCHAR(32) NOT NULL, \n\tbars_1 INTEGER, \n\tbars_3 INTEGER, \n\tbars_6 INTEGER, \n\tbars_12 INTEGER, \n\tbars_24 INTEGER, \n\treturn_1 NUMERIC(18, 8), \n\treturn_3 NUMERIC(18, 8), \n\treturn_6 NUMERIC(18, 8), \n\treturn_12 NUMERIC(18, 8), \n\treturn_24 NUMERIC(18, 8), \n\tmfe NUMERIC(18, 8), \n\tmae NUMERIC(18, 8), \n\tfee_adjusted_return NUMERIC(18, 8), \n\tslippage_adjusted_return NUMERIC(18, 8), \n\tstop_hit_first BOOLEAN, \n\ttake_profit_hit_first BOOLEAN, \n\tconfirmation_hit BOOLEAN, \n\tinvalidation_hit BOOLEAN, \n\ttrailing_stop_activated BOOLEAN, \n\tatr_at_entry NUMERIC(18, 8), \n\tatr_at_exit NUMERIC(18, 8), \n\trisk_reward_actual NUMERIC(10, 4), \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_signal_outcome PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_signal_outcome_unique UNIQUE (signal_key, timeframe, signal_ts)\n)"
+    ],
+    [
+      "table",
+      "strategy_template",
+      "strategy_template",
+      "CREATE TABLE strategy_template (\n\tid INTEGER NOT NULL, \n\ttemplate_key VARCHAR(128) NOT NULL, \n\tdisplay_name VARCHAR(256) NOT NULL, \n\tcategory VARCHAR(64) NOT NULL, \n\tfamily VARCHAR(64) NOT NULL, \n\tdescription VARCHAR, \n\tdirection VARCHAR(32) NOT NULL, \n\tentry_conditions JSON NOT NULL, \n\texit_conditions JSON NOT NULL, \n\trisk_params_json JSON NOT NULL, \n\tapplicable_instruments_json JSON NOT NULL, \n\tapplicable_timeframes_json JSON NOT NULL, \n\trequired_indicators_json JSON NOT NULL, \n\tstrength_score NUMERIC(5, 2) NOT NULL, \n\tconfidence_ceiling NUMERIC(5, 2) NOT NULL, \n\tis_enabled BOOLEAN NOT NULL, \n\tis_active BOOLEAN NOT NULL, \n\tversion VARCHAR(32) NOT NULL, \n\tmodel_version VARCHAR(64) NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_strategy_template PRIMARY KEY (id), \n\tCONSTRAINT uq_strategy_template_key UNIQUE (template_key)\n)"
+    ],
+    [
+      "table",
+      "structure_active_item",
+      "structure_active_item",
+      "CREATE TABLE structure_active_item (\n\tid INTEGER NOT NULL, \n\tstructure_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tsystem VARCHAR NOT NULL, \n\tstructure_type VARCHAR NOT NULL, \n\tdisplay_name VARCHAR NOT NULL, \n\tlifecycle_status VARCHAR NOT NULL, \n\tdirectional_bias VARCHAR NOT NULL, \n\tconfidence NUMERIC(10, 4) NOT NULL, \n\tevent_ts DATETIME NOT NULL, \n\tconfirmation_ts DATETIME, \n\tinvalidation_ts DATETIME, \n\tsummary VARCHAR, \n\treasoning_json JSON NOT NULL, \n\tkey_levels_json JSON NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tis_active BOOLEAN NOT NULL, \n\tCONSTRAINT pk_structure_active_item PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_active_item_structure_id UNIQUE (structure_id)\n)"
+    ],
+    [
+      "table",
+      "structure_alert",
+      "structure_alert",
+      "CREATE TABLE structure_alert (\n\tid INTEGER NOT NULL, \n\talert_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tevent_id VARCHAR, \n\trule_key VARCHAR NOT NULL, \n\talert_name VARCHAR NOT NULL, \n\tseverity VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tdedupe_key VARCHAR NOT NULL, \n\ttitle VARCHAR NOT NULL, \n\tmessage VARCHAR NOT NULL, \n\ttriggered_at DATETIME NOT NULL, \n\tresolved_at DATETIME, \n\tevent_payload_json JSON NOT NULL, \n\tCONSTRAINT pk_structure_alert PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_alert_dedupe UNIQUE (dedupe_key), \n\tCONSTRAINT uq_structure_alert_alert_id UNIQUE (alert_id)\n)"
+    ],
+    [
+      "table",
+      "structure_event",
+      "structure_event",
+      "CREATE TABLE structure_event (\n\tid INTEGER NOT NULL, \n\tevent_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsystem VARCHAR NOT NULL, \n\tevent_name VARCHAR NOT NULL, \n\tstructure_id VARCHAR, \n\tbias VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tconfidence NUMERIC(10, 4) NOT NULL, \n\tanchor_bar_ts DATETIME, \n\tconfirmation_bar_ts DATETIME, \n\tevent_ts DATETIME NOT NULL, \n\tdetection_ts DATETIME NOT NULL, \n\tdedupe_key VARCHAR NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tCONSTRAINT pk_structure_event PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_event_dedupe UNIQUE (dedupe_key), \n\tCONSTRAINT uq_structure_event_event_id UNIQUE (event_id)\n)"
+    ],
+    [
+      "table",
+      "structure_geometry",
+      "structure_geometry",
+      "CREATE TABLE structure_geometry (\n\tid INTEGER NOT NULL, \n\tgeometry_id VARCHAR NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tsystem VARCHAR NOT NULL, \n\tkind VARCHAR NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tvisible BOOLEAN NOT NULL, \n\tpoints_json JSON NOT NULL, \n\tlabels_json JSON, \n\tmeta_json JSON, \n\tcreated_at DATETIME NOT NULL, \n\tCONSTRAINT pk_structure_geometry PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_geometry_geometry_id UNIQUE (geometry_id)\n)"
+    ],
+    [
+      "table",
+      "structure_snapshot",
+      "structure_snapshot",
+      "CREATE TABLE structure_snapshot (\n\tid INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tdetector_version VARCHAR NOT NULL, \n\tis_latest BOOLEAN NOT NULL, \n\toverall_bias VARCHAR NOT NULL, \n\tscore NUMERIC(10, 4) NOT NULL, \n\tconfidence NUMERIC(10, 4) NOT NULL, \n\tregime VARCHAR NOT NULL, \n\tweight_template VARCHAR NOT NULL, \n\tweight_swing NUMERIC(10, 4) NOT NULL, \n\tweight_classic NUMERIC(10, 4) NOT NULL, \n\tweight_profile NUMERIC(10, 4) NOT NULL, \n\tswing_effective_score NUMERIC(10, 4), \n\tclassic_effective_score NUMERIC(10, 4), \n\tprofile_effective_score NUMERIC(10, 4), \n\toverall_score NUMERIC(10, 4) NOT NULL, \n\toverall_confidence NUMERIC(10, 4) NOT NULL, \n\tconflict_state BOOLEAN NOT NULL, \n\tprimary_drivers_json JSON NOT NULL, \n\topposing_factors_json JSON NOT NULL, \n\ttop_reasons_json JSON NOT NULL, \n\tcontribution_json JSON NOT NULL, \n\tactive_structure_ids_json JSON NOT NULL, \n\tdiagnostics_json JSON NOT NULL, \n\tgenerated_at DATETIME NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_structure_snapshot PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_snapshot_version UNIQUE (instrument_id, timeframe, snapshot_version)\n)"
+    ],
+    [
+      "table",
+      "structure_system_judgement",
+      "structure_system_judgement",
+      "CREATE TABLE structure_system_judgement (\n\tid INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tsystem VARCHAR NOT NULL, \n\tbias VARCHAR NOT NULL, \n\tscore NUMERIC(10, 4) NOT NULL, \n\tconfidence NUMERIC(10, 4) NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\tdrivers_json JSON NOT NULL, \n\topposing_factors_json JSON NOT NULL, \n\tactive_structures_json JSON NOT NULL, \n\tgenerated_at DATETIME NOT NULL, \n\tCONSTRAINT pk_structure_system_judgement PRIMARY KEY (id)\n)"
+    ],
+    [
+      "table",
+      "structure_system_scores",
+      "structure_system_scores",
+      "CREATE TABLE structure_system_scores (\n\tid INTEGER NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR NOT NULL, \n\tsnapshot_version VARCHAR NOT NULL, \n\tsystem VARCHAR NOT NULL, \n\tas_of_ts DATETIME NOT NULL, \n\tdirection VARCHAR NOT NULL, \n\tdirection_score NUMERIC(10, 4) NOT NULL, \n\tconfidence NUMERIC(10, 4) NOT NULL, \n\tquality NUMERIC(10, 4) NOT NULL, \n\tfreshness NUMERIC(10, 4) NOT NULL, \n\tevidence_count INTEGER NOT NULL, \n\teffective_score NUMERIC(10, 4) NOT NULL, \n\tweight NUMERIC(10, 4) NOT NULL, \n\tweighted_contribution NUMERIC(10, 4) NOT NULL, \n\ttop_reasons_json JSON NOT NULL, \n\tconflict_flags_json JSON NOT NULL, \n\tmetadata_json JSON NOT NULL, \n\tgenerated_at DATETIME NOT NULL, \n\tCONSTRAINT pk_structure_system_scores PRIMARY KEY (id), \n\tCONSTRAINT uq_structure_system_scores_snapshot UNIQUE (instrument_id, timeframe, snapshot_version, system)\n)"
+    ],
+    [
+      "table",
+      "supply_event_calendar_nodes",
+      "supply_event_calendar_nodes",
+      "CREATE TABLE supply_event_calendar_nodes (\n\tnode_id VARCHAR(160) NOT NULL, \n\tevent_id VARCHAR(160) NOT NULL, \n\tinstrument_id VARCHAR(128) NOT NULL, \n\tasset VARCHAR(32) NOT NULL, \n\tnode_type VARCHAR(48) NOT NULL, \n\tevent_at DATETIME NOT NULL, \n\tsource VARCHAR(64) NOT NULL, \n\tsource_event_id VARCHAR(160) NOT NULL, \n\tsnapshot_id VARCHAR(160) NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP, \n\tCONSTRAINT pk_supply_event_calendar_nodes PRIMARY KEY (node_id), \n\tCONSTRAINT uq_supply_event_calendar_source_node UNIQUE (source, source_event_id, node_type, event_at)\n)"
+    ],
+    [
+      "table",
+      "supply_event_snapshots",
+      "supply_event_snapshots",
+      "CREATE TABLE supply_event_snapshots (\n\tsnapshot_id VARCHAR(160) NOT NULL, \n\tevent_id VARCHAR(160) NOT NULL, \n\tinstrument_id VARCHAR(128) NOT NULL, \n\tasset VARCHAR(32) NOT NULL, \n\tbeneficiary VARCHAR(256), \n\tstage VARCHAR(32) NOT NULL, \n\tscheduled_at DATETIME, \n\tobserved_at DATETIME NOT NULL, \n\tnominal_unlock_qty NUMERIC(38, 18) NOT NULL, \n\tcommitted_claim_qty NUMERIC(38, 18) NOT NULL, \n\tactual_claim_qty NUMERIC(38, 18) NOT NULL, \n\tclaimed_to_spot_qty NUMERIC(38, 18) NOT NULL, \n\trestaked_qty NUMERIC(38, 18) NOT NULL, \n\trelocked_qty NUMERIC(38, 18) NOT NULL, \n\tunstaking_pending_qty NUMERIC(38, 18) NOT NULL, \n\tmatured_unstaking_qty NUMERIC(38, 18) NOT NULL, \n\texchange_deposit_qty NUMERIC(38, 18) NOT NULL, \n\tquality_score NUMERIC(18, 8) NOT NULL, \n\tsource_manifest_hash VARCHAR(64) NOT NULL, \n\tpayload_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP, \n\tCONSTRAINT pk_supply_event_snapshots PRIMARY KEY (snapshot_id)\n)"
+    ],
+    [
+      "table",
+      "tenants",
+      "tenants",
+      "CREATE TABLE tenants (\n\ttenant_id VARCHAR NOT NULL, \n\tname VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_tenants PRIMARY KEY (tenant_id)\n)"
+    ],
+    [
+      "table",
+      "translation_cache",
+      "translation_cache",
+      "CREATE TABLE translation_cache (\n\tcache_id VARCHAR NOT NULL, \n\tprovider VARCHAR NOT NULL, \n\ttarget_language VARCHAR NOT NULL, \n\tsource_text_hash VARCHAR NOT NULL, \n\tsource_text VARCHAR NOT NULL, \n\ttranslated_text VARCHAR, \n\tstatus VARCHAR NOT NULL, \n\terror_message VARCHAR, \n\tretry_after DATETIME, \n\thit_count INTEGER NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_translation_cache PRIMARY KEY (cache_id), \n\tCONSTRAINT uq_translation_cache_key UNIQUE (provider, target_language, source_text_hash)\n)"
+    ],
+    [
+      "table",
+      "translation_jobs",
+      "translation_jobs",
+      "CREATE TABLE translation_jobs (\n\tjob_id VARCHAR NOT NULL, \n\tdedupe_key VARCHAR NOT NULL, \n\tprovider VARCHAR NOT NULL, \n\tsource_language VARCHAR NOT NULL, \n\ttarget_language VARCHAR NOT NULL, \n\tsegment_count INTEGER NOT NULL, \n\tstatus VARCHAR NOT NULL, \n\terror_message VARCHAR, \n\tscheduled_at DATETIME NOT NULL, \n\tstarted_at DATETIME, \n\tfinished_at DATETIME, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_translation_jobs PRIMARY KEY (job_id), \n\tCONSTRAINT uq_translation_jobs_dedupe UNIQUE (dedupe_key)\n)"
+    ],
+    [
+      "table",
+      "translation_text_cache",
+      "translation_text_cache",
+      "CREATE TABLE translation_text_cache (\n\tcache_id VARCHAR NOT NULL, \n\tprovider VARCHAR NOT NULL, \n\tsource_language VARCHAR NOT NULL, \n\ttarget_language VARCHAR NOT NULL, \n\tnormalized_text_hash VARCHAR NOT NULL, \n\tnormalized_text VARCHAR NOT NULL, \n\ttranslated_text VARCHAR, \n\tstatus VARCHAR NOT NULL, \n\terror_message VARCHAR, \n\tretry_after DATETIME, \n\thit_count INTEGER NOT NULL, \n\tupdated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_translation_text_cache PRIMARY KEY (cache_id), \n\tCONSTRAINT uq_translation_text_cache_key UNIQUE (provider, source_language, target_language, normalized_text_hash)\n)"
+    ],
+    [
+      "table",
+      "user_roles",
+      "user_roles",
+      "CREATE TABLE user_roles (\n\tuser_id VARCHAR NOT NULL, \n\trole_name VARCHAR NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_user_roles PRIMARY KEY (user_id, role_name), \n\tCONSTRAINT fk_user_roles_user_id_users FOREIGN KEY(user_id) REFERENCES users (user_id) ON DELETE CASCADE\n)"
+    ],
+    [
+      "table",
+      "users",
+      "users",
+      "CREATE TABLE users (\n\tuser_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\tusername VARCHAR NOT NULL, \n\temail VARCHAR, \n\tpassword_hash VARCHAR NOT NULL, \n\tis_active BOOLEAN NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_users PRIMARY KEY (user_id), \n\tCONSTRAINT fk_users_tenant_id_tenants FOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tCONSTRAINT uq_users_email UNIQUE (email)\n)"
+    ],
+    [
+      "table",
+      "volatility_feature_observations",
+      "volatility_feature_observations",
+      "CREATE TABLE volatility_feature_observations (\n\tobservation_id VARCHAR(64) NOT NULL, \n\tsnapshot_id VARCHAR(64) NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR(16) NOT NULL, \n\tfeature_key VARCHAR(96) NOT NULL, \n\tparameter_set_id VARCHAR(64) NOT NULL, \n\tvalue_num VARCHAR(96), \n\tunit VARCHAR(32) NOT NULL, \n\tevent_time DATETIME NOT NULL, \n\tavailable_at DATETIME NOT NULL, \n\tcalculated_at DATETIME NOT NULL, \n\tformula_version VARCHAR(64) NOT NULL, \n\tsource VARCHAR(64) NOT NULL, \n\tquality_status VARCHAR(32) NOT NULL, \n\tmissing_reason VARCHAR(160), \n\tparameters_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_volatility_feature_observations PRIMARY KEY (observation_id), \n\tCONSTRAINT uq_volatility_feature_snapshot_key_params UNIQUE (snapshot_id, feature_key, parameter_set_id), \n\tCONSTRAINT fk_volatility_feature_observations_snapshot_id_volatility_research_snapshots FOREIGN KEY(snapshot_id) REFERENCES volatility_research_snapshots (snapshot_id), \n\tCONSTRAINT fk_volatility_feature_observations_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "table",
+      "volatility_research_snapshots",
+      "volatility_research_snapshots",
+      "CREATE TABLE volatility_research_snapshots (\n\tsnapshot_id VARCHAR(64) NOT NULL, \n\tinstrument_id VARCHAR NOT NULL, \n\ttimeframe VARCHAR(16) NOT NULL, \n\tevent_time DATETIME NOT NULL, \n\tavailable_at DATETIME NOT NULL, \n\tcalculated_at DATETIME NOT NULL, \n\tformula_version VARCHAR(64) NOT NULL, \n\tintegration_status VARCHAR(32) NOT NULL, \n\tprice_volatility_json JSON NOT NULL, \n\toptions_expectations_json JSON NOT NULL, \n\ttail_pricing_json JSON NOT NULL, \n\tleverage_crowding_json JSON NOT NULL, \n\tliquidation_pressure_json JSON NOT NULL, \n\tbasis_funding_structure_json JSON NOT NULL, \n\tquality_json JSON NOT NULL, \n\ttimestamp_contract_json JSON NOT NULL, \n\tcreated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, \n\tCONSTRAINT pk_volatility_research_snapshots PRIMARY KEY (snapshot_id), \n\tCONSTRAINT fk_volatility_research_snapshots_instrument_id_instruments FOREIGN KEY(instrument_id) REFERENCES instruments (instrument_id)\n)"
+    ],
+    [
+      "index",
+      "idx_market_events_is_frozen",
+      "market_events",
+      "CREATE INDEX idx_market_events_is_frozen ON market_events(is_frozen)"
+    ],
+    [
+      "index",
+      "idx_page_snapshot_cache_data_ts",
+      "page_snapshot_cache",
+      "CREATE INDEX idx_page_snapshot_cache_data_ts ON page_snapshot_cache(data_ts)"
+    ],
+    [
+      "index",
+      "idx_page_snapshot_cache_source_version",
+      "page_snapshot_cache",
+      "CREATE INDEX idx_page_snapshot_cache_source_version ON page_snapshot_cache(source_version)"
+    ],
+    [
+      "index",
+      "idx_page_snapshot_cache_state_v2",
+      "page_snapshot_cache",
+      "CREATE INDEX idx_page_snapshot_cache_state_v2 ON page_snapshot_cache(cache_state)"
+    ],
+    [
+      "index",
+      "ix_account_equity_snapshots_account_id",
+      "account_equity_snapshots",
+      "CREATE INDEX ix_account_equity_snapshots_account_id ON account_equity_snapshots (account_id)"
+    ],
+    [
+      "index",
+      "ix_account_equity_valuation",
+      "account_equity_snapshots",
+      "CREATE INDEX ix_account_equity_valuation ON account_equity_snapshots (account_id, valuation_time, id)"
+    ],
+    [
+      "index",
+      "ix_accounts_tenant_id",
+      "accounts",
+      "CREATE INDEX ix_accounts_tenant_id ON accounts (tenant_id)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_cache_key",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_cache_key ON computed_dataset_cache (cache_key)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_cache_state",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_cache_state ON computed_dataset_cache (cache_state)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_dataset_type",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_dataset_type ON computed_dataset_cache (dataset_type)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_expires_at",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_expires_at ON computed_dataset_cache (expires_at)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_instrument_id",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_instrument_id ON computed_dataset_cache (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_source_data_ts",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_source_data_ts ON computed_dataset_cache (source_data_ts)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_source_hash",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_source_hash ON computed_dataset_cache (source_hash)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_source_version",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_source_version ON computed_dataset_cache (source_version)"
+    ],
+    [
+      "index",
+      "ix_computed_dataset_cache_timeframe",
+      "computed_dataset_cache",
+      "CREATE INDEX ix_computed_dataset_cache_timeframe ON computed_dataset_cache (timeframe)"
+    ],
+    [
+      "index",
+      "ix_decision_input_snapshots_instrument_id",
+      "decision_input_snapshots",
+      "CREATE INDEX ix_decision_input_snapshots_instrument_id ON decision_input_snapshots (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_decision_input_snapshots_observed_at",
+      "decision_input_snapshots",
+      "CREATE INDEX ix_decision_input_snapshots_observed_at ON decision_input_snapshots (observed_at)"
+    ],
+    [
+      "index",
+      "ix_domain_snapshot_expiry",
+      "domain_snapshot_records",
+      "CREATE INDEX ix_domain_snapshot_expiry ON domain_snapshot_records (expires_at)"
+    ],
+    [
+      "index",
+      "ix_domain_snapshot_lookup",
+      "domain_snapshot_records",
+      "CREATE INDEX ix_domain_snapshot_lookup ON domain_snapshot_records (domain, instrument_id, timeframe, observed_at)"
+    ],
+    [
+      "index",
+      "ix_fill_lot_allocations_closing_fill_row_id",
+      "fill_lot_allocations",
+      "CREATE INDEX ix_fill_lot_allocations_closing_fill_row_id ON fill_lot_allocations (closing_fill_row_id)"
+    ],
+    [
+      "index",
+      "ix_fill_lot_allocations_position_lot_id",
+      "fill_lot_allocations",
+      "CREATE INDEX ix_fill_lot_allocations_position_lot_id ON fill_lot_allocations (position_lot_id)"
+    ],
+    [
+      "index",
+      "ix_fills_account_id",
+      "fills",
+      "CREATE INDEX ix_fills_account_id ON fills (account_id)"
+    ],
+    [
+      "index",
+      "ix_fills_instrument_id",
+      "fills",
+      "CREATE INDEX ix_fills_instrument_id ON fills (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_fills_order_id",
+      "fills",
+      "CREATE INDEX ix_fills_order_id ON fills (order_id)"
+    ],
+    [
+      "index",
+      "ix_funding_events_account_id",
+      "funding_events",
+      "CREATE INDEX ix_funding_events_account_id ON funding_events (account_id)"
+    ],
+    [
+      "index",
+      "ix_funding_events_instrument_id",
+      "funding_events",
+      "CREATE INDEX ix_funding_events_instrument_id ON funding_events (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_funding_position_event",
+      "funding_events",
+      "CREATE INDEX ix_funding_position_event ON funding_events (account_id, instrument_id, ts_event, id)"
+    ],
+    [
+      "index",
+      "ix_fx_snapshot_pair_available",
+      "fx_valuation_snapshots",
+      "CREATE INDEX ix_fx_snapshot_pair_available ON fx_valuation_snapshots (base_currency, quote_currency, available_at)"
+    ],
+    [
+      "index",
+      "ix_gold_execution_events_event_type",
+      "gold_execution_events",
+      "CREATE INDEX ix_gold_execution_events_event_type ON gold_execution_events (event_type)"
+    ],
+    [
+      "index",
+      "ix_gold_execution_events_executed_at",
+      "gold_execution_events",
+      "CREATE INDEX ix_gold_execution_events_executed_at ON gold_execution_events (executed_at)"
+    ],
+    [
+      "index",
+      "ix_gold_execution_events_tenant_id",
+      "gold_execution_events",
+      "CREATE INDEX ix_gold_execution_events_tenant_id ON gold_execution_events (tenant_id)"
+    ],
+    [
+      "index",
+      "ix_gold_execution_events_user_id",
+      "gold_execution_events",
+      "CREATE INDEX ix_gold_execution_events_user_id ON gold_execution_events (user_id)"
+    ],
+    [
+      "index",
+      "ix_gold_oi_daily_snapshots_bucket_date",
+      "gold_oi_daily_snapshots",
+      "CREATE INDEX ix_gold_oi_daily_snapshots_bucket_date ON gold_oi_daily_snapshots (bucket_date)"
+    ],
+    [
+      "index",
+      "ix_gold_policy_versions_created_at",
+      "gold_policy_versions",
+      "CREATE INDEX ix_gold_policy_versions_created_at ON gold_policy_versions (created_at)"
+    ],
+    [
+      "index",
+      "ix_gold_policy_versions_tenant_id",
+      "gold_policy_versions",
+      "CREATE INDEX ix_gold_policy_versions_tenant_id ON gold_policy_versions (tenant_id)"
+    ],
+    [
+      "index",
+      "ix_gold_policy_versions_user_id",
+      "gold_policy_versions",
+      "CREATE INDEX ix_gold_policy_versions_user_id ON gold_policy_versions (user_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_asset_code",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_asset_code ON indicator_alert_events (asset_code)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_indicator_key",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_indicator_key ON indicator_alert_events (indicator_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_instrument_id",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_instrument_id ON indicator_alert_events (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_observation_id",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_observation_id ON indicator_alert_events (observation_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_rule_key",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_rule_key ON indicator_alert_events (rule_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_status",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_status ON indicator_alert_events (status)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_events_triggered_at",
+      "indicator_alert_events",
+      "CREATE INDEX ix_indicator_alert_events_triggered_at ON indicator_alert_events (triggered_at)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_rules_category",
+      "indicator_alert_rules",
+      "CREATE INDEX ix_indicator_alert_rules_category ON indicator_alert_rules (category)"
+    ],
+    [
+      "index",
+      "ix_indicator_alert_rules_indicator_key",
+      "indicator_alert_rules",
+      "CREATE INDEX ix_indicator_alert_rules_indicator_key ON indicator_alert_rules (indicator_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_definitions_category",
+      "indicator_definitions",
+      "CREATE INDEX ix_indicator_definitions_category ON indicator_definitions (category)"
+    ],
+    [
+      "index",
+      "ix_indicator_definitions_family",
+      "indicator_definitions",
+      "CREATE INDEX ix_indicator_definitions_family ON indicator_definitions (family)"
+    ],
+    [
+      "index",
+      "ix_indicator_monitoring_policies_asset_code",
+      "indicator_monitoring_policies",
+      "CREATE INDEX ix_indicator_monitoring_policies_asset_code ON indicator_monitoring_policies (asset_code)"
+    ],
+    [
+      "index",
+      "ix_indicator_monitoring_policies_indicator_key",
+      "indicator_monitoring_policies",
+      "CREATE INDEX ix_indicator_monitoring_policies_indicator_key ON indicator_monitoring_policies (indicator_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_monitoring_policies_instrument_id",
+      "indicator_monitoring_policies",
+      "CREATE INDEX ix_indicator_monitoring_policies_instrument_id ON indicator_monitoring_policies (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_monitoring_policies_next_run_at",
+      "indicator_monitoring_policies",
+      "CREATE INDEX ix_indicator_monitoring_policies_next_run_at ON indicator_monitoring_policies (next_run_at)"
+    ],
+    [
+      "index",
+      "ix_indicator_monitoring_policies_timeframe",
+      "indicator_monitoring_policies",
+      "CREATE INDEX ix_indicator_monitoring_policies_timeframe ON indicator_monitoring_policies (timeframe)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_asset_code",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_asset_code ON indicator_observations (asset_code)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_category",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_category ON indicator_observations (category)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_indicator_key",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_indicator_key ON indicator_observations (indicator_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_instrument_id",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_instrument_id ON indicator_observations (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_observation_ts",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_observation_ts ON indicator_observations (observation_ts)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_run_id",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_run_id ON indicator_observations (run_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_observations_timeframe",
+      "indicator_observations",
+      "CREATE INDEX ix_indicator_observations_timeframe ON indicator_observations (timeframe)"
+    ],
+    [
+      "index",
+      "ix_indicator_refresh_policies_instrument_id",
+      "indicator_refresh_policies",
+      "CREATE INDEX ix_indicator_refresh_policies_instrument_id ON indicator_refresh_policies (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_runs_indicator_key",
+      "indicator_runs",
+      "CREATE INDEX ix_indicator_runs_indicator_key ON indicator_runs (indicator_key)"
+    ],
+    [
+      "index",
+      "ix_indicator_runs_started_at",
+      "indicator_runs",
+      "CREATE INDEX ix_indicator_runs_started_at ON indicator_runs (started_at)"
+    ],
+    [
+      "index",
+      "ix_indicator_values_instrument_id",
+      "indicator_values",
+      "CREATE INDEX ix_indicator_values_instrument_id ON indicator_values (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_indicator_values_ts_value",
+      "indicator_values",
+      "CREATE INDEX ix_indicator_values_ts_value ON indicator_values (ts_value)"
+    ],
+    [
+      "index",
+      "ix_macro_event_calendar_available_at",
+      "macro_event_calendar",
+      "CREATE INDEX ix_macro_event_calendar_available_at ON macro_event_calendar (available_at)"
+    ],
+    [
+      "index",
+      "ix_macro_event_calendar_event_key",
+      "macro_event_calendar",
+      "CREATE INDEX ix_macro_event_calendar_event_key ON macro_event_calendar (event_key)"
+    ],
+    [
+      "index",
+      "ix_macro_event_calendar_provider_key",
+      "macro_event_calendar",
+      "CREATE INDEX ix_macro_event_calendar_provider_key ON macro_event_calendar (provider_key)"
+    ],
+    [
+      "index",
+      "ix_macro_event_calendar_scheduled_at",
+      "macro_event_calendar",
+      "CREATE INDEX ix_macro_event_calendar_scheduled_at ON macro_event_calendar (scheduled_at)"
+    ],
+    [
+      "index",
+      "ix_macro_source_health_provider_key",
+      "macro_source_health",
+      "CREATE INDEX ix_macro_source_health_provider_key ON macro_source_health (provider_key)"
+    ],
+    [
+      "index",
+      "ix_macro_source_health_source_key",
+      "macro_source_health",
+      "CREATE INDEX ix_macro_source_health_source_key ON macro_source_health (source_key)"
+    ],
+    [
+      "index",
+      "ix_macro_source_health_status",
+      "macro_source_health",
+      "CREATE INDEX ix_macro_source_health_status ON macro_source_health (status)"
+    ],
+    [
+      "index",
+      "ix_mark_prices_instrument_id",
+      "mark_prices",
+      "CREATE INDEX ix_mark_prices_instrument_id ON mark_prices (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_mark_prices_ts_event",
+      "mark_prices",
+      "CREATE INDEX ix_mark_prices_ts_event ON mark_prices (ts_event)"
+    ],
+    [
+      "index",
+      "ix_market_candles_instrument_id",
+      "market_candles",
+      "CREATE INDEX ix_market_candles_instrument_id ON market_candles (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_market_candles_ts_open",
+      "market_candles",
+      "CREATE INDEX ix_market_candles_ts_open ON market_candles (ts_open)"
+    ],
+    [
+      "index",
+      "ix_market_event_translation_map_event_id",
+      "market_event_translation_map",
+      "CREATE INDEX ix_market_event_translation_map_event_id ON market_event_translation_map (event_id)"
+    ],
+    [
+      "index",
+      "ix_market_event_translation_map_normalized_text_hash",
+      "market_event_translation_map",
+      "CREATE INDEX ix_market_event_translation_map_normalized_text_hash ON market_event_translation_map (normalized_text_hash)"
+    ],
+    [
+      "index",
+      "ix_market_event_translation_map_provider",
+      "market_event_translation_map",
+      "CREATE INDEX ix_market_event_translation_map_provider ON market_event_translation_map (provider)"
+    ],
+    [
+      "index",
+      "ix_market_event_translation_map_status",
+      "market_event_translation_map",
+      "CREATE INDEX ix_market_event_translation_map_status ON market_event_translation_map (status)"
+    ],
+    [
+      "index",
+      "ix_market_events_available_at",
+      "market_events",
+      "CREATE INDEX ix_market_events_available_at ON market_events (available_at)"
+    ],
+    [
+      "index",
+      "ix_market_events_ts_event",
+      "market_events",
+      "CREATE INDEX ix_market_events_ts_event ON market_events (ts_event)"
+    ],
+    [
+      "index",
+      "ix_orders_account_id",
+      "orders",
+      "CREATE INDEX ix_orders_account_id ON orders (account_id)"
+    ],
+    [
+      "index",
+      "ix_orders_instrument_id",
+      "orders",
+      "CREATE INDEX ix_orders_instrument_id ON orders (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_cache_key",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_cache_key ON page_snapshot_cache (cache_key)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_cache_state",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_cache_state ON page_snapshot_cache (cache_state)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_data_ts",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_data_ts ON page_snapshot_cache (data_ts)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_expires_at",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_expires_at ON page_snapshot_cache (expires_at)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_instrument_id",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_instrument_id ON page_snapshot_cache (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_page_type",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_page_type ON page_snapshot_cache (page_type)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_source_version",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_source_version ON page_snapshot_cache (source_version)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_status",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_status ON page_snapshot_cache (status)"
+    ],
+    [
+      "index",
+      "ix_page_snapshot_cache_timeframe",
+      "page_snapshot_cache",
+      "CREATE INDEX ix_page_snapshot_cache_timeframe ON page_snapshot_cache (timeframe)"
+    ],
+    [
+      "index",
+      "ix_position_ledger_entries_fill_row_id",
+      "position_ledger_entries",
+      "CREATE INDEX ix_position_ledger_entries_fill_row_id ON position_ledger_entries (fill_row_id)"
+    ],
+    [
+      "index",
+      "ix_position_ledger_entries_position_id",
+      "position_ledger_entries",
+      "CREATE INDEX ix_position_ledger_entries_position_id ON position_ledger_entries (position_id)"
+    ],
+    [
+      "index",
+      "ix_position_ledger_event",
+      "position_ledger_entries",
+      "CREATE INDEX ix_position_ledger_event ON position_ledger_entries (position_id, ts_event, sequence)"
+    ],
+    [
+      "index",
+      "ix_position_lots_opening_fill_row_id",
+      "position_lots",
+      "CREATE INDEX ix_position_lots_opening_fill_row_id ON position_lots (opening_fill_row_id)"
+    ],
+    [
+      "index",
+      "ix_position_lots_position_id",
+      "position_lots",
+      "CREATE INDEX ix_position_lots_position_id ON position_lots (position_id)"
+    ],
+    [
+      "index",
+      "ix_positions_account_id",
+      "positions",
+      "CREATE INDEX ix_positions_account_id ON positions (account_id)"
+    ],
+    [
+      "index",
+      "ix_positions_instrument_id",
+      "positions",
+      "CREATE INDEX ix_positions_instrument_id ON positions (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_signal_outcome_instrument_id",
+      "signal_outcome",
+      "CREATE INDEX ix_signal_outcome_instrument_id ON signal_outcome (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_signal_outcome_signal_ref",
+      "signal_outcome",
+      "CREATE INDEX ix_signal_outcome_signal_ref ON signal_outcome (signal_ref)"
+    ],
+    [
+      "index",
+      "ix_signal_outcome_signal_ts",
+      "signal_outcome",
+      "CREATE INDEX ix_signal_outcome_signal_ts ON signal_outcome (signal_ts)"
+    ],
+    [
+      "index",
+      "ix_signal_outcome_signal_type",
+      "signal_outcome",
+      "CREATE INDEX ix_signal_outcome_signal_type ON signal_outcome (signal_type)"
+    ],
+    [
+      "index",
+      "ix_signal_outcome_timeframe",
+      "signal_outcome",
+      "CREATE INDEX ix_signal_outcome_timeframe ON signal_outcome (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategies_tenant_id",
+      "strategies",
+      "CREATE INDEX ix_strategies_tenant_id ON strategies (tenant_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_action",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_action ON strategy_decision (action)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_decision_id",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_decision_id ON strategy_decision (decision_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_decision_ts",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_decision_ts ON strategy_decision (decision_ts)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_direction",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_direction ON strategy_decision (direction)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_input_hash",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_input_hash ON strategy_decision (input_hash)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_instrument_id",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_instrument_id ON strategy_decision (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_outcome_decision_id",
+      "strategy_decision_outcome",
+      "CREATE INDEX ix_strategy_decision_outcome_decision_id ON strategy_decision_outcome (decision_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_position_side",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_position_side ON strategy_decision (position_side)"
+    ],
+    [
+      "index",
+      "ix_strategy_decision_timeframe",
+      "strategy_decision",
+      "CREATE INDEX ix_strategy_decision_timeframe ON strategy_decision (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategy_iteration_proposal_instrument_id",
+      "strategy_iteration_proposal",
+      "CREATE INDEX ix_strategy_iteration_proposal_instrument_id ON strategy_iteration_proposal (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_iteration_proposal_proposal_id",
+      "strategy_iteration_proposal",
+      "CREATE INDEX ix_strategy_iteration_proposal_proposal_id ON strategy_iteration_proposal (proposal_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_iteration_proposal_proposal_type",
+      "strategy_iteration_proposal",
+      "CREATE INDEX ix_strategy_iteration_proposal_proposal_type ON strategy_iteration_proposal (proposal_type)"
+    ],
+    [
+      "index",
+      "ix_strategy_iteration_proposal_status",
+      "strategy_iteration_proposal",
+      "CREATE INDEX ix_strategy_iteration_proposal_status ON strategy_iteration_proposal (status)"
+    ],
+    [
+      "index",
+      "ix_strategy_iteration_proposal_timeframe",
+      "strategy_iteration_proposal",
+      "CREATE INDEX ix_strategy_iteration_proposal_timeframe ON strategy_iteration_proposal (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_instrument_id",
+      "strategy_recommendation",
+      "CREATE INDEX ix_strategy_recommendation_instrument_id ON strategy_recommendation (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_recommendation_id",
+      "strategy_recommendation",
+      "CREATE UNIQUE INDEX ix_strategy_recommendation_recommendation_id ON strategy_recommendation (recommendation_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_recommendation_ts",
+      "strategy_recommendation",
+      "CREATE INDEX ix_strategy_recommendation_recommendation_ts ON strategy_recommendation (recommendation_ts)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_status",
+      "strategy_recommendation",
+      "CREATE INDEX ix_strategy_recommendation_status ON strategy_recommendation (status)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_template_key",
+      "strategy_recommendation",
+      "CREATE INDEX ix_strategy_recommendation_template_key ON strategy_recommendation (template_key)"
+    ],
+    [
+      "index",
+      "ix_strategy_recommendation_timeframe",
+      "strategy_recommendation",
+      "CREATE INDEX ix_strategy_recommendation_timeframe ON strategy_recommendation (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_instrument_id",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_instrument_id ON strategy_signal (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_instrument_id",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_instrument_id ON strategy_signal_outcome (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_recommendation_id",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_recommendation_id ON strategy_signal_outcome (recommendation_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_signal_key",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_signal_key ON strategy_signal_outcome (signal_key)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_signal_ts",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_signal_ts ON strategy_signal_outcome (signal_ts)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_signal_type",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_signal_type ON strategy_signal_outcome (signal_type)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_outcome_timeframe",
+      "strategy_signal_outcome",
+      "CREATE INDEX ix_strategy_signal_outcome_timeframe ON strategy_signal_outcome (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_recommendation_id",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_recommendation_id ON strategy_signal (recommendation_id)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_signal_key",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_signal_key ON strategy_signal (signal_key)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_signal_ts",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_signal_ts ON strategy_signal (signal_ts)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_signal_type",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_signal_type ON strategy_signal (signal_type)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_template_key",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_template_key ON strategy_signal (template_key)"
+    ],
+    [
+      "index",
+      "ix_strategy_signal_timeframe",
+      "strategy_signal",
+      "CREATE INDEX ix_strategy_signal_timeframe ON strategy_signal (timeframe)"
+    ],
+    [
+      "index",
+      "ix_strategy_template_category",
+      "strategy_template",
+      "CREATE INDEX ix_strategy_template_category ON strategy_template (category)"
+    ],
+    [
+      "index",
+      "ix_strategy_template_family",
+      "strategy_template",
+      "CREATE INDEX ix_strategy_template_family ON strategy_template (family)"
+    ],
+    [
+      "index",
+      "ix_strategy_template_is_active",
+      "strategy_template",
+      "CREATE INDEX ix_strategy_template_is_active ON strategy_template (is_active)"
+    ],
+    [
+      "index",
+      "ix_strategy_template_is_enabled",
+      "strategy_template",
+      "CREATE INDEX ix_strategy_template_is_enabled ON strategy_template (is_enabled)"
+    ],
+    [
+      "index",
+      "ix_strategy_template_template_key",
+      "strategy_template",
+      "CREATE UNIQUE INDEX ix_strategy_template_template_key ON strategy_template (template_key)"
+    ],
+    [
+      "index",
+      "ix_structure_active_item_event_ts",
+      "structure_active_item",
+      "CREATE INDEX ix_structure_active_item_event_ts ON structure_active_item (event_ts)"
+    ],
+    [
+      "index",
+      "ix_structure_active_item_instrument_id",
+      "structure_active_item",
+      "CREATE INDEX ix_structure_active_item_instrument_id ON structure_active_item (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_active_item_is_active",
+      "structure_active_item",
+      "CREATE INDEX ix_structure_active_item_is_active ON structure_active_item (is_active)"
+    ],
+    [
+      "index",
+      "ix_structure_active_item_snapshot_version",
+      "structure_active_item",
+      "CREATE INDEX ix_structure_active_item_snapshot_version ON structure_active_item (snapshot_version)"
+    ],
+    [
+      "index",
+      "ix_structure_active_item_timeframe",
+      "structure_active_item",
+      "CREATE INDEX ix_structure_active_item_timeframe ON structure_active_item (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_alert_instrument_id",
+      "structure_alert",
+      "CREATE INDEX ix_structure_alert_instrument_id ON structure_alert (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_alert_snapshot_version",
+      "structure_alert",
+      "CREATE INDEX ix_structure_alert_snapshot_version ON structure_alert (snapshot_version)"
+    ],
+    [
+      "index",
+      "ix_structure_alert_timeframe",
+      "structure_alert",
+      "CREATE INDEX ix_structure_alert_timeframe ON structure_alert (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_alert_triggered_at",
+      "structure_alert",
+      "CREATE INDEX ix_structure_alert_triggered_at ON structure_alert (triggered_at)"
+    ],
+    [
+      "index",
+      "ix_structure_event_event_name",
+      "structure_event",
+      "CREATE INDEX ix_structure_event_event_name ON structure_event (event_name)"
+    ],
+    [
+      "index",
+      "ix_structure_event_event_ts",
+      "structure_event",
+      "CREATE INDEX ix_structure_event_event_ts ON structure_event (event_ts)"
+    ],
+    [
+      "index",
+      "ix_structure_event_instrument_id",
+      "structure_event",
+      "CREATE INDEX ix_structure_event_instrument_id ON structure_event (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_event_timeframe",
+      "structure_event",
+      "CREATE INDEX ix_structure_event_timeframe ON structure_event (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_geometry_created_at",
+      "structure_geometry",
+      "CREATE INDEX ix_structure_geometry_created_at ON structure_geometry (created_at)"
+    ],
+    [
+      "index",
+      "ix_structure_geometry_instrument_id",
+      "structure_geometry",
+      "CREATE INDEX ix_structure_geometry_instrument_id ON structure_geometry (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_geometry_snapshot_version",
+      "structure_geometry",
+      "CREATE INDEX ix_structure_geometry_snapshot_version ON structure_geometry (snapshot_version)"
+    ],
+    [
+      "index",
+      "ix_structure_geometry_timeframe",
+      "structure_geometry",
+      "CREATE INDEX ix_structure_geometry_timeframe ON structure_geometry (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_snapshot_generated_at",
+      "structure_snapshot",
+      "CREATE INDEX ix_structure_snapshot_generated_at ON structure_snapshot (generated_at)"
+    ],
+    [
+      "index",
+      "ix_structure_snapshot_instrument_id",
+      "structure_snapshot",
+      "CREATE INDEX ix_structure_snapshot_instrument_id ON structure_snapshot (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_snapshot_is_latest",
+      "structure_snapshot",
+      "CREATE INDEX ix_structure_snapshot_is_latest ON structure_snapshot (is_latest)"
+    ],
+    [
+      "index",
+      "ix_structure_snapshot_timeframe",
+      "structure_snapshot",
+      "CREATE INDEX ix_structure_snapshot_timeframe ON structure_snapshot (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_system_judgement_generated_at",
+      "structure_system_judgement",
+      "CREATE INDEX ix_structure_system_judgement_generated_at ON structure_system_judgement (generated_at)"
+    ],
+    [
+      "index",
+      "ix_structure_system_judgement_instrument_id",
+      "structure_system_judgement",
+      "CREATE INDEX ix_structure_system_judgement_instrument_id ON structure_system_judgement (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_system_judgement_snapshot_version",
+      "structure_system_judgement",
+      "CREATE INDEX ix_structure_system_judgement_snapshot_version ON structure_system_judgement (snapshot_version)"
+    ],
+    [
+      "index",
+      "ix_structure_system_judgement_timeframe",
+      "structure_system_judgement",
+      "CREATE INDEX ix_structure_system_judgement_timeframe ON structure_system_judgement (timeframe)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_as_of_ts",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_as_of_ts ON structure_system_scores (as_of_ts)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_generated_at",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_generated_at ON structure_system_scores (generated_at)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_instrument_id",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_instrument_id ON structure_system_scores (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_snapshot_version",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_snapshot_version ON structure_system_scores (snapshot_version)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_system",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_system ON structure_system_scores (system)"
+    ],
+    [
+      "index",
+      "ix_structure_system_scores_timeframe",
+      "structure_system_scores",
+      "CREATE INDEX ix_structure_system_scores_timeframe ON structure_system_scores (timeframe)"
+    ],
+    [
+      "index",
+      "ix_supply_event_calendar_lookup",
+      "supply_event_calendar_nodes",
+      "CREATE INDEX ix_supply_event_calendar_lookup ON supply_event_calendar_nodes (instrument_id, event_at)"
+    ],
+    [
+      "index",
+      "ix_supply_event_snapshot_lookup",
+      "supply_event_snapshots",
+      "CREATE INDEX ix_supply_event_snapshot_lookup ON supply_event_snapshots (instrument_id, observed_at)"
+    ],
+    [
+      "index",
+      "ix_supply_event_snapshot_schedule",
+      "supply_event_snapshots",
+      "CREATE INDEX ix_supply_event_snapshot_schedule ON supply_event_snapshots (instrument_id, scheduled_at)"
+    ],
+    [
+      "index",
+      "ix_translation_cache_provider",
+      "translation_cache",
+      "CREATE INDEX ix_translation_cache_provider ON translation_cache (provider)"
+    ],
+    [
+      "index",
+      "ix_translation_cache_status",
+      "translation_cache",
+      "CREATE INDEX ix_translation_cache_status ON translation_cache (status)"
+    ],
+    [
+      "index",
+      "ix_translation_cache_target_language",
+      "translation_cache",
+      "CREATE INDEX ix_translation_cache_target_language ON translation_cache (target_language)"
+    ],
+    [
+      "index",
+      "ix_translation_jobs_dedupe_key",
+      "translation_jobs",
+      "CREATE INDEX ix_translation_jobs_dedupe_key ON translation_jobs (dedupe_key)"
+    ],
+    [
+      "index",
+      "ix_translation_jobs_provider",
+      "translation_jobs",
+      "CREATE INDEX ix_translation_jobs_provider ON translation_jobs (provider)"
+    ],
+    [
+      "index",
+      "ix_translation_jobs_scheduled_at",
+      "translation_jobs",
+      "CREATE INDEX ix_translation_jobs_scheduled_at ON translation_jobs (scheduled_at)"
+    ],
+    [
+      "index",
+      "ix_translation_jobs_status",
+      "translation_jobs",
+      "CREATE INDEX ix_translation_jobs_status ON translation_jobs (status)"
+    ],
+    [
+      "index",
+      "ix_translation_text_cache_normalized_text_hash",
+      "translation_text_cache",
+      "CREATE INDEX ix_translation_text_cache_normalized_text_hash ON translation_text_cache (normalized_text_hash)"
+    ],
+    [
+      "index",
+      "ix_translation_text_cache_provider",
+      "translation_text_cache",
+      "CREATE INDEX ix_translation_text_cache_provider ON translation_text_cache (provider)"
+    ],
+    [
+      "index",
+      "ix_translation_text_cache_source_language",
+      "translation_text_cache",
+      "CREATE INDEX ix_translation_text_cache_source_language ON translation_text_cache (source_language)"
+    ],
+    [
+      "index",
+      "ix_translation_text_cache_status",
+      "translation_text_cache",
+      "CREATE INDEX ix_translation_text_cache_status ON translation_text_cache (status)"
+    ],
+    [
+      "index",
+      "ix_translation_text_cache_target_language",
+      "translation_text_cache",
+      "CREATE INDEX ix_translation_text_cache_target_language ON translation_text_cache (target_language)"
+    ],
+    [
+      "index",
+      "ix_users_tenant_id",
+      "users",
+      "CREATE INDEX ix_users_tenant_id ON users (tenant_id)"
+    ],
+    [
+      "index",
+      "ix_users_username",
+      "users",
+      "CREATE UNIQUE INDEX ix_users_username ON users (username)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_event_time",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_event_time ON volatility_feature_observations (event_time)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_feature_key",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_feature_key ON volatility_feature_observations (feature_key)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_formula_version",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_formula_version ON volatility_feature_observations (formula_version)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_instrument_id",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_instrument_id ON volatility_feature_observations (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_snapshot_id",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_snapshot_id ON volatility_feature_observations (snapshot_id)"
+    ],
+    [
+      "index",
+      "ix_volatility_feature_observations_timeframe",
+      "volatility_feature_observations",
+      "CREATE INDEX ix_volatility_feature_observations_timeframe ON volatility_feature_observations (timeframe)"
+    ],
+    [
+      "index",
+      "ix_volatility_research_snapshots_event_time",
+      "volatility_research_snapshots",
+      "CREATE INDEX ix_volatility_research_snapshots_event_time ON volatility_research_snapshots (event_time)"
+    ],
+    [
+      "index",
+      "ix_volatility_research_snapshots_formula_version",
+      "volatility_research_snapshots",
+      "CREATE INDEX ix_volatility_research_snapshots_formula_version ON volatility_research_snapshots (formula_version)"
+    ],
+    [
+      "index",
+      "ix_volatility_research_snapshots_instrument_id",
+      "volatility_research_snapshots",
+      "CREATE INDEX ix_volatility_research_snapshots_instrument_id ON volatility_research_snapshots (instrument_id)"
+    ],
+    [
+      "index",
+      "ix_volatility_research_snapshots_integration_status",
+      "volatility_research_snapshots",
+      "CREATE INDEX ix_volatility_research_snapshots_integration_status ON volatility_research_snapshots (integration_status)"
+    ],
+    [
+      "index",
+      "ix_volatility_research_snapshots_timeframe",
+      "volatility_research_snapshots",
+      "CREATE INDEX ix_volatility_research_snapshots_timeframe ON volatility_research_snapshots (timeframe)"
+    ]
+  ],
+  "alembic_revisions": [
+    "0015_research_readiness"
+  ],
+  "business_rows_copied": 0
+}

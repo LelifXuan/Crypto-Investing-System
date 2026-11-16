@@ -24,6 +24,7 @@ EVENT_WATCH = (ROOT / "app/static/pages/strategy/renderEventWatch.js").read_text
 # U1: AI 审计详情脱术语化
 # ---------------------------------------------------------------------------
 
+
 def test_u1_model_version_humanizer_defined() -> None:
     assert "humanizeModelVersion" in AUDIT, (
         "renderDecisionAudit.js must expose humanizeModelVersion() to translate "
@@ -102,6 +103,7 @@ def test_u1_event_watch_always_formats_next_check_time() -> None:
 # U2: 黄金成交量轴量级格式化
 # ---------------------------------------------------------------------------
 
+
 def test_u2_volume_profile_uses_integer_format() -> None:
     """buildAdaptiveAxisOptions must format the volume axis through formatChartValue.
 
@@ -122,8 +124,7 @@ def test_u2_volume_profile_uses_integer_format() -> None:
         "formatChartValue's formatting branches."
     )
     assert re.search(r'"compact"', body), (
-        'volume profile must set ticks.value_format to the literal "compact"'
-        " (v3.6 量级轴标签)."
+        'volume profile must set ticks.value_format to the literal "compact" (v3.6 量级轴标签).'
     )
     assert '"raw"' not in body
 
@@ -131,6 +132,7 @@ def test_u2_volume_profile_uses_integer_format() -> None:
 # ---------------------------------------------------------------------------
 # U3+U5: 监控冷启动骨架补占位 + styles.css 重复声明合并
 # ---------------------------------------------------------------------------
+
 
 def test_u3_macro_indicator_group_declared_once() -> None:
     """The legacy duplicate .macro-indicator-group declaration must be gone."""
@@ -202,32 +204,22 @@ def test_u5_macro_grid_has_cold_placeholder() -> None:
     )
 
 
-def test_u5_governance_has_cold_placeholder() -> None:
-    """#monitoring-governance must host monitoring-cold-placeholder rows."""
+def test_u5_removed_governance_has_no_cold_placeholder() -> None:
+    """Removing diagnostics also removes their shell instead of leaving blank space."""
     fn = re.search(
         r"function renderShellFallback\(message, pending\s*=\s*false\)\s*\{(.*?)\n\}\n",
         MONITORING,
         re.DOTALL,
     )
     body = fn.group(1)
-    gov_block = re.search(
-        r'<div\s+id="monitoring-governance">\s*(.*?)\s*</div>',
-        body,
-        re.DOTALL,
-    )
-    assert gov_block, "#monitoring-governance container not found in fallback"
-    inner = gov_block.group(1).strip()
-    has_inline = "monitoring-cold-placeholder" in inner
-    has_guarded = "governancePlaceholder" in inner
-    assert has_inline or has_guarded, (
-        "#monitoring-governance cold-start shell must include monitoring-cold-placeholder "
-        "rows (inline or via governancePlaceholder interpolation)."
-    )
+    assert 'id="monitoring-governance"' not in body
+    assert "governancePlaceholder" not in body
 
 
 # ---------------------------------------------------------------------------
 # U4: ETF 触屏命中区
 # ---------------------------------------------------------------------------
+
 
 def test_u4_coarse_pointer_block_includes_etf_selectors() -> None:
     """The @media (pointer: coarse) block must cover ETF form controls."""

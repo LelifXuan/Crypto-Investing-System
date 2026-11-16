@@ -128,7 +128,12 @@ def test_decision_blocks_when_stop_geometry_supports_nothing() -> None:
 
 def test_wait_trigger_carries_planned_cap_and_detail_table() -> None:
     decision = TradeDecisionEngine().build(
-        nodes=[_node("1d", "SHORT"), _node("4h", "SHORT"), _node("1h", "NEUTRAL"), _node("15m", "NEUTRAL")],
+        nodes=[
+            _node("1d", "SHORT"),
+            _node("4h", "SHORT"),
+            _node("1h", "NEUTRAL"),
+            _node("15m", "NEUTRAL"),
+        ],
         bundles=_bundles(102, 90),
         risk_alerts=[],
         position_cap="standard",

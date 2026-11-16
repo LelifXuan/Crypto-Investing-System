@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +16,59 @@ from app.main import create_app
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import PrecomputeHintRequest
 from app.services.precompute import PrecomputeService, PrecomputeTaskPlanner, precompute_service
+
+
+@pytest.mark.asyncio
+async def test_structure_task_builds_and_publishes_once(monkeypatch):
+    import app.services.structure as structure
+
+    service = SimpleNamespace(persist_bundle_cache=AsyncMock(), refresh_snapshot=AsyncMock())
+    monkeypatch.setattr(structure, "StructureSnapshotService", lambda repo: service)
+    task = PrecomputeTaskPlanner().build_tasks(
+        PrecomputeHintRequest(
+            current_page="market-structure",
+            instrument_id="hype-usdt-perp",
+            timeframe="1d",
+            candidates=["structure"],
+            reason="structure_bundle_read",
+            priority=4,
+        )
+    )
+    assert len(task) == 1
+    await PrecomputeService()._execute_task(None, task[0])
+    service.persist_bundle_cache.assert_awaited_once()
+    service.refresh_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "page",
+    ["market-structure", "market-analysis", "monitoring-overview", "alert-center", "ai-strategy"],
+)
+async def test_task_failure_preserves_published_snapshot(precompute_db, monkeypatch, page):
+    worker = PrecomputeService()
+    monkeypatch.setattr(worker, "_cpu_is_idle", lambda: True)
+    monkeypatch.setattr(worker, "_execute_task", AsyncMock(side_effect=RuntimeError("source down")))
+    receipt = await worker.enqueue_hint(
+        PrecomputeHintRequest(
+            current_page=page,
+            instrument_id="btc-usdt-perp",
+            timeframe="1d",
+            candidates=[],
+            priority=4,
+        )
+    )
+    key = receipt.queued_keys[0]
+    payload = {"snapshot": {"snapshot_version": "published-lkg"}, "candles": [{"close": "100"}]}
+    async with db_manager.session() as session:
+        repo = MarketRepository(session)
+        await repo.upsert_page_snapshot_cache(
+            cache_key=key, page_type="structure", payload_json=payload, status="ready"
+        )
+        await session.commit()
+        assert await worker.process_next(repo) is False
+        assert (await repo.get_page_snapshot_cache(key)).payload_json == payload
+    assert (await worker.task_status(key)).status == "error"
 
 
 @pytest.fixture()
@@ -467,6 +522,7 @@ async def test_dependent_unified_task_reads_published_bundles(monkeypatch) -> No
         )
     )
     task = next(item for item in tasks if item.page_type == "strategy_unified")
+    assert [item.page_type for item in tasks] == ["strategy_unified"]
     await PrecomputeService()._execute_task(Repository(), task)  # noqa: SLF001
     assert calls == [("eth-usdt-perp", False)]
 

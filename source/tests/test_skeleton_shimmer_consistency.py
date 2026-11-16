@@ -30,6 +30,7 @@ DOM = (ROOT / "app" / "static" / "core" / "dom.js").read_text(encoding="utf-8")
 
 # ---- 1. keyframe definition ---------------------------------------------
 
+
 def test_skeletonShimmer_keyframe_defined() -> None:
     """@keyframes skeletonShimmer must define an opacity breath.
 
@@ -73,13 +74,9 @@ def test_skeletonShimmer_keyframe_defined() -> None:
         f"(Δ≥0.15), got {rest}"
     )
     peak = float(re.search(r"50%\s*\{\s*opacity:\s*([0-9.]+)", body).group(1))
-    assert peak >= 0.95, (
-        f"skeletonShimmer peak should be ~1.0 (got {peak})"
-    )
+    assert peak >= 0.95, f"skeletonShimmer peak should be ~1.0 (got {peak})"
     delta = peak - rest
-    assert delta >= 0.15, (
-        f"skeletonShimmer breath delta should be ≥0.15 (visible), got {delta:.2f}"
-    )
+    assert delta >= 0.15, f"skeletonShimmer breath delta should be ≥0.15 (visible), got {delta:.2f}"
     assert delta < 0.5, (
         f"skeletonShimmer breath delta should be <0.5 so it doesn't compete "
         f"with candle wave; got {delta:.2f}"
@@ -87,6 +84,7 @@ def test_skeletonShimmer_keyframe_defined() -> None:
 
 
 # ---- 2. .loading-pulse carrier class -------------------------------------
+
 
 def test_loading_pulse_class_references_skeletonShimmer() -> None:
     """.loading-pulse must drive the unified breathing animation."""
@@ -97,6 +95,7 @@ def test_loading_pulse_class_references_skeletonShimmer() -> None:
 
 
 # ---- 3. chartSkeleton() DOM emits .loading-pulse ------------------------
+
 
 def test_chart_skeleton_candles_carry_loading_pulse_class() -> None:
     """Each <div class="chart-skeleton-candle"> must also carry loading-pulse."""
@@ -117,6 +116,7 @@ def test_chart_skeleton_axis_spans_carry_loading_pulse_class() -> None:
 
 
 # ---- 4. .shimmer-bar::after switched to skeletonShimmer ------------------
+
 
 def test_shimmer_bar_after_uses_skeleton_shimmer() -> None:
     """.shimmer-bar::after must animate via skeletonShimmer (no shimmerSlide)."""
@@ -142,9 +142,7 @@ def test_shimmer_bar_after_uses_skeleton_shimmer() -> None:
     # Only the animation declaration matters — comments may mention
     # removed keyframes for migration context.
     anim_match = re.search(r"animation:\s*([^;]+);", body)
-    assert anim_match is not None, (
-        ".shimmer-bar::after must declare an animation"
-    )
+    assert anim_match is not None, ".shimmer-bar::after must declare an animation"
     anim_value = anim_match.group(1)
     assert "skeletonShimmer" in anim_value, (
         ".shimmer-bar::after animation must reference skeletonShimmer"
@@ -155,6 +153,7 @@ def test_shimmer_bar_after_uses_skeleton_shimmer() -> None:
 
 
 # ---- 5. .nav-skeleton-row switched to skeletonShimmer -------------------
+
 
 def test_nav_skeleton_row_uses_skeleton_shimmer() -> None:
     """.nav-skeleton-row must animate via skeletonShimmer (no nav-skeleton-shimmer)."""
@@ -176,9 +175,7 @@ def test_nav_skeleton_row_uses_skeleton_shimmer() -> None:
             depth -= 1
     body = STYLES[body_start:body_end]
     anim_match = re.search(r"animation:\s*([^;]+);", body)
-    assert anim_match is not None, (
-        ".nav-skeleton-row must declare an animation"
-    )
+    assert anim_match is not None, ".nav-skeleton-row must declare an animation"
     anim_value = anim_match.group(1)
     assert "skeletonShimmer" in anim_value, (
         ".nav-skeleton-row animation must reference skeletonShimmer"
@@ -190,13 +187,12 @@ def test_nav_skeleton_row_uses_skeleton_shimmer() -> None:
 
 # ---- 6. .event-stream-skeleton-copy i added skeletonShimmer -------------
 
+
 def test_event_stream_skeleton_copy_uses_skeleton_shimmer() -> None:
     """market-events feed text bars must breathe with skeletonShimmer."""
     selector = ".event-stream-skeleton-copy i"
     sel_idx = EDITORIAL.find(selector)
-    assert sel_idx >= 0, (
-        ".event-stream-skeleton-copy i rule missing in editorial.css"
-    )
+    assert sel_idx >= 0, ".event-stream-skeleton-copy i rule missing in editorial.css"
     open_brace = EDITORIAL.find("{", sel_idx)
     depth = 0
     body_start = open_brace + 1
@@ -212,15 +208,14 @@ def test_event_stream_skeleton_copy_uses_skeleton_shimmer() -> None:
             depth -= 1
     body = EDITORIAL[body_start:body_end]
     anim_match = re.search(r"animation:\s*([^;]+);", body)
-    assert anim_match is not None, (
-        ".event-stream-skeleton-copy i must declare an animation"
-    )
+    assert anim_match is not None, ".event-stream-skeleton-copy i must declare an animation"
     assert "skeletonShimmer" in anim_match.group(1), (
         ".event-stream-skeleton-copy i animation must reference skeletonShimmer"
     )
 
 
 # ---- 7. dead keyframes cleaned up ---------------------------------------
+
 
 def test_dead_keyframe_shimmerSlide_removed() -> None:
     """@keyframes shimmerSlide must be deleted (replaced by skeletonShimmer)."""
@@ -239,6 +234,7 @@ def test_dead_keyframe_nav_skeleton_shimmer_removed() -> None:
 # ---- 8. prefers-reduced-motion unchanged --------------------------------
 
 # ---- 7b. per-candle scaleY wave (2026-08-17 redesign) -------------------
+
 
 def test_candleBreath_keyframe_defined() -> None:
     """@keyframes candleBreath must define a coordinated scaleY+opacity wave.
@@ -263,9 +259,7 @@ def test_candleBreath_keyframe_defined() -> None:
         r"\.chart-skeleton-candle\.loading-pulse\s*\{[^}]*animation:\s*([^;]+);",
         STYLES,
     )
-    assert candle_rule is not None, (
-        ".chart-skeleton-candle.loading-pulse must declare an animation"
-    )
+    assert candle_rule is not None, ".chart-skeleton-candle.loading-pulse must declare an animation"
     assert "candleBreath" in candle_rule.group(1), (
         ".chart-skeleton-candle.loading-pulse animation must reference candleBreath"
     )
@@ -301,9 +295,7 @@ def test_chart_skeleton_candle_fill_mode_both() -> None:
         r"\.chart-skeleton-candle\.loading-pulse\s*\{([^}]*)\}",
         STYLES,
     )
-    assert candle_rule is not None, (
-        ".chart-skeleton-candle.loading-pulse rule missing"
-    )
+    assert candle_rule is not None, ".chart-skeleton-candle.loading-pulse rule missing"
     body = candle_rule.group(1)
     assert "animation-fill-mode" in body, (
         ".chart-skeleton-candle.loading-pulse must set animation-fill-mode"
@@ -326,14 +318,12 @@ def test_reduced_motion_global_block_still_present() -> None:
         r"@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]+?)\n\}",
         STYLES,
     )
-    assert matches, (
-        "prefers-reduced-motion media query missing in styles.css"
-    )
+    assert matches, "prefers-reduced-motion media query missing in styles.css"
     # 2026-09-04: page-local cold-start blocks precede the global clamp in
     # the file; the GLOBAL block is whichever one carries the 0.01ms rule.
-    assert any(
-        "animation-duration: 0.01ms !important" in body for body in matches
-    ), "Global reduced-motion must clamp animation-duration to 0.01ms"
+    assert any("animation-duration: 0.01ms !important" in body for body in matches), (
+        "Global reduced-motion must clamp animation-duration to 0.01ms"
+    )
 
 
 def test_loading_pulse_reduced_motion_strategy() -> None:

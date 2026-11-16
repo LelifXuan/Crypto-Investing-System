@@ -309,7 +309,9 @@ def test_classic_pattern_region_contract_primary_and_candidates():
     assert payload["primary"]["region"]["fill_alpha"] == 0.12
     assert len(payload["primary"]["region"]["polygon_points"]) >= 4
     display_range = payload["primary"]["display_range"]
-    assert display_range["projection_end_index"] - display_range["end_index"] <= 6
+    assert display_range["extend_policy"] == "observed_candles_only"
+    assert display_range["end_index"] <= display_range["projection_end_index"] < len(candles)
+    assert display_range["max_projection_bars"] == 0
     contract_types = {
         payload["primary"]["pattern_type"],
         *(item["pattern_type"] for item in payload["candidates"]),
@@ -419,9 +421,7 @@ def test_channel_polygon_left_edge_includes_older_pivots_in_tolerance():
     candidates = detect_classic_patterns(candles, pivots)
     channels = [c for c in candidates if c["pattern_type"] == "channel"]
     assert channels, "expected at least one channel candidate"
-    region = next(
-        g for c in channels for g in c["geometry"] if g["kind"] == "region"
-    )
+    region = next(g for c in channels for g in c["geometry"] if g["kind"] == "region")
     left_index = region["points"][0]["index"]
     # Before the fix: left_index would be the 4th-from-last low (56 or
     # 64). After the fix it must reach back to at most index 12 — the

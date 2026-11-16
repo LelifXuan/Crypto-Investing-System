@@ -184,9 +184,7 @@ def _make_observation(
 @pytest.fixture()
 async def macro_db(tmp_path, monkeypatch):
     db_path = tmp_path / "macro_overview_zero.db"
-    monkeypatch.setattr(
-        settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "monitoring_scheduler_enabled", False)
     await db_manager.disconnect()
     await db_manager.connect()
@@ -198,9 +196,7 @@ async def macro_db(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_zero_unemployment_row_surfaces_as_suspect_zero(
-    macro_db, monkeypatch
-) -> None:
+async def test_zero_unemployment_row_surfaces_as_suspect_zero(macro_db, monkeypatch) -> None:
     """Direct write of value=0 to the DB still gets flagged."""
     async with db_manager.session() as session:
         repo = MarketRepository(session)
@@ -232,9 +228,7 @@ async def test_zero_unemployment_row_surfaces_as_suspect_zero(
             now=datetime(2026, 6, 9, 8, 0, tzinfo=UTC)
         )
 
-    growth = next(
-        layer for layer in overview.layers if layer.layer_key == "growth_labor"
-    )
+    growth = next(layer for layer in overview.layers if layer.layer_key == "growth_labor")
     items = [item for item in growth.indicators if item.indicator_key == "unemployment_rate"]
     assert items
     item = items[0]
@@ -244,9 +238,7 @@ async def test_zero_unemployment_row_surfaces_as_suspect_zero(
 
 
 @pytest.mark.asyncio
-async def test_nfp_zero_value_does_not_trigger_defense(
-    macro_db, monkeypatch
-) -> None:
+async def test_nfp_zero_value_does_not_trigger_defense(macro_db, monkeypatch) -> None:
     """Sanity check: a 0 NFP value (theoretically possible if not for the
     defense on unemployment-style indicators) keeps its raw value and
     ok status — the suspect_zero rule is narrow."""
@@ -280,9 +272,7 @@ async def test_nfp_zero_value_does_not_trigger_defense(
             now=datetime(2026, 6, 9, 8, 0, tzinfo=UTC)
         )
 
-    growth = next(
-        layer for layer in overview.layers if layer.layer_key == "growth_labor"
-    )
+    growth = next(layer for layer in overview.layers if layer.layer_key == "growth_labor")
     nfp = next(item for item in growth.indicators if item.indicator_key == "nfp")
     # NFP keeps its raw 0 (the data layer has no suspect_zero rule for it)
     assert nfp.status != "suspect_zero"
@@ -291,6 +281,4 @@ async def test_nfp_zero_value_does_not_trigger_defense(
 
 def test_unemployment_like_keys_constant() -> None:
     """Lock the data-layer whitelist."""
-    assert UNEMPLOYMENT_LIKE_KEYS == frozenset(
-        {"unemployment_rate", "us_unemployment_rate"}
-    )
+    assert UNEMPLOYMENT_LIKE_KEYS == frozenset({"unemployment_rate", "us_unemployment_rate"})

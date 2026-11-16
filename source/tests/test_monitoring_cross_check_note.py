@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from playwright.sync_api import sync_playwright
+from retained_monitoring_component import install_retained_monitoring
 
 
 def _dashboard_payload(*, status: str, message: str, monitoring_bias: str) -> dict:
@@ -82,6 +83,7 @@ def test_conflict_state_renders_cross_check_note(base_url):
         browser = pw.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": 2560, "height": 1600})
         page = context.new_page()
+        install_retained_monitoring(page)
 
         def fulfill_dashboard(route):
             route.fulfill(status=200, json=CONFLICT_PAYLOAD)
@@ -126,6 +128,7 @@ def test_aligned_state_renders_no_cross_check_note(base_url):
         browser = pw.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": 2560, "height": 1600})
         page = context.new_page()
+        install_retained_monitoring(page)
 
         def fulfill_dashboard(route):
             route.fulfill(status=200, json=ALIGNED_PAYLOAD)

@@ -13,12 +13,23 @@ from scripts import run_verification as runner
 def test_environment_overrides_active_database_and_workers(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///active.db")
     monkeypatch.setenv("WORKER_PROFILE", "desktop_full")
+    monkeypatch.setenv("RESEARCH_ARCHIVE_MIN_FREE_BYTES", "2147483648")
     env = runner.verification_environment(tmp_path / "runtime", tmp_path / "report", 8002)
     assert "active.db" not in env["DATABASE_URL"]
     assert env["DATABASE_URL"].endswith("runtime/data/trading_system.db")
     assert env["WORKER_PROFILE"] == "none"
     assert env["LOCAL_BOOTSTRAP_WARMUP_ENABLED"] == "false"
     assert env["BASE_URL"] == "http://127.0.0.1:8002"
+    for key in ("TEMP", "TMP", "TMPDIR", "PYTEST_DEBUG_TEMPROOT"):
+        assert env[key] == str(tmp_path / "runtime")
+    for key in (
+        "VERIFY_SCREENSHOT_DIR",
+        "WORKBENCH_SCREENSHOT_DIR",
+        "REFERENCE_SCREENSHOT_DIR",
+        "RESEARCH_SCREENSHOT_DIR",
+    ):
+        assert runner.Path(env[key]).is_relative_to(tmp_path / "report")
+    assert env["RESEARCH_ARCHIVE_MIN_FREE_BYTES"] == "2147483648"
 
 
 def test_occupied_port_is_refused_without_starting_backend(tmp_path, monkeypatch):
@@ -94,3 +105,47 @@ def test_runtime_is_removed_on_gate_failure(tmp_path, monkeypatch):
     report = json.loads((output / "summary.json").read_text(encoding="utf-8"))
     assert report["status"] == "failed"
     assert report["passed"] == []
+    assert report["runtime_removed"] is True
+    assert captured[0].parent == output.resolve().parent
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_child_scratch_uses_report_volume_and_is_reclaimed(tmp_path, monkeypatch, fail):
+    from contextlib import contextmanager
+
+    captured = []
+
+    @contextmanager
+    def fake_backend(env, output, port):
+        captured.append(runner.Path(env["APP_RUNTIME_ROOT"]))
+        yield
+
+    def child_gate(name, command, env, output):
+        child = subprocess.run(
+            [sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        scratch = runner.Path(child.stdout.strip()).resolve()
+        assert scratch == captured[0].resolve()
+        (scratch / "child-scratch.txt").write_text("owned", encoding="utf-8")
+        if fail:
+            raise RuntimeError("fixture gate failure")
+
+    monkeypatch.setattr(runner, "owned_backend", fake_backend)
+    monkeypatch.setattr(runner, "seed_verification_cache", lambda runtime: None)
+    monkeypatch.setattr(runner, "gate_steps", lambda gate: [("scratch", [])])
+    monkeypatch.setattr(runner, "run_gate", child_gate)
+    output = tmp_path / "report"
+    if fail:
+        with pytest.raises(RuntimeError, match="fixture gate failure"):
+            runner.run_verification("quality", output, None, 8002)
+    else:
+        runner.run_verification("quality", output, None, 8002)
+    assert captured[0].parent == output.resolve().parent
+    assert not captured[0].exists()
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == ("failed" if fail else "passed")
+    assert summary["runtime_removed"] is True

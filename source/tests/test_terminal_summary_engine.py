@@ -8,7 +8,9 @@ from app.services.terminal_summary_engine import (
 )
 
 
-def test_structure_module_surfaces_range_substate_when_transition_regime_carries_pivot_signal() -> None:
+def test_structure_module_surfaces_range_substate_when_transition_regime_carries_pivot_signal() -> (
+    None
+):
     """When the upstream regime is 'transition' but the swing / pivot
     pipeline already produced a range_state (upward / downward / neutral),
     surface the range sub-classification instead of the generic '结构切换'.
@@ -171,7 +173,8 @@ def test_monitoring_service_builds_terminal_summary_from_partial_payload() -> No
     )
 
     assert summary["module_scores"]["technical_trend"]["score"] < 50
-    assert summary["module_scores"]["macro"]["score"] == 50
+    assert summary["module_scores"]["macro"]["score"] is None
+    assert summary["module_scores"]["macro"]["impact"] == "unknown"
 
 
 def test_terminal_summary_detects_ema_bearish_stack_from_snapshot() -> None:
@@ -495,8 +498,7 @@ def test_decision_brief_no_longer_renders_strategy_gates() -> None:
         timeframe_snapshots={"4h": {"bias": "bearish"}, "1d": {"bias": "bearish"}},
     )
     joined_all = " ".join(
-        row["summary"] + " " + " ".join(row["bullets"])
-        for row in summary["decision_brief"]["rows"]
+        row["summary"] + " " + " ".join(row["bullets"]) for row in summary["decision_brief"]["rows"]
     )
     # The strategy page owns these — they must NOT leak into the overview.
     assert "OI 不足" not in joined_all
@@ -505,8 +507,7 @@ def test_decision_brief_no_longer_renders_strategy_gates() -> None:
     assert "禁止追单" not in joined_all
     # The market_situation row no longer cites the retired chip source.
     market = next(
-        row for row in summary["decision_brief"]["rows"]
-        if row["key"] == "market_situation"
+        row for row in summary["decision_brief"]["rows"] if row["key"] == "market_situation"
     )
     assert "alerts.chip_structure" not in market["source_refs"]
 
@@ -532,8 +533,7 @@ def test_decision_brief_does_not_use_unconditional_trade_language() -> None:
         },
     )
     joined = " ".join(
-        row["summary"] + " ".join(row["bullets"])
-        for row in summary["decision_brief"]["rows"]
+        row["summary"] + " ".join(row["bullets"]) for row in summary["decision_brief"]["rows"]
     )
     forbidden = ["现在开多", "现在开空", "立刻追多", "立刻追空", "无脑开多", "无脑开空"]
     for token in forbidden:

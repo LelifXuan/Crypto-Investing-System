@@ -9,6 +9,7 @@ Asserts that:
 6. V3.1 does not carry obsolete brand colors / viewport baselines that
    were conflicts with the legacy file.
 """
+
 from __future__ import annotations
 
 import re
@@ -28,12 +29,8 @@ def test_legacy_doc_marked_deprecated() -> None:
     """Header banner declares the file deprecated as of V3.2."""
     source = _read(LEGACY_DOC)
     head = source[:1200]
-    assert "已废弃" in head, (
-        "source/docs/design-guidelines.md should carry a deprecation banner"
-    )
-    assert "V3.2" in head, (
-        "deprecation banner should reference V3.2 (2026-08-27)"
-    )
+    assert "已废弃" in head, "source/docs/design-guidelines.md should carry a deprecation banner"
+    assert "V3.2" in head, "deprecation banner should reference V3.2 (2026-08-27)"
 
 
 def test_legacy_backup_snapshot_exists() -> None:
@@ -43,9 +40,7 @@ def test_legacy_backup_snapshot_exists() -> None:
     snapshot = _read(LEGACY_BACKUP)
     # Full 316-line snapshot preserved (allow minor drift).
     line_count = len(snapshot.splitlines())
-    assert line_count >= 280, (
-        f"legacy backup should preserve ≥280 lines, got {line_count}"
-    )
+    assert line_count >= 280, f"legacy backup should preserve ≥280 lines, got {line_count}"
 
 
 def test_v31_priority_references_legacy_path() -> None:
@@ -69,9 +64,7 @@ def test_v31_priority_references_legacy_path() -> None:
     live_in_priorities = re.search(
         r"^\d\.\s+`source/docs/design-guidelines\.md`(?!-legacy)", priorities, re.MULTILINE
     )
-    assert live_in_priorities is None, (
-        "the live path must not appear in §0 priority list"
-    )
+    assert live_in_priorities is None, "the live path must not appear in §0 priority list"
 
 
 def test_v31_section_13_2_8_marked_closed() -> None:
@@ -82,26 +75,16 @@ def test_v31_section_13_2_8_marked_closed() -> None:
         source,
         re.DOTALL,
     )
-    assert block_match is not None, (
-        "V3.1 §13.2 #8 (文档分叉) entry not found"
-    )
+    assert block_match is not None, "V3.1 §13.2 #8 (文档分叉) entry not found"
     block = block_match.group(0)
-    assert "已收敛" in block, (
-        "V3.1 §13.2 #8 should carry 已收敛 closure marker"
-    )
-    assert "V3.2" in block, (
-        "V3.1 §13.2 #8 closure should reference V3.2"
-    )
+    assert "已收敛" in block, "V3.1 §13.2 #8 should carry 已收敛 closure marker"
+    assert "V3.2" in block, "V3.1 §13.2 #8 closure should reference V3.2"
 
 
 def test_v31_has_section_14_5_remaining_debts() -> None:
     source = _read(SOURCE_DOC)
-    assert "## 14.5" in source, (
-        "V3.1 should include §14.5 (V3.2 / V3.3 remaining debts)"
-    )
-    section_14_5 = re.search(
-        r"## 14\.5.*?(?=\n##\s|\Z)", source, re.DOTALL
-    )
+    assert "## 14.5" in source, "V3.1 should include §14.5 (V3.2 / V3.3 remaining debts)"
+    section_14_5 = re.search(r"## 14\.5.*?(?=\n##\s|\Z)", source, re.DOTALL)
     assert section_14_5 is not None
     body = section_14_5.group(0)
     # V3.3 has fully cleared V3.2's debts; §14.5 must reflect that.
@@ -125,9 +108,7 @@ def test_v31_no_obsolete_brand_color() -> None:
     for p in bad_patterns:
         if p in source:
             leaked.append(p)
-    assert not leaked, (
-        f"V3.1 must not regress to legacy brand colors: {leaked}"
-    )
+    assert not leaked, f"V3.1 must not regress to legacy brand colors: {leaked}"
 
 
 def test_v31_no_obsolete_viewport_baseline() -> None:
@@ -135,9 +116,7 @@ def test_v31_no_obsolete_viewport_baseline() -> None:
     only allowed as a high-screen cross-check per §11.1."""
     source = _read(SOURCE_DOC)
     # Find §11.1 viewport list block.
-    block = re.search(
-        r"### 11\.1\s+验证视口.*?(?=### 11\.2|\n## )", source, re.DOTALL
-    )
+    block = re.search(r"### 11\.1\s+验证视口.*?(?=### 11\.2|\n## )", source, re.DOTALL)
     assert block is not None, "V3.1 §11.1 验证视口 block not found"
     body = block.group(0)
     # Base line must be 2560×1440 (16:9). 2560×1600 may appear only when
@@ -145,9 +124,7 @@ def test_v31_no_obsolete_viewport_baseline() -> None:
     assert "2560×1440" in body, "V3.1 §11.1 must declare 2560×1440 base"
     # Promotion phrases disqualify the file.
     promotion = re.search(r"主(?:视觉)?(?:基线)?(?:参考)?\s*[::]?\s*2560×1600", body)
-    assert promotion is None, (
-        "V3.1 §11.1 must not promote 2560×1600 as the main baseline"
-    )
+    assert promotion is None, "V3.1 §11.1 must not promote 2560×1600 as the main baseline"
 
 
 def test_no_path_split_to_legacy_audit_or_spec() -> None:
@@ -181,7 +158,9 @@ def test_no_path_split_to_legacy_audit_or_spec() -> None:
     # - this test file (it embeds the patterns as regex literals)
     skip_dirs = {"docs", "source/docs", ".zcode", "reports"}
     skip_files = {Path(__file__).resolve()}
-    repo_root = ROOT.parent
+    # ROOT already names this repository. Scanning its parent includes other
+    # projects and external verification backups, outside this guard's scope.
+    repo_root = ROOT
     offenders: list[str] = []
     for path in repo_root.rglob("*"):
         if not path.is_file():
@@ -206,6 +185,6 @@ def test_no_path_split_to_legacy_audit_or_spec() -> None:
             if legacy in scrubbed:
                 offenders.append(f"{path}: {legacy}")
 
-    assert not offenders, (
-        "Path-split references to migrated docs/ found:\n  " + "\n  ".join(offenders[:20])
+    assert not offenders, "Path-split references to migrated docs/ found:\n  " + "\n  ".join(
+        offenders[:20]
     )

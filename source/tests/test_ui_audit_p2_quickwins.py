@@ -20,9 +20,11 @@ PAGES = ROOT / "app/static/pages"
 
 def _lum(hex_color: str) -> float:
     hex_color = hex_color.lstrip("#")
-    vals = [int(hex_color[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    vals = [int(hex_color[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+
     def f(c):
         return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
     return 0.2126 * f(vals[0]) + 0.7152 * f(vals[1]) + 0.0722 * f(vals[2])
 
 
@@ -35,33 +37,40 @@ def _ratio(fg: str, bg: str) -> float:
 
 def test_monitoring_topbar_no_stacked_margin() -> None:
     idx = STYLES.index("#monitoring-topbar + .monitoring-summary-surface")
-    block = STYLES[idx:STYLES.index("}", idx)]
+    block = STYLES[idx : STYLES.index("}", idx)]
     assert "margin-top: 0" in block or "margin-top: 28px" not in block
 
 
 def test_supply_calendar_dropdown_uses_shared_surface() -> None:
     idx = EDITORIAL.index(".supply-calendar-filter {")
-    block = EDITORIAL[idx:EDITORIAL.index("}", idx)]
+    block = EDITORIAL[idx : EDITORIAL.index("}", idx)]
     assert "background: var(--surface)" in block
     assert "var(--white)" not in block
 
 
-def test_tertiary_text_meets_aa_on_both_surfaces() -> None:
+def test_tertiary_text_meets_aa_on_root_surfaces() -> None:
     m = re.search(r"--text-tertiary:\s*(#[0-9a-fA-F]{6})", EDITORIAL)
     assert m, "tertiary token missing"
     color = m.group(1)
-    elevated = re.search(r"--surface-elevated:\s*(#[0-9a-fA-F]{6})", EDITORIAL)
-    surface = re.search(r"--surface:\s*(#[0-9a-fA-F]{6})", EDITORIAL)
-    assert elevated and surface
-    assert _ratio(color, elevated.group(1)) >= 4.5
-    assert _ratio(color, surface.group(1)) >= 4.5
+    for token in (
+        "bg",
+        "bg-strong",
+        "surface",
+        "surface-elevated",
+        "surface-muted",
+        "panel-accent",
+    ):
+        surface = re.search(rf"--{token}:\s*(#[0-9a-fA-F]{{6}})", EDITORIAL)
+        assert surface, f"surface token missing: {token}"
+        assert _ratio(color, surface.group(1)) >= 4.5, token
 
 
-def test_macro_empty_table_shows_reason_and_sync_time() -> None:
+def test_macro_empty_table_explains_automatic_recovery_without_fake_sync_time() -> None:
     assert "macro-table-empty" in MACRO
     assert "macro-empty-state" in MACRO
     assert "当前没有可展示的宏观事件" in MACRO
-    assert "macroLastSyncedAt" in MACRO
+    assert "系统会自动读取后续发布的排期" in MACRO
+    assert "macroLastSyncedAt" not in MACRO
 
 
 def test_all_chart_canvases_have_accessible_names() -> None:
@@ -95,7 +104,7 @@ def test_etf_position_inputs_have_programmatic_labels() -> None:
 
 
 def test_a11y_scan_ignores_hidden_form_controls() -> None:
-    assert 'hidden: el.hidden' in A11Y_SCAN
+    assert "hidden: el.hidden" in A11Y_SCAN
     assert 'and not inp["hidden"]' in A11Y_SCAN
 
 

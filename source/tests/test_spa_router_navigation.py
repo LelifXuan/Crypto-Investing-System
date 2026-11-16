@@ -7,6 +7,7 @@ link felt dead and verify_pages' SPA-switch test timed out (btc-derivatives
 5s timeout after ashare-etf). The fix queues the pending navigation and
 flushes it when the in-flight boot settles.
 """
+
 from __future__ import annotations
 
 from pathlib import Path

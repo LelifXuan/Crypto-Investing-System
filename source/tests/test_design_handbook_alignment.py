@@ -10,23 +10,26 @@ PAGES = ROOT / "app/static/pages"
 def test_application_shell_owns_the_only_page_h1() -> None:
     template = (ROOT / "app/templates/page.html").read_text(encoding="utf-8")
     assert '<h1 id="app-page-title">' in template
+    assert template.count("<h1") == 1
 
     page_sources = [
         PAGES / "btc_derivatives.js",
         PAGES / "gold_v5.js",
         PAGES / "knowledge.js",
         PAGES / "strategy/index.js",
+        PAGES / "macro_calendar.js",
+        PAGES / "monitoringHome.js",
+        PAGES / "research/view.js",
     ]
     for source_path in page_sources:
         source = source_path.read_text(encoding="utf-8")
         assert "<h1" not in source, source_path
-        assert "page-display-title" in source, source_path
 
 
 def test_gold_page_h1_legacy_class_is_fully_removed() -> None:
     """2026-08-27 §13.2 #2: the legacy `.gold-page-h1` class must not appear
-    in CSS, JS, or page sources. Display styling falls back to the shared
-    `page-display-title` class (see editorial.css §7.1)."""
+    in CSS, JS, or page sources. The shell provides the page title;
+    optional content headings use the shared display class."""
     offenders: list[str] = []
 
     css_files = [
@@ -57,18 +60,13 @@ def test_gold_page_h1_legacy_class_is_fully_removed() -> None:
     assert not offenders, f"`.gold-page-h1` legacy class still present in: {offenders}"
 
 
-def test_macro_calendar_and_analysis_use_page_display_title() -> None:
-    """2026-08-27 §13.2 #2: hero H2 in macro_calendar and analysis must
-    adopt the shared `page-display-title` class to align with the other
-    pages (btc-derivatives, ai-strategy, knowledge-base, gold-allocation)."""
-    for page_name, expected_phrase in [
-        ("macro_calendar.js", "page-display-title"),
-        ("analysis.js", "page-display-title"),
-    ]:
+def test_reference_pages_do_not_restore_redundant_display_headings() -> None:
+    """2026-10-28: controls lead reference pages; specialist titles stay intact."""
+    for page_name in ("macro_calendar.js", "gold_v5.js", "knowledge.js"):
         text = (PAGES / page_name).read_text(encoding="utf-8")
-        assert expected_phrase in text, (
-            f"{page_name} should reference {expected_phrase} for the hero H2"
-        )
+        assert "page-display-title" not in text, page_name
+    analysis = (PAGES / "analysis.js").read_text(encoding="utf-8")
+    assert "page-display-title" in analysis
 
 
 def test_strategy_page_loader_combines_explicit_and_shared_asset_versions() -> None:

@@ -25,6 +25,7 @@ Usage:
   python tests/css_audit.py --rebase                 # record current dead set as baseline
   python tests/css_audit.py --threshold-dead 0.30    # absolute ratio fail threshold (no-baseline fallback)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -86,9 +87,9 @@ def parse_css_rules(css_text: str) -> dict:
     total_rules = 0
 
     # Color patterns that indicate hardcoded values (not inside var() or token defs)
-    hex_color_re = re.compile(r'#([0-9a-fA-F]{3,8})\b')
-    rgb_color_re = re.compile(r'rgba?\([^)]+\)')
-    hsl_color_re = re.compile(r'hsla?\([^)]+\)')
+    hex_color_re = re.compile(r"#([0-9a-fA-F]{3,8})\b")
+    rgb_color_re = re.compile(r"rgba?\([^)]+\)")
+    hsl_color_re = re.compile(r"hsla?\([^)]+\)")
 
     # Parse stylesheet
     stylesheet = tinycss2.parse_stylesheet(css_text, skip_comments=True)
@@ -116,29 +117,29 @@ def parse_css_rules(css_text: str) -> dict:
             # Extract class selectors from prelude
             prelude_str = tinycss2.serialize(rule.prelude)
             # Find all .class-name selectors
-            class_matches = re.findall(r'\.([a-zA-Z][a-zA-Z0-9_-]*)', prelude_str)
+            class_matches = re.findall(r"\.([a-zA-Z][a-zA-Z0-9_-]*)", prelude_str)
             for cls in class_matches:
                 selectors.add(f".{cls}")
 
             # Extract var() references from declarations
             if rule.content:
                 decl_str = tinycss2.serialize(rule.content)
-                var_matches = re.findall(r'var\((--[a-zA-Z0-9_-]+)', decl_str)
+                var_matches = re.findall(r"var\((--[a-zA-Z0-9_-]+)", decl_str)
                 var_references.update(var_matches)
 
                 # Detect hardcoded colors (only outside :root)
                 if not in_root_block:
                     for m in hex_color_re.finditer(decl_str):
                         ctx_start = max(0, m.start() - 40)
-                        ctx = decl_str[ctx_start:m.end()]
+                        ctx = decl_str[ctx_start : m.end()]
                         hardcoded_colors.append((ctx, m.group(0)))
                     for m in rgb_color_re.finditer(decl_str):
                         ctx_start = max(0, m.start() - 40)
-                        ctx = decl_str[ctx_start:m.end()]
+                        ctx = decl_str[ctx_start : m.end()]
                         hardcoded_colors.append((ctx, m.group(0)))
                     for m in hsl_color_re.finditer(decl_str):
                         ctx_start = max(0, m.start() - 40)
-                        ctx = decl_str[ctx_start:m.end()]
+                        ctx = decl_str[ctx_start : m.end()]
                         hardcoded_colors.append((ctx, m.group(0)))
 
         elif rule.type == "at-rule":
@@ -146,7 +147,7 @@ def parse_css_rules(css_text: str) -> dict:
             if rule.content:
                 nested_css = tinycss2.serialize(rule.content)
                 # Recursively extract var refs and colors from nested blocks
-                var_matches = re.findall(r'var\((--[a-zA-Z0-9_-]+)', nested_css)
+                var_matches = re.findall(r"var\((--[a-zA-Z0-9_-]+)", nested_css)
                 var_references.update(var_matches)
 
     return {
@@ -176,7 +177,7 @@ def scan_js_html_references() -> tuple[set[str], set[str]]:
         re.compile(r'class_name\s*=\s*["\']([^"\']+)["\']'),
     ]
 
-    var_pattern = re.compile(r'var\((--[a-zA-Z0-9_-]+)')
+    var_pattern = re.compile(r"var\((--[a-zA-Z0-9_-]+)")
 
     files_to_scan = []
     # JS files in static
@@ -200,7 +201,7 @@ def scan_js_html_references() -> tuple[set[str], set[str]]:
                 for cls in classes:
                     if cls.startswith("."):
                         cls = cls[1:]
-                    if re.match(r'^[a-zA-Z][a-zA-Z0-9_-]*$', cls):
+                    if re.match(r"^[a-zA-Z][a-zA-Z0-9_-]*$", cls):
                         referenced_classes.add(f".{cls}")
 
         # Find var() references
@@ -340,22 +341,34 @@ def run_audit(
     print()
     ds = report["dead_selectors"]
     if ds["mode"] == "incremental":
-        print(f"[Dead Selectors] {ds['count']} total ({ds['ratio']*100:.1f}%) — "
-              f"{ds['baseline_count']} known debt, {ds['new_dead_count']} NEW — {ds['verdict']}")
+        print(
+            f"[Dead Selectors] {ds['count']} total ({ds['ratio'] * 100:.1f}%) — "
+            f"{ds['baseline_count']} known debt, {ds['new_dead_count']} NEW — {ds['verdict']}"
+        )
     else:
-        print(f"[Dead Selectors] {ds['count']} suspected-dead "
-              f"({ds['ratio']*100:.1f}%) — {ds['verdict']}")
+        print(
+            f"[Dead Selectors] {ds['count']} suspected-dead "
+            f"({ds['ratio'] * 100:.1f}%) — {ds['verdict']}"
+        )
     print(f"[Unused Props]   {report['unused_custom_props']['count']} unused")
     print(f"[Orphan Refs]    {report['orphan_class_refs']['count']} classes in JS/HTML not in CSS")
-    print(f"[Hardcoded Colors] {report['hardcoded_colors']['count']} unique values — {report['hardcoded_colors']['verdict']}")
-    print(f"[Token Coverage] {report['token_coverage']['coverage_ratio']*100:.1f}% "
-          f"({report['token_coverage']['total_referenced']}/{report['token_coverage']['total']})")
+    print(
+        f"[Hardcoded Colors] {report['hardcoded_colors']['count']} unique values — {report['hardcoded_colors']['verdict']}"
+    )
+    print(
+        f"[Token Coverage] {report['token_coverage']['coverage_ratio'] * 100:.1f}% "
+        f"({report['token_coverage']['total_referenced']}/{report['token_coverage']['total']})"
+    )
     print("=" * 60)
 
     if show_dead:
         ds = report["dead_selectors"]
         shown = ds.get("new_dead_samples") if ds["mode"] == "incremental" else ds.get("samples", [])
-        label = "New Dead Selectors (first 50)" if ds["mode"] == "incremental" else "Suspected Dead Selectors (first 50)"
+        label = (
+            "New Dead Selectors (first 50)"
+            if ds["mode"] == "incremental"
+            else "Suspected Dead Selectors (first 50)"
+        )
         if shown:
             print(f"\n--- {label} ---")
             for sel in shown:
@@ -370,7 +383,9 @@ def run_audit(
 
 
 def main(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(description="CSS Audit — dead code, token coverage, hardcoded colors")
+    p = argparse.ArgumentParser(
+        description="CSS Audit — dead code, token coverage, hardcoded colors"
+    )
     p.add_argument("--show-dead", action="store_true", help="print dead selector list")
     p.add_argument("--show-hardcoded", action="store_true", help="print hardcoded color list")
     p.add_argument(
@@ -397,7 +412,9 @@ def main(argv: list[str]) -> int:
                 dead.add(sel)
         ratio = len(dead) / max(len(data["selectors"]), 1)
         save_baseline(dead, ratio, len(data["selectors"]))
-        print(f"baseline rebased: {len(dead)} dead selectors recorded -> {BASELINE_FILE.relative_to(REPO_ROOT)}")
+        print(
+            f"baseline rebased: {len(dead)} dead selectors recorded -> {BASELINE_FILE.relative_to(REPO_ROOT)}"
+        )
         return 0
 
     report = run_audit(

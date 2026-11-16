@@ -90,9 +90,7 @@ def _own_structure_signals(instrument_id: str) -> list:
 def _outcome(signals: list, target: str) -> dict:
     from app.services.strategy_unified.direction_resolution import DirectionResolutionEngine
 
-    result = DirectionResolutionEngine().resolve(
-        signals=signals, target_instrument_id=target
-    )
+    result = DirectionResolutionEngine().resolve(signals=signals, target_instrument_id=target)
     payload = result.as_dict()
     btc_levels = [
         level
@@ -234,9 +232,7 @@ def test_unknown_scope_fails_closed() -> None:
         reason="ownership not declared",
     )
     assert undeclared.normalized().asset_scope == "unknown"
-    result = DirectionResolutionEngine().resolve(
-        signals=[undeclared], target_instrument_id=BTC
-    )
+    result = DirectionResolutionEngine().resolve(signals=[undeclared], target_instrument_id=BTC)
     assert result.tactical_direction == "NEUTRAL"
     assert result.position_cap == "observe"
     assert any(c.conflict_type == "cross_asset_signal_isolated" for c in result.conflicts)

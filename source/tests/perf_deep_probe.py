@@ -189,14 +189,16 @@ def _classify(resources: list[dict]) -> dict:
     css = [r for r in resources if r["t"] == "link" or r["n"].endswith(".css")]
     return {
         "js_kb": round(sum(r["kb"] for r in js), 1),
-        "js_files": sorted([{k: r[k] for k in ("n", "kb", "start", "d")} for r in js],
-                           key=lambda r: -r["kb"])[:12],
+        "js_files": sorted(
+            [{k: r[k] for k in ("n", "kb", "start", "d")} for r in js], key=lambda r: -r["kb"]
+        )[:12],
         "css_kb": round(sum(r["kb"] for r in css), 1),
         "total_requests": len(resources),
     }
 
 
 # ---------------- cold ----------------
+
 
 def run_cold(browser, page_ids: list[str], viewport: dict) -> dict:
     results = {}
@@ -232,14 +234,16 @@ def run_cold(browser, page_ids: list[str], viewport: dict) -> dict:
 
         page.wait_for_timeout(3500)  # 收尾 API / LCP / 晚到长任务
         data = _gather_metrics(page)
-        data.update({
-            "goto_dcl_ms": nav_ms,
-            "real_content_ms": content_ms,
-            "console_errors": console_errors[:5],
-            "pageerrors": pageerrors[:5],
-            "chain": _api_chains(data["resources"]),
-            "sizes": _classify(data["resources"]),
-        })
+        data.update(
+            {
+                "goto_dcl_ms": nav_ms,
+                "real_content_ms": content_ms,
+                "console_errors": console_errors[:5],
+                "pageerrors": pageerrors[:5],
+                "chain": _api_chains(data["resources"]),
+                "sizes": _classify(data["resources"]),
+            }
+        )
         SHOTS_DIR.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(SHOTS_DIR / f"cold-{pid}.png"), full_page=True)
         results[pid] = data
@@ -248,6 +252,7 @@ def run_cold(browser, page_ids: list[str], viewport: dict) -> dict:
 
 
 # ---------------- spa ----------------
+
 
 def run_spa(browser, page_ids: list[str], viewport: dict) -> dict:
     transitions = []
@@ -288,19 +293,22 @@ def run_spa(browser, page_ids: list[str], viewport: dict) -> dict:
                }))""",
             res_before,
         )
-        transitions.append({
-            "to": target,
-            "click_to_content_ms": content_ms,
-            "mut_content_ms": round(seen - click_t) if seen and click_t else None,
-            "longtasks_in_3s": [
-                t for t in data["longtasks"] if click_t <= t["start"] <= click_t + 3000
-            ],
-            "new_js_modules": [
-                {"n": r["n"].split("/")[-1].split("?")[0], "kb": r["kb"], "d": r["d"]}
-                for r in new_res if r["n"].endswith(".js") or ".js?" in r["n"]
-            ],
-            "new_api": [r["n"].split("?")[0] for r in new_res if "/api/" in r["n"]],
-        })
+        transitions.append(
+            {
+                "to": target,
+                "click_to_content_ms": content_ms,
+                "mut_content_ms": round(seen - click_t) if seen and click_t else None,
+                "longtasks_in_3s": [
+                    t for t in data["longtasks"] if click_t <= t["start"] <= click_t + 3000
+                ],
+                "new_js_modules": [
+                    {"n": r["n"].split("/")[-1].split("?")[0], "kb": r["kb"], "d": r["d"]}
+                    for r in new_res
+                    if r["n"].endswith(".js") or ".js?" in r["n"]
+                ],
+                "new_api": [r["n"].split("?")[0] for r in new_res if "/api/" in r["n"]],
+            }
+        )
     ctx.close()
     return {"transitions": transitions}
 
@@ -385,6 +393,7 @@ def run_sweep(browser, page_ids: list[str], viewport: dict) -> dict:
 
 # ---------------- cpu profile ----------------
 
+
 def run_profile(browser, page_ids: list[str], viewport: dict) -> dict:
     out = {}
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -443,7 +452,8 @@ def main() -> int:
     ap.add_argument("--pages", default=",".join(PAGE_ROUTES))
     ap.add_argument("--viewport", default="2560x1600")
     ap.add_argument(
-        "--profile-pages", default="",
+        "--profile-pages",
+        default="",
         help="profile 阶段的页面（默认取 cold 里长任务最多的前 3 页）",
     )
     args = ap.parse_args()

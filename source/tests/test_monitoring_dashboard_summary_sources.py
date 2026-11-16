@@ -7,6 +7,12 @@ from typing import Any
 import pytest
 
 from app.services import monitoring_dashboard
+from app.services.cache_registry import (
+    CACHE_SOURCE_VERSION,
+    alerts_bundle_cache_key,
+    analysis_cache_key,
+    strategy_bundle_cache_key,
+)
 from app.services.monitoring_dashboard import MonitoringDashboardService
 
 
@@ -27,7 +33,7 @@ class _FakeRepository:
             data_ts=datetime(2026, 6, 1, tzinfo=UTC),
             source_updated_at=datetime(2026, 6, 1, tzinfo=UTC),
             expires_at=datetime(2026, 6, 2, tzinfo=UTC),
-            source_version="v3",
+            source_version=CACHE_SOURCE_VERSION,
             cost_ms=12,
             cache_state="fresh",
             status="ready",
@@ -81,11 +87,11 @@ def _analysis_payload() -> dict[str, Any]:
 async def test_dashboard_forwards_alerts_and_strategy_into_terminal_summary() -> None:
     fake = _FakeRepository(
         snapshot_by_key={
-            "alerts_bundle:btc-usdt-perp:1d:v3": _alerts_payload(),
-            "strategy_bundle:btc-usdt-perp:1d:v3": _strategy_payload(),
-            "analysis:btc-usdt-perp:4h:240:v3": _analysis_payload(),
-            "analysis:btc-usdt-perp:1d:240:v3": _analysis_payload(),
-            "analysis:btc-usdt-perp:1w:240:v3": _analysis_payload(),
+            alerts_bundle_cache_key("btc-usdt-perp", "1d"): _alerts_payload(),
+            strategy_bundle_cache_key("btc-usdt-perp", "1d"): _strategy_payload(),
+            analysis_cache_key("btc-usdt-perp", "4h", 240): _analysis_payload(),
+            analysis_cache_key("btc-usdt-perp", "1d", 240): _analysis_payload(),
+            analysis_cache_key("btc-usdt-perp", "1w", 240): _analysis_payload(),
         }
     )
     service = MonitoringDashboardService(repository=fake)
@@ -134,7 +140,7 @@ async def test_dashboard_forwards_alerts_and_strategy_into_terminal_summary() ->
 async def test_dashboard_does_not_trigger_strategy_refresh() -> None:
     fake = _FakeRepository(
         snapshot_by_key={
-            "strategy_bundle:btc-usdt-perp:1d:v3": _strategy_payload(),
+            strategy_bundle_cache_key("btc-usdt-perp", "1d"): _strategy_payload(),
         }
     )
     service = MonitoringDashboardService(repository=fake)

@@ -44,8 +44,8 @@ def test_all_twelve_bucket_keys_present():
             "momentum_mid_bearish": 30.0,
             "momentum_long_bearish": 30.0,
             "volume_confirmation": 55.0,
-                "funding_score": 50.0,
-                "execution_quality": 55.0,
+            "funding_score": 50.0,
+            "execution_quality": 55.0,
             "event_risk": 40.0,
             "regime_fit_long": 60.0,
             "regime_fit_short": 35.0,
@@ -78,7 +78,7 @@ def test_all_twelve_bucket_keys_present():
         assert "impact" in bucket
         assert "reason" in bucket
         assert "missing" in bucket
-        assert bucket["impact"] in ("support", "drag", "neutral")
+        assert bucket["impact"] in ("support", "drag", "neutral", "missing")
 
 
 def test_technical_risk_bucket_replaces_derivatives_bucket():

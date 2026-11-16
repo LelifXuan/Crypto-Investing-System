@@ -44,9 +44,7 @@ async def test_defillama_provider_normalizes_public_snapshot() -> None:
 @pytest.mark.asyncio
 async def test_defillama_provider_degrades_without_blocking_on_network_error() -> None:
     provider = DefiLlamaProvider()
-    snapshot = await provider.fetch_snapshot(
-        client=DummyClient([httpx.ConnectError("blocked")])
-    )
+    snapshot = await provider.fetch_snapshot(client=DummyClient([httpx.ConnectError("blocked")]))
 
     assert snapshot.status == "degraded"
     assert snapshot.indicators == {}

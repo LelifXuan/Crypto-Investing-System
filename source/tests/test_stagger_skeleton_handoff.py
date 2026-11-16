@@ -85,9 +85,17 @@ def test_key_pages_reveal_only_when_async_content_lands() -> None:
     assert 'selector: ":scope > section:not(#etf-equity-curve)"' in ETF
     assert "initialEquityRevealPlayed = true;" in ETF
 
-    gold_chart_render = GOLD.index("      await renderGoldCharts(data, signal);")
+    # 2026-11-11：调用签名随 SWR 立即重绘批扩展为
+    # renderGoldCharts(data, version, signal, forceChart)。本测试验证的是
+    # 「图表渲染先于 reveal」的顺序契约，与该函数参数个数无关，故同步字面量。
+    _gold_chart_call = "      await renderGoldCharts(data, version, signal, forceChart);"
+    gold_chart_render = GOLD.index(_gold_chart_call)
     gold_reveal = GOLD.index("      revealStagger(root);")
     assert gold_chart_render < gold_reveal
+    assert (
+        "if (!initialGoldRevealPlayed && isActiveLoad(version, signal))"
+        in GOLD[gold_chart_render:gold_reveal]
+    )
     assert "setRoot(renderGoldLoading());" in GOLD
     assert "正在接入黄金配置数据" in GOLD
     assert "phaseGoldLoadingSkeleton();" in GOLD

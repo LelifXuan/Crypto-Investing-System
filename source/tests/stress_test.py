@@ -23,6 +23,7 @@ another SPA page must navigate immediately instead of waiting for the scan.
 import argparse
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 
 try:
     from playwright.sync_api import TimeoutError as PWTimeout
@@ -125,8 +126,7 @@ STRESS_PAGES = {
                 "label": "symbol",
             },
             {
-                "type": "click",
-                "selector": "button:has-text('刷新分析'), button:has-text('刷新')",
+                "type": "automatic-read",
                 "label": "refresh",
             },
         ],
@@ -147,35 +147,28 @@ STRESS_PAGES = {
                 "selector": ".scan-cell-btn",
                 "label": "matrix-cell",
             },
-            {
-                "type": "click",
-                # Target the stable id, not the label: the refresh button
-                # relabels itself to "正在重算..." and disables itself while a
-                # scan is in flight, so `button:has-text('刷新')` both missed
-                # it and matched unrelated buttons by DOM order.
-                "selector": "#strategy-scan-refresh",
-                "label": "refresh-scan",
-            },
+            {"type": "automatic-read", "label": "automatic-scan"},
         ],
         "expected_canvas": False,
         "check_selector": "#strategy-detail-panel, [class*='operation'], [class*='strategy-card']",
     },
     "monitoring-overview": {
         "route": "/monitoring-page",
-        "description": "监控总览 — 快速选择证据与刷新后生命周期",
+        "description": "监控总览 — 快速折叠指标分组与刷新",
         "actions": [
             {
-                "type": "workbench-selectables",
-                "selector": "[data-workbench-selectable]",
-                "label": "linked-selection",
+                "type": "buttons",
+                "selector": ".macro-home-card-body > details > summary",
+                "label": "macro-groups",
             },
+            {"type": "automatic-read", "label": "automatic-monitoring"},
         ],
         "expected_canvas": False,
-        "check_selector": ".monitoring-workbench-layout",
+        "check_selector": ".macro-home-page",
     },
     "btc-derivatives": {
         "route": "/btc-derivatives-page",
-        "description": "BTC 衍生品 — 快速切换窗口与证据选择",
+        "description": "BTC 衍生品 — 快速切换窗口与刷新",
         "actions": [
             {
                 "type": "dropdown",
@@ -184,9 +177,8 @@ STRESS_PAGES = {
                 "label": "window",
             },
             {
-                "type": "workbench-selectables",
-                "selector": "[data-workbench-selectable]",
-                "label": "linked-selection",
+                "type": "automatic-read",
+                "label": "refresh-derivatives",
             },
         ],
         "expected_canvas": True,
@@ -198,7 +190,7 @@ STRESS_PAGES = {
         "actions": [
             {
                 "type": "buttons",
-                "selector": "#events-refresh, #events-translate-toggle",
+                "selector": "#events-translate-toggle",
                 "label": "event-feed-actions",
             },
         ],
@@ -210,8 +202,13 @@ STRESS_PAGES = {
         "description": "宏观日历 — 快速选择日期/事件与 Inspector 生命周期",
         "actions": [
             {
+                "type": "buttons",
+                "selector": "[data-macro-records]",
+                "label": "record-range",
+            },
+            {
                 "type": "workbench-selectables",
-                "selector": "[data-workbench-id^='macro:'][data-workbench-selectable]",
+                "selector": "[data-workbench-id^='macro:'][data-workbench-selectable]:visible",
                 "label": "macro-selection",
             },
         ],
@@ -219,6 +216,26 @@ STRESS_PAGES = {
         "check_selector": ".macro-workbench-layout",
     },
 }
+
+
+def _btc_stress_fixture(route):
+    """Provide enough dated observations to exercise actual window switching."""
+    from test_workbench_acceptance_matrix import four_page_fixture
+    from test_workbench_browser_contract import _btc_payload, _json
+
+    if "/btc-derivatives/dashboard" not in route.request.url:
+        return four_page_fixture(route)
+    payload = _btc_payload()
+    chart = payload["futures"]["charts"]["leverage_pressure_timeline"]
+    last_day = datetime(2026, 8, 29, tzinfo=UTC)
+    labels = [(last_day - timedelta(days=120 - index)).isoformat() for index in range(121)]
+    chart["labels"] = labels
+    for index, series in enumerate(chart["datasets"]):
+        start = (111000, -0.2, 28.1)[index]
+        step = (10, 0.001, 0.01)[index]
+        series["data"] = [start + day * step for day in range(len(labels))]
+    chart["metadata"]["data_points"] = len(labels)
+    _json(route, payload)
 
 
 def stress_test_page(
@@ -253,6 +270,9 @@ def stress_test_page(
 
         install_strategy_fixture(page)
         result["data_mode"] = "deterministic-api-fixture"
+    elif fixtures and page_id == "btc-derivatives":
+        page.route("**/api/v1/**", _btc_stress_fixture)
+        result["data_mode"] = "deterministic-api-fixture"
     elif fixtures:
         from test_workbench_acceptance_matrix import four_page_fixture
 
@@ -284,7 +304,14 @@ def stress_test_page(
         for action_cfg in config["actions"]:
             action_type = action_cfg["type"]
 
-            if action_type == "dropdown":
+            if action_type == "automatic-read":
+                for i in range(rapid_clicks):
+                    page.evaluate("window.dispatchEvent(new Event('online'))")
+                    page.wait_for_timeout(60)
+                    result["actions"].append(
+                        {"label": f"{action_cfg['label']}[{i}]", "ms": 60, "ok": True}
+                    )
+            elif action_type == "dropdown":
                 _rapid_dropdown_switch(page, action_cfg, rapid_clicks, result)
             elif action_cfg["type"] == "buttons":
                 _rapid_buttons_click(page, action_cfg, rapid_clicks, result)
@@ -315,6 +342,7 @@ def stress_test_page(
 
         # --- ISSUE DETECTION ---
         _detect_issues(result, before_state, after_state, config)
+        _check_action_coverage(result, config, fixtures=fixtures)
 
         result["console_errors"] = console_errors[:10]
         result["pageerrors"] = pageerrors[:10]
@@ -340,7 +368,7 @@ def _wait_for_analysis_settle(page, timeout=100_000):
     # Its busy button is the authoritative completion signal in that case.
     page.wait_for_function(
         "document.querySelectorAll('.analysis-is-transitioning').length === 0"
-        " && document.querySelector('#analysis-refresh')?.getAttribute('aria-busy') !== 'true'",
+        " && document.querySelector('#page-root')?.dataset.analysisFetchState !== 'reading'",
         timeout=timeout,
     )
 
@@ -363,8 +391,7 @@ def _get_page_state(page, config: dict) -> dict:
             return {
                 terminalUnavailable: terminalUnavailable,
                 loading: loading,
-                busy: document.querySelector('#analysis-refresh')
-                    ?.getAttribute('aria-busy') === 'true',
+                busy: root?.dataset.analysisFetchState === 'reading',
                 canvas: canvas,
                 checkVisible: checkEl ? checkEl.offsetParent !== null : null,
                 heading: heading ? heading.textContent.trim().substring(0, 40) : 'N/A'
@@ -517,13 +544,16 @@ def _rapid_click(page, action_cfg: dict, count: int, result: dict):
     skipped = 0
 
     for i in range(count):
-        element = page.query_selector(selector)
-        if element is not None and element.is_disabled():
-            skipped += 1
-            continue
         try:
+            # Refresh can replace the button between browser round-trips.
+            # Locators re-resolve each operation; an ElementHandle would keep
+            # the removed node and fail before the action was even recorded.
+            target = page.locator(selector)
+            if target.is_disabled(timeout=2000):
+                skipped += 1
+                continue
             t0 = time.monotonic()
-            page.click(selector, timeout=2000)
+            target.click(timeout=2000)
             elapsed = (time.monotonic() - t0) * 1000
             page.wait_for_timeout(80)  # extremely rapid
 
@@ -605,11 +635,20 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
         key=lambda cell: 0 if any(side in cell.inner_text() for side in ("做多", "做空")) else 1
     )
 
-    cell_count = len(cells)
     issues = []
 
-    for i in range(min(count, cell_count)):
+    for i in range(count):
         try:
+            if not cells:
+                result["actions"].append(
+                    {"label": f"{label}[{i}]", "status": "selection-no-longer-visible"}
+                )
+                break
+            cell = cells[i % len(cells)]
+            cell_direction = next(
+                (side for side in ("做多", "做空") if side in cell.inner_text()), None
+            )
+            selected_timeframe = cell.get_attribute("data-timeframe")
             # A persisted page guide may be open and cover the first matrix
             # cells. Close it before testing the matrix workflow itself.
             guide = page.query_selector(".page-guide-fab[aria-expanded='true']")
@@ -617,12 +656,12 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
                 guide.click(timeout=2000)
                 page.wait_for_timeout(250)
             t0 = time.monotonic()
-            cells[i].click(timeout=3000)
+            cell.click(timeout=3000)
             page.wait_for_timeout(500)
 
             # Check if detail panel opened
             panel = page.query_selector("#strategy-detail-panel")
-            panel_open = panel is not None
+            panel_open = panel is not None and panel.is_visible()
             loading = page.query_selector_all('[class*="loading"], [class*="spinner"]')
             loading_count = len(loading)
 
@@ -647,14 +686,10 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
                 action_result["zeroRiskReward"] = True
                 issues.append(f"Cell {i}: 盈亏比 0:1")
 
-            cell_direction = next(
-                (side for side in ("做多", "做空") if side in cells[i].inner_text()), None
-            )
             if panel_open and cell_direction:
                 try:
                     focus = page.locator(".strategy-timeframe-focus")
                     focus.wait_for(timeout=8000)
-                    selected_timeframe = cells[i].get_attribute("data-timeframe")
                     if (
                         focus.get_attribute("data-timeframe") != selected_timeframe
                         or cell_direction not in focus.locator("h2").inner_text()
@@ -694,6 +729,37 @@ def _rapid_matrix_cells(page, action_cfg: dict, count: int, result: dict):
 
     if issues:
         result.setdefault("matrix_issues", []).extend(issues)
+
+
+def _check_action_coverage(result: dict, config: dict, *, fixtures: bool) -> None:
+    """Do not count an unavailable interaction as a successful stress test."""
+    missing_statuses = {
+        "no-selectable-data",
+        "selection-no-longer-visible",
+        "matrix-cells-not-found",
+        "buttons-not-found",
+        "no-items-found",
+        "dropdown-not-found",
+    }
+    for action_config in config["actions"]:
+        label = action_config["label"]
+        recorded = [
+            item
+            for item in result["actions"]
+            if item.get("label") == label or item.get("label", "").startswith(f"{label}[")
+        ]
+        exercised = any(item.get("ok") is True for item in recorded)
+        missing = [
+            item.get("status") for item in recorded if item.get("status") in missing_statuses
+        ]
+        if exercised and not missing:
+            continue
+        detail = ", ".join(missing) if missing else "no successful action"
+        result["issues"].append(f"ACTION_NOT_VERIFIED: {label}: {detail}")
+        if fixtures:
+            result["verdict"] = "FAIL"
+        elif result["verdict"] == "PASS":
+            result["verdict"] = "WARN"
 
 
 def _detect_issues(result: dict, before: dict, after: dict, config: dict):

@@ -141,10 +141,7 @@ def test_format_gate_bullet_block_severity_uses_未通过() -> None:
 
 
 def test_format_gates_limit_caps_output() -> None:
-    gates = [
-        {"code": f"G{i}", "severity": "block", "message": f"m{i}"}
-        for i in range(10)
-    ]
+    gates = [{"code": f"G{i}", "severity": "block", "message": f"m{i}"} for i in range(10)]
     bullets, _, _ = _decision_format_gates(gates, limit=3)
     assert len(bullets) == 3
 
@@ -200,9 +197,7 @@ def test_decision_brief_risk_row_contains_block_gates() -> None:
         }
     )
 
-    risk_row = next(
-        row for row in brief["rows"] if row.get("key") == "key_risk"
-    )
+    risk_row = next(row for row in brief["rows"] if row.get("key") == "key_risk")
     assert risk_row["tone"] == "warning"
     bullets_text = "\n".join(risk_row["bullets"])
     # The overview no longer re-renders the strategy gates; the user

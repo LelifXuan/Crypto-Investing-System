@@ -74,6 +74,7 @@ def test_macro_scoring_engine_excludes_unknown_registry_rule() -> None:
 @pytest.mark.asyncio
 async def test_final_decision_macro_bridge_uses_macro_overview_fields(monkeypatch) -> None:
     await shared_query_cache.clear()
+
     async def fake_analyze(self, instrument_id: str, timeframe: str):
         return {
             "state": "ready",
@@ -119,6 +120,7 @@ async def test_final_decision_macro_bridge_uses_macro_overview_fields(monkeypatc
 @pytest.mark.asyncio
 async def test_final_decision_legacy_chinese_clear_event_is_not_event_wait(monkeypatch) -> None:
     await shared_query_cache.clear()
+
     async def fake_analyze(self, instrument_id: str, timeframe: str):
         return {
             "state": "ready",

@@ -63,16 +63,16 @@ def test_percentile_rank_skips_none_inside_history():
     assert 60.0 <= result <= 70.0
 
 
-def test_compute_momentum_at_scale_neutral_when_all_inputs_missing():
-    """No RSI / MACD / history → (50, 50)."""
+def test_compute_momentum_at_scale_unavailable_when_all_inputs_missing():
+    """No RSI / MACD / history must not create neutral scores."""
     bullish, bearish = _compute_momentum_at_scale(
         rsi=None,
         macd_hist=None,
         macd_prev=None,
         rsi_history=None,
     )
-    assert bullish == 50.0
-    assert bearish == 50.0
+    assert bullish is None
+    assert bearish is None
 
 
 def test_compute_momentum_at_scale_high_rsi_high_percentile_bullish():
@@ -179,7 +179,9 @@ def test_feature_components_does_not_emit_old_momentum_keys():
         assert key not in features, f"old key {key} should be removed"
     # ``momentum_source`` is retained but its value changes to the V1.7.6
     # 3-frame label; the V1.7.5 "rsi+macd" label must never reappear.
-    assert features.get("momentum_source") == "rsi[14]+macd_hist,5-20-60-frame-reuse"
+    assert (
+        features.get("momentum_source") == "closed-candles:rsi-wilder-5-20-60+macd-12-26-9-offset"
+    )
 
 
 def test_feature_components_three_frame_momentum_independent_from_direction_metrics():
@@ -198,6 +200,9 @@ def test_feature_components_three_frame_momentum_independent_from_direction_metr
         macd_prev_short=0.5,
         macd_prev_mid=0.5,
         macd_prev_long=0.5,
+        rsi_history_short=[50.0] * 90,
+        rsi_history_mid=[50.0] * 90,
+        rsi_history_long=[50.0] * 90,
     )
     bullish = StrategySnapshotBuilder._feature_components(
         **base_kwargs,

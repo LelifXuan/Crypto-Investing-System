@@ -45,12 +45,16 @@ class TestComputeOpportunityScore:
     def test_risk_reward_capped(self):
         """盈亏比 > 5 时归一化到 1.0"""
         score_5x = compute_opportunity_score(
-            confidence=70, risk_reward=5.0, direction="LONG",
+            confidence=70,
+            risk_reward=5.0,
+            direction="LONG",
             modules_direction_tally={"bullish": 3, "bearish": 0, "neutral": 1},
             timeframe="1d",
         )
         score_10x = compute_opportunity_score(
-            confidence=70, risk_reward=10.0, direction="LONG",
+            confidence=70,
+            risk_reward=10.0,
+            direction="LONG",
             modules_direction_tally={"bullish": 3, "bearish": 0, "neutral": 1},
             timeframe="1d",
         )

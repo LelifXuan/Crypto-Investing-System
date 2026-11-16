@@ -59,19 +59,25 @@ def test_formatDateTime_renders_without_beijing_time_suffix() -> None:
     import subprocess
 
     result = subprocess.run(
-        ["node", "--input-type=module", "-e",
-         "import { formatDateTime } from 'file://"
-         + (REPO / "app/static/core/dom.js").as_posix()
-         + "';"
-         # jsdom-free: feed a valid ISO string and a Date.
-         "const s = formatDateTime('2026-07-23T14:55:00+08:00'); "
-         "console.log(JSON.stringify({ s }));"],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import { formatDateTime } from 'file://"
+            + (REPO / "app/static/core/dom.js").as_posix()
+            + "';"
+            # jsdom-free: feed a valid ISO string and a Date.
+            "const s = formatDateTime('2026-07-23T14:55:00+08:00'); "
+            "console.log(JSON.stringify({ s }));",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     payload = json.loads(result.stdout)
     assert "北京时间" not in payload["s"], (
-        f"formatDateTime now returns {payload['s']!r}; the '北京时间' suffix "
-        "must be stripped"
+        f"formatDateTime now returns {payload['s']!r}; the '北京时间' suffix must be stripped"
     )
     # Format must still be correct so callers downstream still parse it.
     assert payload["s"].startswith("2026/"), (
@@ -86,18 +92,24 @@ def test_strategy_formatIsoShort_renders_without_beijing_time_suffix() -> None:
     import subprocess
 
     result = subprocess.run(
-        ["node", "--input-type=module", "-e",
-         "import { formatIsoShort } from 'file://"
-         + (REPO / "app/static/pages/strategy/formatHelpers.js").as_posix()
-         + "';"
-         "const s = formatIsoShort('2026-07-23T14:55:00+08:00'); "
-         "console.log(JSON.stringify({ s }));"],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import { formatIsoShort } from 'file://"
+            + (REPO / "app/static/pages/strategy/formatHelpers.js").as_posix()
+            + "';"
+            "const s = formatIsoShort('2026-07-23T14:55:00+08:00'); "
+            "console.log(JSON.stringify({ s }));",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     payload = json.loads(result.stdout)
     assert "北京时间" not in payload["s"], (
-        f"formatIsoShort now returns {payload['s']!r}; the '北京时间' suffix "
-        "must be stripped"
+        f"formatIsoShort now returns {payload['s']!r}; the '北京时间' suffix must be stripped"
     )
     assert payload["s"].startswith("2026-"), (
         f"formatIsoShort should still render 'YYYY-MM-DD hh:mm'; got {payload['s']!r}"

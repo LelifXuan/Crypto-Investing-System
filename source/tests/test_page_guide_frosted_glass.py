@@ -77,9 +77,7 @@ def test_inner_section_cards_also_use_frosted_glass() -> None:
     # stacking another backdrop-filter, so the parent panel's blur carries
     # through. This avoids frosted-on-frosted (taste-skill §15).
     assert "background: var(--glass-tint)" in block
-    inner_section = block.split(
-        ".page-guide-panel .knowledge-guide-body section"
-    )[1].split("}")[0]
+    inner_section = block.split(".page-guide-panel .knowledge-guide-body section")[1].split("}")[0]
     assert "backdrop-filter:" not in inner_section
 
 
@@ -145,9 +143,7 @@ def test_frosted_block_sits_after_dropdown_block() -> None:
     """
     css = _read(EDITORIAL)
     dropdown_idx = css.rfind(".dropdown-popover {")
-    frosted_idx = css.index(
-        ".page-guide-panel,\n.tooltip-bubble,\n.strategy-detail-panel {"
-    )
+    frosted_idx = css.index(".page-guide-panel,\n.tooltip-bubble,\n.strategy-detail-panel {")
     assert dropdown_idx != -1, "expected existing .dropdown-popover block"
     assert frosted_idx > dropdown_idx, (
         "frosted block must come after .dropdown-popover to win the cascade "
@@ -179,7 +175,7 @@ def test_strategy_drawer_keeps_glass_visible_through_its_layers() -> None:
 def test_strategy_drawer_has_solid_reduced_transparency_fallback() -> None:
     css = _read(EDITORIAL)
     block = _frosted_block(css)
-    fallback = block[block.index("@media (prefers-reduced-transparency: reduce)"):]
+    fallback = block[block.index("@media (prefers-reduced-transparency: reduce)") :]
 
     assert ".strategy-detail-panel" in fallback
     assert ".strategy-detail-panel .strategy-detail-header" in fallback

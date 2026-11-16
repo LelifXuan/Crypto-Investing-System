@@ -63,16 +63,12 @@ def test_format_mtf_breakdown_orders_high_to_low() -> None:
 
 
 def test_format_mtf_breakdown_includes_score_label() -> None:
-    out = _decision_format_mtf_breakdown(
-        {"1w": {"bias": "bearish", "score": 35.0}}
-    )
+    out = _decision_format_mtf_breakdown({"1w": {"bias": "bearish", "score": 35.0}})
     assert "score 35" in out
 
 
 def test_format_mtf_breakdown_without_score_omits_score_label() -> None:
-    out = _decision_format_mtf_breakdown(
-        {"1d": {"bias": "bullish"}}
-    )
+    out = _decision_format_mtf_breakdown({"1d": {"bias": "bullish"}})
     assert "score" not in out
     assert "1d 偏多" in out
 
@@ -86,23 +82,21 @@ def test_format_mtf_breakdown_skips_score_when_include_scores_false() -> None:
 
 
 def test_format_mtf_breakdown_handles_unknown_timeframes() -> None:
-    out = _decision_format_mtf_breakdown(
-        {"1w": {"bias": "bullish"}, "3d": {"bias": "bearish"}}
-    )
+    out = _decision_format_mtf_breakdown({"1w": {"bias": "bullish"}, "3d": {"bias": "bearish"}})
     assert "1w 偏多" in out
     assert "3d 偏空" in out
 
 
 def test_mtf_has_conflict_returns_true_when_directions_differ() -> None:
-    assert _decision_mtf_has_conflict(
-        {"1w": {"bias": "bullish"}, "1d": {"bias": "bearish"}}
-    ) is True
+    assert (
+        _decision_mtf_has_conflict({"1w": {"bias": "bullish"}, "1d": {"bias": "bearish"}}) is True
+    )
 
 
 def test_mtf_has_conflict_returns_false_when_directions_agree() -> None:
-    assert _decision_mtf_has_conflict(
-        {"1w": {"bias": "bullish"}, "1d": {"bias": "bullish"}}
-    ) is False
+    assert (
+        _decision_mtf_has_conflict({"1w": {"bias": "bullish"}, "1d": {"bias": "bullish"}}) is False
+    )
 
 
 def test_mtf_has_conflict_returns_false_when_empty() -> None:
@@ -111,9 +105,7 @@ def test_mtf_has_conflict_returns_false_when_empty() -> None:
 
 def test_mtf_has_conflict_ignores_tfs_with_unknown_direction() -> None:
     """A TF without a direction does not count as a conflict partner."""
-    assert _decision_mtf_has_conflict(
-        {"1w": {"bias": "bullish"}, "1d": {"score": 50}}
-    ) is False
+    assert _decision_mtf_has_conflict({"1w": {"bias": "bullish"}, "1d": {"score": 50}}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -124,15 +116,9 @@ def test_mtf_has_conflict_ignores_tfs_with_unknown_direction() -> None:
 def test_pick_critical_invalidation_prefers_chip() -> None:
     """The chip's first invalidation condition wins over structure."""
     out = _decision_pick_critical_invalidation(
-        chip={
-            "invalidation_conditions": [
-                "若价格重新站回 EMA50，则当前空头判断失效。"
-            ]
-        },
+        chip={"invalidation_conditions": ["若价格重新站回 EMA50，则当前空头判断失效。"]},
         divergence={},
-        structure={
-            "invalidation_conditions": ["跌破前低后失效"]
-        },
+        structure={"invalidation_conditions": ["跌破前低后失效"]},
     )
     assert out is not None
     assert "EMA50" in out["text"]
@@ -150,9 +136,7 @@ def test_pick_critical_invalidation_falls_back_to_structure() -> None:
 
 
 def test_pick_critical_invalidation_returns_none_when_no_input() -> None:
-    out = _decision_pick_critical_invalidation(
-        chip={}, divergence={}, structure={}
-    )
+    out = _decision_pick_critical_invalidation(chip={}, divergence={}, structure={})
     assert out is None
 
 
@@ -180,18 +164,14 @@ def test_build_decision_brief_market_row_embeds_mtf_breakdown() -> None:
         },
     )
     market = next(
-        row for row in summary["decision_brief"]["rows"]
-        if row["key"] == "market_situation"
+        row for row in summary["decision_brief"]["rows"] if row["key"] == "market_situation"
     )
     assert "方向冲突" in market["summary"]
     assert "1w 偏多" in market["summary"]
     assert "1d 偏空" in market["summary"]
     assert "4h 偏空" in market["summary"]
     # And the mtf_breakdown row is also present.
-    mtf = next(
-        row for row in summary["decision_brief"]["rows"]
-        if row["key"] == "mtf_breakdown"
-    )
+    mtf = next(row for row in summary["decision_brief"]["rows"] if row["key"] == "mtf_breakdown")
     assert "1w 偏多(score 70)" in mtf["bullets"][0] or "1w 偏多(score 70)" in mtf["summary"]
 
 
@@ -220,8 +200,7 @@ def test_build_decision_brief_omits_trading_guidance() -> None:
     assert "trading_guidance" not in keys
     # The strategy page fields do NOT leak into the overview rows.
     joined = " ".join(
-        row["summary"] + " " + " ".join(row["bullets"])
-        for row in summary["decision_brief"]["rows"]
+        row["summary"] + " " + " ".join(row["bullets"]) for row in summary["decision_brief"]["rows"]
     )
     assert "OI 不足" not in joined
     assert "合约准入" not in joined
@@ -250,10 +229,7 @@ def test_build_decision_brief_key_risk_only_shows_critical() -> None:
             ]
         },
     )
-    risk = next(
-        row for row in summary["decision_brief"]["rows"]
-        if row["key"] == "key_risk"
-    )
+    risk = next(row for row in summary["decision_brief"]["rows"] if row["key"] == "key_risk")
     joined = " ".join(risk["bullets"])
     # Only the first critical invalidation is shown
     assert "前低" in joined
@@ -283,7 +259,6 @@ def test_build_decision_brief_omits_mtf_breakdown_when_aligned() -> None:
     assert "mtf_breakdown" not in keys
     # market_situation still cites the aligned source.
     market = next(
-        row for row in summary["decision_brief"]["rows"]
-        if row["key"] == "market_situation"
+        row for row in summary["decision_brief"]["rows"] if row["key"] == "market_situation"
     )
     assert "偏多" in " ".join([market["summary"], *market["bullets"]])

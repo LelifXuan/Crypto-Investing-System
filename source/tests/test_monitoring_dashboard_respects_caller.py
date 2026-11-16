@@ -56,22 +56,16 @@ class _Repo:
 @pytest.mark.asyncio
 async def test_get_bundle_honors_eth_instrument() -> None:
     repo = _Repo(
-        snapshot_by_key={
-            "monitoring_dashboard:eth-usdt-perp:4h:v3": _fake_cache({}).payload_json
-        }
+        snapshot_by_key={"monitoring_dashboard:eth-usdt-perp:4h:v3": _fake_cache({}).payload_json}
     )
     service = MonitoringDashboardService(repository=repo)  # type: ignore[arg-type]
     bundle = await service.get_bundle("eth-usdt-perp", "4h", allow_refresh=False)
     assert bundle.instrument_id == "eth-usdt-perp"
     assert bundle.timeframe == "4h"
     # Confirm the service asked for the eth/4h key, NOT the btc/1d key.
-    assert any(
-        key.startswith("monitoring_dashboard:eth-usdt-perp:4h:")
-        for key in repo.requests
-    )
+    assert any(key.startswith("monitoring_dashboard:eth-usdt-perp:4h:") for key in repo.requests)
     assert not any(
-        key.startswith("monitoring_dashboard:btc-usdt-perp:1d:")
-        for key in repo.requests
+        key.startswith("monitoring_dashboard:btc-usdt-perp:1d:") for key in repo.requests
     )
 
 
@@ -125,9 +119,7 @@ async def test_refresh_bundle_honors_eth_instrument() -> None:
         observed["analysis"] = instrument_id
         return {}
 
-    async def fake_technical_observations_from_analysis_bundle(
-        instrument_id, timeframe, _now
-    ):
+    async def fake_technical_observations_from_analysis_bundle(instrument_id, timeframe, _now):
         observed["technical"] = f"{instrument_id}:{timeframe}"
         return []
 

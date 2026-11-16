@@ -1,0 +1,634 @@
+{
+  "source_module_sha256": "7dc1bd6062ab9c55dc9897fdda52c3396f1d32c92d1cc818c0bbe7a6c1e3d740",
+  "source_freeze": "m6-equity-publication-source-freeze-v1.json",
+  "cases": [
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000001",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "fx1",
+          "kind": "FX_QUOTE",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "currency": "USDT",
+          "reporting_currency": "USD",
+          "reporting_units_per_native": "0.9999"
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000001\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"fx1\",\"kind\":\"FX_QUOTE\",\"price_at\":\"2026-10-26T00:00:00Z\",\"currency\":\"USDT\",\"reporting_currency\":\"USD\",\"reporting_units_per_native\":\"0.9999\"},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "60dff0af60a99ab9925260bcbe24a0888e4efba77483a48099e69d3518b36464",
+      "fact_hash": "d2f92a615842090f4c9343d828a6d3b9209abbb9913168a3c5d4ecb13c19a072",
+      "decimal_values": {
+        "/reporting_units_per_native": "0.9999"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic",
+        "kind": "FX_QUOTE",
+        "input_id": "fx1",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T00:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 1,
+        "fact_id": "synthetic:0",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "fx1",
+          "kind": "FX_QUOTE",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "currency": "USDT",
+          "reporting_currency": "USD",
+          "reporting_units_per_native": "0.9999"
+        },
+        "economic_hash": "d2f92a615842090f4c9343d828a6d3b9209abbb9913168a3c5d4ecb13c19a072",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000001",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":1,\"fact_id\":\"synthetic:0\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"fx1\",\"kind\":\"FX_QUOTE\",\"price_at\":\"2026-10-26T00:00:00Z\",\"currency\":\"USDT\",\"reporting_currency\":\"USD\",\"reporting_units_per_native\":\"0.9999\"},\"economic_hash\":\"d2f92a615842090f4c9343d828a6d3b9209abbb9913168a3c5d4ecb13c19a072\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000001\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "4794c5bb72082769657f00cdc24022e4b5c8519d591d44d43ed35b7db4daca1b"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000002",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "tiny",
+          "kind": "FX_QUOTE",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "currency": "USDT",
+          "reporting_currency": "USD",
+          "reporting_units_per_native": "0.000000000000000001"
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000002\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"tiny\",\"kind\":\"FX_QUOTE\",\"price_at\":\"2026-10-26T00:00:00Z\",\"currency\":\"USDT\",\"reporting_currency\":\"USD\",\"reporting_units_per_native\":\"1E-18\"},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "7b55742e08adfeb210b6b7707db1ff6c90e663b085d6eb5d148c6123dc0e017b",
+      "fact_hash": "c55921b83df555f2d8ad864a4415b10ee2385f696d4fd5c39b5ba95e8f36d70d",
+      "decimal_values": {
+        "/reporting_units_per_native": "0.000000000000000001"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic",
+        "kind": "FX_QUOTE",
+        "input_id": "tiny",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T00:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 2,
+        "fact_id": "synthetic:1",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "tiny",
+          "kind": "FX_QUOTE",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "currency": "USDT",
+          "reporting_currency": "USD",
+          "reporting_units_per_native": "0.000000000000000001"
+        },
+        "economic_hash": "c55921b83df555f2d8ad864a4415b10ee2385f696d4fd5c39b5ba95e8f36d70d",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000002",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":2,\"fact_id\":\"synthetic:1\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"tiny\",\"kind\":\"FX_QUOTE\",\"price_at\":\"2026-10-26T00:00:00Z\",\"currency\":\"USDT\",\"reporting_currency\":\"USD\",\"reporting_units_per_native\":\"1E-18\"},\"economic_hash\":\"c55921b83df555f2d8ad864a4415b10ee2385f696d4fd5c39b5ba95e8f36d70d\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000002\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "6588a83d64b86543af35452bd620499c30a3505ac003fede70b8a6bbfb0a08f1"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000003",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "mark",
+          "kind": "MARK_QUOTE",
+          "spec_id": "btc",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "price": "100"
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000003\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"mark\",\"kind\":\"MARK_QUOTE\",\"spec_id\":\"btc\",\"price_at\":\"2026-10-26T00:00:00Z\",\"price\":\"100\"},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "e0428dd66698693d8c9fdea0146fee4d6c4f630e6c2bd0526888db642613ee6c",
+      "fact_hash": "6dadf0e92b063ae41f3231b7a3b4c8fbc59d907a04604719c978082f68f32fb0",
+      "decimal_values": {
+        "/price": "100"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic",
+        "kind": "MARK_QUOTE",
+        "input_id": "mark",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T00:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 3,
+        "fact_id": "synthetic:2",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic",
+          "input_id": "mark",
+          "kind": "MARK_QUOTE",
+          "spec_id": "btc",
+          "price_at": "2026-10-26T00:00:00.000000+00:00",
+          "price": "100"
+        },
+        "economic_hash": "6dadf0e92b063ae41f3231b7a3b4c8fbc59d907a04604719c978082f68f32fb0",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000003",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":3,\"fact_id\":\"synthetic:2\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic\",\"input_id\":\"mark\",\"kind\":\"MARK_QUOTE\",\"spec_id\":\"btc\",\"price_at\":\"2026-10-26T00:00:00Z\",\"price\":\"100\"},\"economic_hash\":\"6dadf0e92b063ae41f3231b7a3b4c8fbc59d907a04604719c978082f68f32fb0\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000003\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "9b091a98a1f44a5b5154fb6ea58592197003ec1908d720e07c4190f7c2723710"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000004",
+        "fact": {
+          "account_id": "a",
+          "source": "assertion",
+          "input_id": "declaration",
+          "kind": "ACCOUNT_DECLARATION",
+          "declarations": {
+            "universe": {
+              "declaration_id": "declaration",
+              "account_id": "a",
+              "source": "assertion",
+              "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+              "through_inclusive": "2026-10-26T01:00:00.000000+00:00",
+              "spec_ids": [],
+              "currencies": [
+                "BTC",
+                "USDT"
+              ],
+              "positions_complete": true,
+              "currencies_complete": true,
+              "evidence": {
+                "mode": "statement_transcription",
+                "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "row_reference": "synthetic-input"
+              }
+            },
+            "wallet_semantics": {
+              "wallet_fact_id": "wallet",
+              "account_id": "a",
+              "source": "assertion",
+              "balance_scope": "TOTAL_WALLET_EXCLUDING_UNREALIZED",
+              "includes_reserved_collateral": true,
+              "liability_scope": "SEPARATE",
+              "liabilities_complete": true,
+              "liabilities": [
+                {
+                  "currency": "BTC",
+                  "amount": "0.000000000000000001"
+                }
+              ],
+              "evidence": {
+                "mode": "statement_transcription",
+                "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "row_reference": "synthetic-input"
+              }
+            },
+            "valuation_policies": []
+          }
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000004\",\"fact\":{\"account_id\":\"a\",\"source\":\"assertion\",\"input_id\":\"declaration\",\"kind\":\"ACCOUNT_DECLARATION\",\"declarations\":{\"universe\":{\"declaration_id\":\"declaration\",\"account_id\":\"a\",\"source\":\"assertion\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T01:00:00Z\",\"spec_ids\":[],\"currencies\":[\"BTC\",\"USDT\"],\"positions_complete\":true,\"currencies_complete\":true,\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}},\"wallet_semantics\":{\"wallet_fact_id\":\"wallet\",\"account_id\":\"a\",\"source\":\"assertion\",\"balance_scope\":\"TOTAL_WALLET_EXCLUDING_UNREALIZED\",\"includes_reserved_collateral\":true,\"liability_scope\":\"SEPARATE\",\"liabilities_complete\":true,\"liabilities\":[{\"currency\":\"BTC\",\"amount\":\"1E-18\"}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}},\"valuation_policies\":[]}},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "abb260f9a06a71fadbbc8c47114845299721ec60909889c1d05d7ad0599646c7",
+      "fact_hash": "9c432295c3d6211698f891dda848dc35ce0517318a92ce7b1b107f03e01a18b4",
+      "decimal_values": {
+        "/declarations/wallet_semantics/liabilities/0/amount": "0.000000000000000001"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "assertion",
+        "kind": "ACCOUNT_DECLARATION",
+        "input_id": "declaration",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T01:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 4,
+        "fact_id": "synthetic:3",
+        "fact": {
+          "account_id": "a",
+          "source": "assertion",
+          "input_id": "declaration",
+          "kind": "ACCOUNT_DECLARATION",
+          "declarations": {
+            "universe": {
+              "declaration_id": "declaration",
+              "account_id": "a",
+              "source": "assertion",
+              "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+              "through_inclusive": "2026-10-26T01:00:00.000000+00:00",
+              "spec_ids": [],
+              "currencies": [
+                "BTC",
+                "USDT"
+              ],
+              "positions_complete": true,
+              "currencies_complete": true,
+              "evidence": {
+                "mode": "statement_transcription",
+                "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "row_reference": "synthetic-input"
+              }
+            },
+            "wallet_semantics": {
+              "wallet_fact_id": "wallet",
+              "account_id": "a",
+              "source": "assertion",
+              "balance_scope": "TOTAL_WALLET_EXCLUDING_UNREALIZED",
+              "includes_reserved_collateral": true,
+              "liability_scope": "SEPARATE",
+              "liabilities_complete": true,
+              "liabilities": [
+                {
+                  "currency": "BTC",
+                  "amount": "0.000000000000000001"
+                }
+              ],
+              "evidence": {
+                "mode": "statement_transcription",
+                "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "row_reference": "synthetic-input"
+              }
+            },
+            "valuation_policies": []
+          }
+        },
+        "economic_hash": "9c432295c3d6211698f891dda848dc35ce0517318a92ce7b1b107f03e01a18b4",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000004",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":4,\"fact_id\":\"synthetic:3\",\"fact\":{\"account_id\":\"a\",\"source\":\"assertion\",\"input_id\":\"declaration\",\"kind\":\"ACCOUNT_DECLARATION\",\"declarations\":{\"universe\":{\"declaration_id\":\"declaration\",\"account_id\":\"a\",\"source\":\"assertion\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T01:00:00Z\",\"spec_ids\":[],\"currencies\":[\"BTC\",\"USDT\"],\"positions_complete\":true,\"currencies_complete\":true,\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}},\"wallet_semantics\":{\"wallet_fact_id\":\"wallet\",\"account_id\":\"a\",\"source\":\"assertion\",\"balance_scope\":\"TOTAL_WALLET_EXCLUDING_UNREALIZED\",\"includes_reserved_collateral\":true,\"liability_scope\":\"SEPARATE\",\"liabilities_complete\":true,\"liabilities\":[{\"currency\":\"BTC\",\"amount\":\"1E-18\"}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}},\"valuation_policies\":[]}},\"economic_hash\":\"9c432295c3d6211698f891dda848dc35ce0517318a92ce7b1b107f03e01a18b4\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000004\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "f47b286a0ae88ddb08358e81bf86415015d3a793b1dc6bdcf0acd61dc961b21d"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000005",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": []
+          }
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000005\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[]}},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "8ff12a0a2394a6cdcb114c05ebc9cbe2b24803926861b6b3bdd15f08dd9fab60",
+      "fact_hash": "0324d752df58707fa679c4414ce10b1fdc5b7391d7d2e86e5f568bf6cab9547a",
+      "decimal_values": {},
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic-classification",
+        "kind": "SETTLEMENT_SELECTION",
+        "input_id": "selection",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T12:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 5,
+        "fact_id": "synthetic:4",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": []
+          }
+        },
+        "economic_hash": "0324d752df58707fa679c4414ce10b1fdc5b7391d7d2e86e5f568bf6cab9547a",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000005",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":5,\"fact_id\":\"synthetic:4\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[]}},\"economic_hash\":\"0324d752df58707fa679c4414ce10b1fdc5b7391d7d2e86e5f568bf6cab9547a\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000005\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "b8b21a8d362c539cbee57d5c58ffc72a735272cae4e9dc02a09249c3d520ac19"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000006",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": [
+              {
+                "cash_fact_id": "cash",
+                "mode": "ATOMIC",
+                "components_complete": true,
+                "components": [],
+                "allocations": [
+                  {
+                    "allocation_id": "alloc",
+                    "component_id": null,
+                    "purpose": "DERIVATIVE_REALIZED",
+                    "wallet_delta": "100",
+                    "spec_id": "btc-linear",
+                    "fill_fact_ids": [
+                      "fill"
+                    ],
+                    "evidence": {
+                      "mode": "statement_transcription",
+                      "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "row_reference": "synthetic-component"
+                    }
+                  }
+                ],
+                "evidence": {
+                  "mode": "statement_transcription",
+                  "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                  "row_reference": "synthetic-component"
+                }
+              }
+            ]
+          }
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000006\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[{\"cash_fact_id\":\"cash\",\"mode\":\"ATOMIC\",\"components_complete\":true,\"components\":[],\"allocations\":[{\"allocation_id\":\"alloc\",\"component_id\":null,\"purpose\":\"DERIVATIVE_REALIZED\",\"wallet_delta\":\"100\",\"spec_id\":\"btc-linear\",\"fill_fact_ids\":[\"fill\"],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}]}},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "bff1a80dd0a56ed40bfa1216436a8e4b4efa2fc654fb05e75572c4774316d1cb",
+      "fact_hash": "d7f9cbaa93966d48778d66434a5a387f4b752a3bb81d3589a86a7816561af6ca",
+      "decimal_values": {
+        "/selection/groups/0/allocations/0/wallet_delta": "100"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic-classification",
+        "kind": "SETTLEMENT_SELECTION",
+        "input_id": "selection",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T12:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 6,
+        "fact_id": "synthetic:5",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": [
+              {
+                "cash_fact_id": "cash",
+                "mode": "ATOMIC",
+                "components_complete": true,
+                "components": [],
+                "allocations": [
+                  {
+                    "allocation_id": "alloc",
+                    "component_id": null,
+                    "purpose": "DERIVATIVE_REALIZED",
+                    "wallet_delta": "100",
+                    "spec_id": "btc-linear",
+                    "fill_fact_ids": [
+                      "fill"
+                    ],
+                    "evidence": {
+                      "mode": "statement_transcription",
+                      "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "row_reference": "synthetic-component"
+                    }
+                  }
+                ],
+                "evidence": {
+                  "mode": "statement_transcription",
+                  "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                  "row_reference": "synthetic-component"
+                }
+              }
+            ]
+          }
+        },
+        "economic_hash": "d7f9cbaa93966d48778d66434a5a387f4b752a3bb81d3589a86a7816561af6ca",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000006",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":6,\"fact_id\":\"synthetic:5\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[{\"cash_fact_id\":\"cash\",\"mode\":\"ATOMIC\",\"components_complete\":true,\"components\":[],\"allocations\":[{\"allocation_id\":\"alloc\",\"component_id\":null,\"purpose\":\"DERIVATIVE_REALIZED\",\"wallet_delta\":\"100\",\"spec_id\":\"btc-linear\",\"fill_fact_ids\":[\"fill\"],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}]}},\"economic_hash\":\"d7f9cbaa93966d48778d66434a5a387f4b752a3bb81d3589a86a7816561af6ca\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000006\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "375bcf840b48b718698f6fe1b8f056cf3e33443ec076a4280d2bc27e6ecec88e"
+    },
+    {
+      "request": {
+        "request_id": "00000000-0000-0000-0000-000000000007",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": [
+              {
+                "cash_fact_id": "cash",
+                "mode": "ATOMIC",
+                "components_complete": true,
+                "components": [],
+                "allocations": [
+                  {
+                    "allocation_id": "alloc",
+                    "component_id": null,
+                    "purpose": "OTHER",
+                    "wallet_delta": "100",
+                    "spec_id": null,
+                    "fill_fact_ids": [],
+                    "evidence": {
+                      "mode": "statement_transcription",
+                      "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "row_reference": "synthetic-component"
+                    }
+                  }
+                ],
+                "evidence": {
+                  "mode": "statement_transcription",
+                  "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                  "row_reference": "synthetic-component"
+                }
+              }
+            ]
+          }
+        },
+        "evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        }
+      },
+      "request_json": "{\"request_id\":\"00000000-0000-0000-0000-000000000007\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[{\"cash_fact_id\":\"cash\",\"mode\":\"ATOMIC\",\"components_complete\":true,\"components\":[],\"allocations\":[{\"allocation_id\":\"alloc\",\"component_id\":null,\"purpose\":\"OTHER\",\"wallet_delta\":\"100\",\"spec_id\":null,\"fill_fact_ids\":[],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}]}},\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"}}",
+      "request_hash": "00577fc7f2fd1a057f132b11ec24747866a3171937334b99333a1b13e5ce637d",
+      "fact_hash": "ddc3e1f63942d6928db42be158b95b8a296f6300af34fb404aa9a66d0598f93a",
+      "decimal_values": {
+        "/selection/groups/0/allocations/0/wallet_delta": "100"
+      },
+      "scope_columns": {
+        "account_id": "a",
+        "source": "synthetic-classification",
+        "kind": "SETTLEMENT_SELECTION",
+        "input_id": "selection",
+        "effective_at": "2026-10-26T00:00:00.000000+00:00",
+        "through_at": "2026-10-26T12:00:00.000000+00:00"
+      },
+      "published": {
+        "sequence": 7,
+        "fact_id": "synthetic:6",
+        "fact": {
+          "account_id": "a",
+          "source": "synthetic-classification",
+          "input_id": "selection",
+          "kind": "SETTLEMENT_SELECTION",
+          "selection": {
+            "selection_id": "selection",
+            "account_id": "a",
+            "source": "synthetic-classification",
+            "from_exclusive": "2026-10-26T00:00:00.000000+00:00",
+            "through_inclusive": "2026-10-26T12:00:00.000000+00:00",
+            "groups": [
+              {
+                "cash_fact_id": "cash",
+                "mode": "ATOMIC",
+                "components_complete": true,
+                "components": [],
+                "allocations": [
+                  {
+                    "allocation_id": "alloc",
+                    "component_id": null,
+                    "purpose": "OTHER",
+                    "wallet_delta": "100",
+                    "spec_id": null,
+                    "fill_fact_ids": [],
+                    "evidence": {
+                      "mode": "statement_transcription",
+                      "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                      "row_reference": "synthetic-component"
+                    }
+                  }
+                ],
+                "evidence": {
+                  "mode": "statement_transcription",
+                  "document_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+                  "row_reference": "synthetic-component"
+                }
+              }
+            ]
+          }
+        },
+        "economic_hash": "ddc3e1f63942d6928db42be158b95b8a296f6300af34fb404aa9a66d0598f93a",
+        "known_at": "2026-10-27T00:00:00.000000+00:00",
+        "recorded_by": "server",
+        "origin_request_id": "00000000-0000-0000-0000-000000000007",
+        "origin_evidence": {
+          "mode": "statement_transcription",
+          "document_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "row_reference": "synthetic-input"
+        },
+        "source_validation": "importer_asserted"
+      },
+      "published_json": "{\"sequence\":7,\"fact_id\":\"synthetic:6\",\"fact\":{\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"input_id\":\"selection\",\"kind\":\"SETTLEMENT_SELECTION\",\"selection\":{\"selection_id\":\"selection\",\"account_id\":\"a\",\"source\":\"synthetic-classification\",\"from_exclusive\":\"2026-10-26T00:00:00Z\",\"through_inclusive\":\"2026-10-26T12:00:00Z\",\"groups\":[{\"cash_fact_id\":\"cash\",\"mode\":\"ATOMIC\",\"components_complete\":true,\"components\":[],\"allocations\":[{\"allocation_id\":\"alloc\",\"component_id\":null,\"purpose\":\"OTHER\",\"wallet_delta\":\"100\",\"spec_id\":null,\"fill_fact_ids\":[],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}],\"evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"row_reference\":\"synthetic-component\"}}]}},\"economic_hash\":\"ddc3e1f63942d6928db42be158b95b8a296f6300af34fb404aa9a66d0598f93a\",\"known_at\":\"2026-10-27T00:00:00Z\",\"recorded_by\":\"server\",\"origin_request_id\":\"00000000-0000-0000-0000-000000000007\",\"origin_evidence\":{\"mode\":\"statement_transcription\",\"document_sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"row_reference\":\"synthetic-input\"},\"source_validation\":\"importer_asserted\"}",
+      "published_hash": "ac026d00963c54c941267758120d1e85572079f824818827733af328b13afc31"
+    }
+  ]
+}
