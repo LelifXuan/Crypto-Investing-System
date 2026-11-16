@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.research_schema import ensure_research_indexes
 from app.db.base import Base
 from app.db.models.market import (
     ComputedDatasetCache,
@@ -33,6 +34,9 @@ async def ensure_schema_compatibility(engine: AsyncEngine) -> None:
 
 async def _ensure_sqlite_schema_compatibility(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
+        # Compatibility is installed before workers; commit the complete schema
+        # transaction before any application request or background writer runs.
+        await conn.run_sync(ensure_research_indexes)
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
@@ -91,8 +95,7 @@ async def _ensure_sqlite_schema_compatibility(engine: AsyncEngine) -> None:
             if "is_frozen" not in columns:
                 await conn.execute(
                     text(
-                        "ALTER TABLE market_events "
-                        "ADD COLUMN is_frozen BOOLEAN NOT NULL DEFAULT 0"
+                        "ALTER TABLE market_events ADD COLUMN is_frozen BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
             await conn.execute(
@@ -169,7 +172,6 @@ async def _ensure_postgres_schema_compatibility(engine: AsyncEngine) -> None:
         )
         await conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS idx_market_events_is_frozen "
-                "ON market_events(is_frozen)"
+                "CREATE INDEX IF NOT EXISTS idx_market_events_is_frozen ON market_events(is_frozen)"
             )
         )

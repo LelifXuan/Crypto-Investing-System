@@ -196,10 +196,10 @@ def include_source(name: str) -> bool:
     return True
 
 
-NOTES = """# CIS UI 2.0 — {delivery}（内部便携包）
+NOTES = """# Crypto Research Terminal — {delivery}（内部便携包）
 
 {security_notice}
-包含 Windows Python 3.11、依赖、当前工作区代码；无需安装系统 Python。
+包含 Windows 64 位 Python 3.14、依赖、当前工作区代码；无需安装系统 Python。
 完整解压后双击 start.bat，访问 http://127.0.0.1:8002/monitoring-page。
 按 Ctrl+C 停止服务。不要直接从压缩包内部启动。
 
@@ -208,7 +208,10 @@ app/cache 是业务源码，已保留。
 启动器将运行目录与数据库限定在当前解压目录。没有历史数据时显示构建中或降级状态。
 source/.env 按所有者要求原样内嵌，接收方无需另行填写密钥。
 本包不代表外部数据源可用性认证。
-正式 Workbench 页面：{workbench_pages}；不是完整 P2 页面迁移交付。
+主入口为研究工作台：日线背景、4H主线、证据矛盾、多空条件和下一次核验。
+技术指标、形态、衍生品等原页面保留在参考工具中。
+研究与兼容 Workbench 页面：{workbench_pages}；不代表旧页面全部完成P2迁移。
+完整解释历史回放、未覆盖数据源和真实成交对照仍以执行记录为准。
 旧版本首次升级后请 Ctrl+Shift+R 一次；之后 HTML 与子模块自动协商缓存更新。
 """
 
@@ -224,6 +227,258 @@ def package_notes(manifest: dict) -> str:
         security_notice=f"警告：{encryption}，{contents}。仅限授权内部使用，禁止公开上传。",
         workbench_pages="、".join(manifest["workbench_pages"]),
     )
+
+
+def research_metadata(root: Path) -> dict:
+    """Identify the shipped reader from its source, without importing app settings."""
+    source = root / "source/app/static/pages/research/reading_v27.js"
+    versions = re.findall(
+        r'^export const REASONING_VERSION = "(research-reading-v[0-9]+)";',
+        source.read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    if len(versions) != 1:
+        raise RuntimeError("Cannot identify the packaged research reader")
+    return {
+        "home_path": "/research-page",
+        "assets": ["BTC", "ETH", "HYPE", "OKB"],
+        "timeframes": ["1d", "4h"],
+        "reader_version": versions[0],
+        "execution_authority": "none",
+        "whole_explanation_replay": True,
+        "replay_contract": "research-reading-artifact-v1",
+        "output_verification": "browser_recompute_against_archived_rules",
+    }
+
+
+def execution_metadata(root: Path) -> dict:
+    """Describe shipped journal capabilities without opening an account database."""
+    source = (root / "source/app/core/execution_schema.py").read_text(encoding="utf-8")
+    version = re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE)
+    expected = re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
+    resource = root / "source/app/db/migrations/execution_journal_20261024_v1.json"
+    raw = resource.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    if len(version) != 1 or expected != [actual] or json.loads(raw)["version"] != version[0]:
+        raise RuntimeError("Execution migration resource does not match its source")
+    metadata = dict(
+        schema_version=version[0],
+        resource_sha256=actual,
+        deployment="explicit_offline_migration",
+        scope="account_and_fill_journal",
+        order_execution_authority="none",
+    )
+    guard_source = root / "source/app/core/account_registration_schema.py"
+    accounts_source = root / "source/app/services/execution_accounts.py"
+    guard_enabled = guard_source.is_file() or (
+        accounts_source.is_file()
+        and "account_registration_schema" in accounts_source.read_text(encoding="utf-8")
+    )
+    if guard_enabled:
+        if not guard_source.is_file():
+            raise RuntimeError("Account guard migration source is missing")
+        text_source = guard_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', text_source, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', text_source, flags=re.MULTILINE
+        )
+        asset = root / "source/app/db/migrations/account_registration_guard_20261031_v1.json"
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        try:
+            resource_version = json.loads(payload).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Account guard migration resource is invalid") from error
+        if len(versions) != 1 or checksums != [digest] or resource_version != versions[0]:
+            raise RuntimeError("Account guard migration resource does not match its source")
+        metadata["account_guard"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            deployment="explicit_offline_migration",
+            scope="account_registration_events",
+            order_execution_authority="none",
+        )
+    statement_source = root / "source/app/core/execution_statement_schema.py"
+    endpoint_source = root / "source/app/api/v1/endpoints/execution.py"
+    enabled = statement_source.is_file() or (
+        endpoint_source.is_file()
+        and "execution_statements" in endpoint_source.read_text(encoding="utf-8")
+    )
+    if enabled:
+        if not statement_source.is_file():
+            raise RuntimeError("Statement migration source is missing")
+        text_source = statement_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', text_source, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', text_source, flags=re.MULTILINE
+        )
+        asset = root / "source/app/db/migrations/execution_statements_20261025_v1.json"
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        try:
+            resource_version = json.loads(payload).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Statement migration resource is invalid") from error
+        if len(versions) != 1 or checksums != [digest] or resource_version != versions[0]:
+            raise RuntimeError("Statement migration resource does not match its source")
+        metadata["statements"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            deployment="explicit_offline_migration",
+            scope="reported_statement_observations",
+            source_validation="importer_asserted",
+            order_execution_authority="none",
+        )
+    cash_source = root / "source/app/core/execution_cash_schema.py"
+    endpoint_source = root / "source/app/api/v1/endpoints/execution.py"
+    enabled = cash_source.is_file() or (
+        endpoint_source.is_file()
+        and "execution_cash" in endpoint_source.read_text(encoding="utf-8")
+    )
+    if enabled:
+        if not cash_source.is_file():
+            raise RuntimeError("Cash migration source is missing")
+        text_source = cash_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', text_source, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', text_source, flags=re.MULTILINE
+        )
+        asset = root / "source/app/db/migrations/execution_cash_20261025_v1.json"
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        try:
+            resource_version = json.loads(payload).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Cash migration resource is invalid") from error
+        if len(versions) != 1 or checksums != [digest] or resource_version != versions[0]:
+            raise RuntimeError("Cash migration resource does not match its source")
+        metadata["cash"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            deployment="explicit_offline_migration",
+            scope="native_cash_events",
+            source_validation="importer_asserted",
+            order_execution_authority="none",
+        )
+    basis_source = root / "source/app/core/execution_basis_schema.py"
+    endpoint_source = root / "source/app/api/v1/endpoints/execution.py"
+    enabled = basis_source.is_file() or (
+        endpoint_source.is_file()
+        and "execution_basis" in endpoint_source.read_text(encoding="utf-8")
+    )
+    if enabled:
+        if not basis_source.is_file():
+            raise RuntimeError("Basis migration source is missing")
+        text_source = basis_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', text_source, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', text_source, flags=re.MULTILINE
+        )
+        asset = root / "source/app/db/migrations/execution_basis_20261025_v1.json"
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        try:
+            resource_version = json.loads(payload).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Basis migration resource is invalid") from error
+        if len(versions) != 1 or checksums != [digest] or resource_version != versions[0]:
+            raise RuntimeError("Basis migration resource does not match its source")
+        metadata["basis"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            deployment="explicit_offline_migration",
+            scope="opening_and_coverage_journal",
+            source_validation="importer_asserted",
+            order_execution_authority="none",
+        )
+    report_source = root / "source/app/core/execution_report_schema.py"
+    endpoint_source = root / "source/app/api/v1/endpoints/execution.py"
+    enabled = report_source.is_file() or (
+        endpoint_source.is_file()
+        and "execution_report_inputs" in endpoint_source.read_text(encoding="utf-8")
+    )
+    if enabled:
+        if not report_source.is_file():
+            raise RuntimeError("Report input migration source is missing")
+        text_source = report_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', text_source, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', text_source, flags=re.MULTILINE
+        )
+        asset = root / "source/app/db/migrations/execution_report_inputs_20261026_v1.json"
+        payload = asset.read_bytes()
+        digest = hashlib.sha256(payload).hexdigest()
+        try:
+            resource_version = json.loads(payload).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Report input migration resource is invalid") from error
+        if len(versions) != 1 or checksums != [digest] or resource_version != versions[0]:
+            raise RuntimeError("Report input migration resource does not match its source")
+        metadata["report_inputs"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            deployment="explicit_offline_migration",
+            scope="account_report_prerequisites",
+            source_validation="importer_asserted",
+            order_execution_authority="none",
+        )
+        boundary_source = root / "source/app/schemas/execution_account_boundaries.py"
+        input_source = root / "source/app/schemas/execution_report_inputs.py"
+        boundary_enabled = boundary_source.is_file() or (
+            input_source.is_file()
+            and "execution_account_boundaries" in input_source.read_text(encoding="utf-8")
+        )
+        if boundary_enabled:
+            if not boundary_source.is_file():
+                raise RuntimeError("Report input wire contract source is missing")
+            wires = re.findall(
+                r'^WIRE_VERSION = "([^"]+)"',
+                boundary_source.read_text(encoding="utf-8"),
+                flags=re.MULTILINE,
+            )
+            if wires != ["account-report-inputs-wire-v2"]:
+                raise RuntimeError("Report input wire contract version is unsupported")
+            metadata["report_inputs"]["wire_contract_version"] = wires[0]
+    equity_source = root / "source/app/core/execution_equity_report_schema.py"
+    enabled = equity_source.is_file() or (
+        endpoint_source.is_file()
+        and "execution_equity" in endpoint_source.read_text(encoding="utf-8")
+    )
+    if enabled:
+        if not equity_source.is_file():
+            raise RuntimeError("Equity report migration source is missing")
+        source_text = equity_source.read_text(encoding="utf-8")
+        versions = re.findall(r'^VERSION = "([^"]+)"', source_text, flags=re.MULTILINE)
+        checksums = re.findall(
+            r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source_text, flags=re.MULTILINE
+        )
+        resource = root / "source/app/db/migrations/execution_equity_reports_20261026_v1.json"
+        raw = resource.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        calculator = (root / "source/app/services/execution_equity.py").read_text(encoding="utf-8")
+        formulas = re.findall(r'^VERSION = "([^"]+)"', calculator, flags=re.MULTILINE)
+        try:
+            resource_version = json.loads(raw).get("version")
+        except (ValueError, AttributeError) as error:
+            raise RuntimeError("Equity report migration resource is invalid") from error
+        if (
+            len(versions) != 1
+            or checksums != [digest]
+            or resource_version != versions[0]
+            or len(formulas) != 1
+        ):
+            raise RuntimeError("Equity report migration resource does not match its source")
+        metadata["equity_reports"] = dict(
+            schema_version=versions[0],
+            resource_sha256=digest,
+            formula_version=formulas[0],
+            capture_version="equity-input-capture-v1",
+            scope="source_equity_reports",
+            deployment="explicit_offline_migration",
+            source_validation="importer_asserted",
+            order_execution_authority="none",
+        )
+    return metadata
 
 
 START = (
@@ -247,7 +502,8 @@ if not exist ".env" (
   pause
   exit /b 1
 )
-echo PORTABLE PACKAGE V2.3.1 - CONFIGURATION EMBEDDED
+echo PORTABLE PACKAGE V2.6 - CONFIGURATION EMBEDDED
+echo Open http://127.0.0.1:8002/monitoring-page
 """
     r"""
 "runtime_python\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8002
@@ -286,6 +542,12 @@ def prune_old_portable_bundles(directory: Path, *, keep: int, newest: Path) -> l
     return removed
 
 
+def validate_portable_python(runtime: dict) -> None:
+    """Fail the build before publishing a package with an unintended interpreter."""
+    if runtime.get("version_info", [])[:2] != [3, 14] or runtime.get("pointer_bits") != 64:
+        raise RuntimeError("Portable runtime must be 64-bit Python 3.14")
+
+
 def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
     root = root.resolve()
     env_path = root / "source/.env"
@@ -322,40 +584,62 @@ def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
     dependency_json = subprocess.check_output(
         [
             str(runtime / "python.exe"),
+            "-I",
             "-c",
-            "import sys,json,importlib.metadata as m; "
-            "print(json.dumps({'python':sys.version,'packages':"
-            "{d.metadata['Name']:d.version for d in m.distributions()}}))",
+            "import os,sys,json,struct,importlib.metadata as m; "
+            "print(json.dumps({'python':sys.version,'version_info':list(sys.version_info[:3]),"
+            "'pointer_bits':struct.calcsize('P')*8,'packages':"
+            "{d.metadata['Name']:d.version for d in m.distributions(path=[os.path.join("
+            "os.path.dirname(sys.executable),'Lib','site-packages')])}}))",
         ],
         env={**os.environ, "PYTHONNOUSERSITE": "1"},
     )
+    runtime_metadata = json.loads(dependency_json)
+    validate_portable_python(runtime_metadata)
     manifest = {
         "kind": "private-windows-portable",
         "contains_secrets": True,
         "embeds_local_env": True,
         "secret_gate": "fail-closed scan before and after archive write",
         "encrypted": False,
-        "delivery": "V2.3.1 / P1 Frozen + P2 Operator Core + Analysis/Structure Migration",
+        "delivery": "V2.6 / Daily and 4H Crypto Research Workbench",
         "application_version": tomllib.loads(
             (root / "source/pyproject.toml").read_text(encoding="utf-8")
         )["project"]["version"],
-        "ui_release": "V2.3.1",
-        "workbench_pages": ["Monitoring", "BTC", "Events", "Macro", "Analysis", "Structure"],
-        "stage_acceptance": {
+        "ui_release": "V2.6",
+        "workbench_pages": [
+            "Research",
+            "Monitoring",
+            "BTC",
+            "Events",
+            "Macro",
+            "Analysis",
+            "Structure",
+        ],
+        "landing_path": "/monitoring-page",
+        "research": research_metadata(root),
+        "execution": execution_metadata(root),
+        "legacy_stage_acceptance": {
             "H0": "PASS / FROZEN",
             "H1": "PASS / FROZEN",
             "H2": "PASS / FROZEN",
             "H3": "PASS / FROZEN",
             "H4": "PASS / FROZEN",
         },
-        "acceptance_record": "docs/ui2-page-migration-acceptance.md",
+        "acceptance_record": "docs/crypto-research-upgrade-execution-20261019.md",
+        "legacy_migration_acceptance": "docs/ui2-page-migration-acceptance.md",
         "strategy": "ADR 0023: existing Detail Panel plus four commands; no Inspector",
         "full_p2_migration": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "base_commit": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, env=git_env, text=True
         ).strip(),
-        "runtime": json.loads(dependency_json),
+        "working_tree_dirty": bool(
+            subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=root, env=git_env, text=True
+            ).strip()
+        ),
+        "runtime": runtime_metadata,
         "files": {},
     }
     extras["PACKAGE-README.md"] = package_notes(manifest).encode("utf-8")
@@ -409,9 +693,7 @@ def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
     # and only for outputs inside the CIS-*.zip family.
     pruned: list[str] = []
     if destination.match(PORTABLE_BUNDLE_GLOB):
-        pruned = prune_old_portable_bundles(
-            destination.parent, keep=keep, newest=destination
-        )
+        pruned = prune_old_portable_bundles(destination.parent, keep=keep, newest=destination)
     return {
         "archive": str(destination),
         "files": len(manifest["files"]),

@@ -6,6 +6,7 @@ from app.api.v1.endpoints import (
     auth,
     bootstrap,
     btc_derivatives,
+    execution,
     gold,
     health,
     indicators,
@@ -15,6 +16,7 @@ from app.api.v1.endpoints import (
     monitoring,
     precompute,
     refresh_jobs,
+    research,
     strategy,
     structure,
     volatility_research,
@@ -45,6 +47,8 @@ v1_router.include_router(market_events.router)
 v1_router.include_router(market_events.marketevents_router)
 v1_router.include_router(precompute.router)
 v1_router.include_router(refresh_jobs.router)
+v1_router.include_router(research.router)
+v1_router.include_router(execution.router)
 v1_router.include_router(structure.router)
 v1_router.include_router(strategy.router)
 v1_router.include_router(volatility_research.router)

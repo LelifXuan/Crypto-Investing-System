@@ -45,9 +45,7 @@ async def handle_domain_event(session, event) -> None:
     if event_type == "market.mark_price.updated":
         instrument_id = str(payload["instrument_id"])
         market_repo = MarketRepository(session)
-        cache = await market_repo.get_page_snapshot_cache(
-            strategy_unified_cache_key(instrument_id)
-        )
+        cache = await market_repo.get_page_snapshot_cache(strategy_unified_cache_key(instrument_id))
         if cache is None or not cache.payload_json:
             return
         _, invalidated = reconcile_cached_strategy(

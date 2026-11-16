@@ -208,5 +208,3 @@ def release_residue(root: Path = PROJECT_ROOT) -> list[Path]:
         if path.suffix in RESIDUE_SUFFIXES:
             findings.append(path)
     return findings
-
-

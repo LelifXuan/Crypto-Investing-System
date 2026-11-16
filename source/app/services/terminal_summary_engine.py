@@ -48,7 +48,7 @@ class ModuleScore:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "score": round(float(self.score), 2),
+            "score": None if self.impact == "unknown" else round(float(self.score), 2),
             "state": self.state,
             "impact": self.impact,
             "reason": self.reason,
@@ -247,7 +247,7 @@ class TerminalSummaryEngine:
         weight_sum = 0.0
         for key, weight in self.WEIGHTS.items():
             module = modules.get(key)
-            if module is None:
+            if module is None or module.impact == "unknown":
                 continue
             effective_weight = weight * max(0.25, module.confidence)
             total += module.score * effective_weight
@@ -421,9 +421,7 @@ class TerminalSummaryEngine:
             return headline, conflict, implication
 
         if bearish_trend:
-            headline = (
-                f"{label}仍处于下行震荡{close_text}，价格低于关键均线和 VWAP 压制区。"
-            )
+            headline = f"{label}仍处于下行震荡{close_text}，价格低于关键均线和 VWAP 压制区。"
             conflict = (
                 f"趋势端为{trend.state}，动量端为{momentum.state}，波动端为{volatility.state}。"
                 "偏空结构有效，但是否适合追空取决于反弹失败、前低跌破和成交放大是否出现。"
@@ -435,9 +433,7 @@ class TerminalSummaryEngine:
             return headline, conflict, implication
 
         if sharp_rebound and bullish_trend:
-            headline = (
-                f"{label}出现强反弹并进入偏多结构{close_text}，需要区分右侧确认和短线过热。"
-            )
+            headline = f"{label}出现强反弹并进入偏多结构{close_text}，需要区分右侧确认和短线过热。"
             conflict = (
                 f"趋势端为{trend.state}，动量端为{momentum.state}，宏观环境为{macro.state}。"
                 "多头修复占优，但追高质量仍取决于回踩不破和成交承接。"
@@ -575,9 +571,9 @@ class TerminalSummaryEngine:
 
 class MacroSummaryAdapter:
     def summarize(self, macro: Mapping[str, Any]) -> ModuleScore:
-        if not macro:
-            reason = "宏观输入不足，当前仅按中性背景降级展示。"
-            return ModuleScore("macro", 50, "宏观暂不可用", "unknown", reason, [], 0.25)
+        if not macro or macro.get("status") == "unavailable":
+            reason = "宏观证据不足，当前不形成宏观方向判断。"
+            return ModuleScore("macro", 50, "宏观暂不可用", "unknown", reason, [], 0)
         score = _num(macro.get("total_score") or macro.get("score"), 50.0)
         completeness = (
             macro.get("data_completeness")
@@ -712,11 +708,11 @@ class StructureSummaryAdapter:
             return ModuleScore(
                 "structure",
                 50.0,
-                "待确认",
-                "neutral",
-                "结构形态输入不足，等待关键支撑、阻力和形态确认。",
+                "结构快照更新中",
+                "unknown",
+                "结构快照尚未发布，后台任务生成后自动更新。",
                 [],
-                0.35,
+                0.0,
             )
         # V1.5.5 bug fix: if the loader fell back to the chip_structure
         # proxy because the structure_bundle cache is missing, the
@@ -726,23 +722,18 @@ class StructureSummaryAdapter:
         is_proxy = bool(structure.get("is_proxy"))
         if is_proxy:
             proxy_reason = structure.get("reason") or (
-                "结构页 pipeline 未跑出快照，暂用筹码页代理；"
-                "该模块不计入方向结论。"
+                "结构页 pipeline 未跑出快照，暂用筹码页代理；该模块不计入方向结论。"
             )
             return ModuleScore(
                 "structure",
                 50.0,
                 "结构待刷新",
-                "neutral",
+                "unknown",
                 str(proxy_reason),
                 [],
                 0.2,
             )
-        regime = str(
-            structure.get("regime")
-            or structure.get("state")
-            or ""
-        ).lower()
+        regime = str(structure.get("regime") or structure.get("state") or "").lower()
         bias = str(
             structure.get("bias")
             or structure.get("overall_bias")
@@ -756,23 +747,16 @@ class StructureSummaryAdapter:
         # (上行震荡 / 下行震荡 / 中性震荡) is itself a valid verdict and
         # more informative than a generic "结构切换".
         structure_overall = (
-            structure.get("overall")
-            if isinstance(structure.get("overall"), Mapping)
-            else structure
+            structure.get("overall") if isinstance(structure.get("overall"), Mapping) else structure
         )
         upstream_range_state = (
-            str(structure_overall.get("range_state") or "NONE")
-            if structure_overall
-            else "NONE"
+            str(structure_overall.get("range_state") or "NONE") if structure_overall else "NONE"
         )
         upstream_range_label = (
-            str(structure_overall.get("range_label") or "")
-            if structure_overall
-            else ""
+            str(structure_overall.get("range_label") or "") if structure_overall else ""
         )
         if (
-            upstream_range_state
-            in {"UPWARD_RANGE", "DOWNWARD_RANGE", "NEUTRAL_RANGE"}
+            upstream_range_state in {"UPWARD_RANGE", "DOWNWARD_RANGE", "NEUTRAL_RANGE"}
             and upstream_range_label
         ):
             regime = upstream_range_state.lower()
@@ -791,6 +775,10 @@ class StructureSummaryAdapter:
         )
         if regime and regime not in self._REGIME_TO_STATE and structure.get("state"):
             state_default = str(structure.get("state"))
+        if regime in {"unknown", "missing", "pending", "unavailable"}:
+            # Translate availability labels without making an unknown regime a
+            # recognized/scored regime (which would raise default confidence).
+            state_default = "结构方向待确认"
         if bias:
             impact = self._BIAS_TO_IMPACT.get(bias, impact_default)
         else:
@@ -851,6 +839,14 @@ class StructureSummaryAdapter:
                 watch_points = ["新结构方向是否明确", "切换期间是否出现假突破"]
             else:
                 watch_points = ["关键支撑阻力是否被测试", "结构边界是否给出方向"]
+        # Display the published primary model and lifecycle, while keeping the
+        # original fused score/impact. Recognized is not the same as confirmed.
+        display = structure.get("published_display")
+        if structure.get("source") == "structure_bundle" and isinstance(display, Mapping):
+            state_default = str(display.get("state") or state_default)
+            reason = str(display.get("reason") or reason)
+            if display.get("watch_points"):
+                watch_points = list(display["watch_points"])
         evidence = SummaryEvidence(
             "structure_bundle",
             "structure",
@@ -864,6 +860,7 @@ class StructureSummaryAdapter:
                 "regime": regime,
                 "bias": bias,
                 "source": structure.get("source") or "structure_bundle",
+                "publication": dict(structure.get("publication") or {}),
             },
         )
         confidence = _bounded_confidence(
@@ -1587,19 +1584,54 @@ def _watch_points_for(key: str, state: str) -> list[str]:
 # keep working unchanged.
 
 _DECISION_DIRECTION_BEARISH = (
-    "bear", "bearish", "short", "空", "偏空", "看空", "下行",
-    "risk_pressure", "mild_bearish", "strong_bearish", "soft_bearish",
-    "中性偏空", "风险升温", "卖压", "negative_hist", "breakout_down",
+    "bear",
+    "bearish",
+    "short",
+    "空",
+    "偏空",
+    "看空",
+    "下行",
+    "risk_pressure",
+    "mild_bearish",
+    "strong_bearish",
+    "soft_bearish",
+    "中性偏空",
+    "风险升温",
+    "卖压",
+    "negative_hist",
+    "breakout_down",
 )
 _DECISION_DIRECTION_BULLISH = (
-    "bull", "bullish", "long", "多", "偏多", "看多", "上行",
-    "risk_on", "risk_support", "mild_bullish", "strong_bullish",
-    "soft_bullish", "中性偏多", "风险缓和", "买压", "positive_hist",
+    "bull",
+    "bullish",
+    "long",
+    "多",
+    "偏多",
+    "看多",
+    "上行",
+    "risk_on",
+    "risk_support",
+    "mild_bullish",
+    "strong_bullish",
+    "soft_bullish",
+    "中性偏多",
+    "风险缓和",
+    "买压",
+    "positive_hist",
     "breakout_up",
 )
 _DECISION_DIRECTION_NEUTRAL = (
-    "neutral", "中性", "震荡", "wait", "observe", "观望", "待确认",
-    "sideways", "event_wait", "inactive", "not_triggered",
+    "neutral",
+    "中性",
+    "震荡",
+    "wait",
+    "observe",
+    "观望",
+    "待确认",
+    "sideways",
+    "event_wait",
+    "inactive",
+    "not_triggered",
 )
 
 
@@ -1665,11 +1697,7 @@ def _decision_text(value: Any, fallback: str = "") -> str:
         # fall back to joining the textual elements.
         if len(value) == 1:
             return _decision_text(value[0], fallback)
-        parts = [
-            str(item).strip()
-            for item in value
-            if isinstance(item, str) and item.strip()
-        ]
+        parts = [str(item).strip() for item in value if isinstance(item, str) and item.strip()]
         return "；".join(parts) if parts else fallback
     text = str(value).strip()
     return text if text else fallback
@@ -1689,9 +1717,7 @@ def _decision_dedupe_text(items: Sequence[Any], limit: int | None = None) -> lis
     return out
 
 
-def _decision_collect_named_items(
-    mapping: Mapping[str, Any], keys: Sequence[str]
-) -> list[Any]:
+def _decision_collect_named_items(mapping: Mapping[str, Any], keys: Sequence[str]) -> list[Any]:
     items: list[Any] = []
     for key in keys:
         if key not in mapping:
@@ -1731,9 +1757,7 @@ def _decision_extract_trade_decision(bundle: Mapping[str, Any]) -> dict[str, Any
     return {}
 
 
-def _decision_append_direction(
-    out: list[tuple[str, str]], name: str, value: Any
-) -> None:
+def _decision_append_direction(out: list[tuple[str, str]], name: str, value: Any) -> None:
     direction = _decision_direction(value)
     if direction:
         out.append((name, direction))
@@ -1794,11 +1818,7 @@ def _decision_source_alignment(
     # came from a non-empty strategy bundle. The T11 follow-up made
     # sure the chip fallback does not silently inflate the primary
     # list with names whose top-level keys are missing.
-    if (
-        strategy_decision
-        and isinstance(strategy_decision, Mapping)
-        and strategy_decision
-    ):
+    if strategy_decision and isinstance(strategy_decision, Mapping) and strategy_decision:
         alignment["primary_sources"].append("strategy_bundle")
     else:
         alignment["missing_sources"].append("strategy_bundle")
@@ -1811,26 +1831,18 @@ def _decision_source_alignment(
     # pipeline gap, but the chip / strategy fallbacks are surfaced
     # in the module score and the market_situation bullets so the
     # user is not left with the 待确认 placeholder.
-    structure_source = (
-        structure.get("source")
-        if isinstance(structure, Mapping)
-        else None
-    )
+    structure_source = structure.get("source") if isinstance(structure, Mapping) else None
     if structure and isinstance(structure, Mapping) and structure_source == "structure_bundle":
         alignment["primary_sources"].append("structure_bundle")
     else:
         alignment["missing_sources"].append("structure_bundle")
 
     directions: list[tuple[str, str]] = []
-    _decision_append_direction(
-        directions, "terminal_summary", base_summary.get("bias")
-    )
+    _decision_append_direction(directions, "terminal_summary", base_summary.get("bias"))
     _decision_append_direction(
         directions,
         "strategy.decision",
-        _decision_first_present(
-            strategy_decision, "strategy_bias", "bias", "direction"
-        ),
+        _decision_first_present(strategy_decision, "strategy_bias", "bias", "direction"),
     )
     div_direction_value = _decision_first_present(
         divergence, "direction", "direction_label", "bias", "signal"
@@ -1839,9 +1851,7 @@ def _decision_source_alignment(
         # DivergenceService emits ``overall.tone`` rather than ``direction``;
         # fall back to the nested block so cross-page comparison still works.
         overall = _decision_as_mapping(divergence.get("overall"))
-        div_direction_value = _decision_first_present(
-            overall, "tone", "direction", "title"
-        )
+        div_direction_value = _decision_first_present(overall, "tone", "direction", "title")
     _decision_append_direction(directions, "alerts.technical_risk.divergence", div_direction_value)
     directions.extend(_decision_timeframe_directions(timeframe_snapshots))
 
@@ -1863,22 +1873,12 @@ def _decision_source_alignment(
     tf_dirs = _decision_timeframe_directions(timeframe_snapshots)
     if len(set(direction for _, direction in tf_dirs)) > 1:
         alignment["consistency"] = "conflict"
-        alignment["conflicts"].append(
-            "4h/1d/1w 多周期方向不一致，交易准入需要降级为等待确认。"
-        )
+        alignment["conflicts"].append("4h/1d/1w 多周期方向不一致，交易准入需要降级为等待确认。")
 
-    alignment["primary_sources"] = _decision_dedupe_text(
-        alignment["primary_sources"], limit=8
-    )
-    alignment["timeframes"] = _decision_dedupe_text(
-        alignment["timeframes"], limit=8
-    )
-    alignment["conflicts"] = _decision_dedupe_text(
-        alignment["conflicts"], limit=8
-    )
-    alignment["missing_sources"] = _decision_dedupe_text(
-        alignment["missing_sources"], limit=8
-    )
+    alignment["primary_sources"] = _decision_dedupe_text(alignment["primary_sources"], limit=8)
+    alignment["timeframes"] = _decision_dedupe_text(alignment["timeframes"], limit=8)
+    alignment["conflicts"] = _decision_dedupe_text(alignment["conflicts"], limit=8)
+    alignment["missing_sources"] = _decision_dedupe_text(alignment["missing_sources"], limit=8)
     alignment["matrix"] = _decision_conflict_matrix(
         base_summary=base_summary,
         strategy_decision=strategy_decision,
@@ -1958,6 +1958,16 @@ def _decision_conflict_matrix(
     return matrix
 
 
+def _decision_divergence_unavailable(divergence: Mapping[str, Any]) -> bool:
+    overall = _decision_as_mapping(divergence.get("overall"))
+    return (
+        divergence.get("status") in ("unavailable", "missing", "error")
+        or overall.get("tone") == "unavailable"
+        or overall.get("availability_reason") in ("insufficient_data", "insufficient_pivots")
+        or overall.get("message") in ("insufficient_data", "insufficient_pivots")
+    )
+
+
 def _decision_matrix_row(
     row_def: dict[str, Any],
     *,
@@ -1986,18 +1996,19 @@ def _decision_matrix_row(
             ]
     elif source == "chip_structure":
         if chip:
-            direction = _decision_direction(
-                _decision_first_present(
-                    chip, "direction", "direction_label", "bias", "signal"
+            direction = (
+                _decision_direction(
+                    _decision_first_present(chip, "direction", "direction_label", "bias", "signal")
                 )
-            ) or "neutral"
+                or "neutral"
+            )
             strength_values = [
                 chip.get("confidence_score"),
                 chip.get("evidence_quality"),
                 chip.get("data_quality"),
             ]
     elif source == "divergence_summary":
-        if divergence:
+        if divergence and not _decision_divergence_unavailable(divergence):
             overall = _decision_as_mapping(divergence.get("overall"))
             tone = _decision_first_present(
                 divergence, "direction", "direction_label", "bias", "signal"
@@ -2012,9 +2023,7 @@ def _decision_matrix_row(
             ]
     elif source == "strategy_gates":
         if strategy_decision:
-            bias = _decision_first_present(
-                strategy_decision, "strategy_bias", "bias", "direction"
-            )
+            bias = _decision_first_present(strategy_decision, "strategy_bias", "bias", "direction")
             direction = _decision_direction(bias) or "neutral"
             # Only data-quality fields count. State and permission are
             # semantic - "blocked" does not mean weak evidence.
@@ -2188,6 +2197,7 @@ def _source_refs_meta(refs: Sequence[str]) -> list[dict[str, str]]:
         out.append(meta)
     return out
 
+
 EVIDENCE_STRENGTH_THRESHOLD = 0.5
 
 
@@ -2206,9 +2216,7 @@ def _row_evidence_strength(
     """
 
     matrix_strengths: list[float] = []
-    matrix_index = {
-        str(item.get("key")): item for item in matrix if isinstance(item, Mapping)
-    }
+    matrix_index = {str(item.get("key")): item for item in matrix if isinstance(item, Mapping)}
     for ref in source_refs or []:
         if ref == "terminal_summary":
             continue
@@ -2341,9 +2349,7 @@ def _decision_describe_chip(chip: Mapping[str, Any]) -> str:
         return ""
     regime = _decision_first_present(chip, "regime", "state", "structure_state", "title")
     direction = _decision_direction(
-        _decision_first_present(
-            chip, "direction", "direction_label", "bias", "signal"
-        )
+        _decision_first_present(chip, "direction", "direction_label", "bias", "signal")
     )
     pressure = _decision_first_present(
         chip, "pressure", "pressure_label", "risk_level", "execution_label"
@@ -2361,22 +2367,18 @@ def _decision_describe_chip(chip: Mapping[str, Any]) -> str:
 def _decision_describe_divergence(divergence: Mapping[str, Any]) -> str:
     if not divergence:
         return ""
+    if _decision_divergence_unavailable(divergence):
+        return "背离数据不足，暂无法评估。"
     state = _decision_first_present(divergence, "state", "status", "summary", "title")
     overall = _decision_as_mapping(divergence.get("overall"))
     if not state and overall:
         state = _decision_first_present(overall, "title", "message", "tone")
     direction = _decision_direction(
-        _decision_first_present(
-            divergence, "direction", "direction_label", "bias", "signal"
-        )
+        _decision_first_present(divergence, "direction", "direction_label", "bias", "signal")
     )
     if not direction and overall:
-        direction = _decision_direction(
-            _decision_first_present(overall, "tone", "title")
-        )
-    risk = _decision_first_present(
-        divergence, "risk_level", "risk", "severity"
-    )
+        direction = _decision_direction(_decision_first_present(overall, "tone", "title"))
+    risk = _decision_first_present(divergence, "risk_level", "risk", "severity")
     if not risk and overall:
         risk = _decision_first_present(overall, "signal_kind", "confidence")
     parts: list[str] = []
@@ -2392,12 +2394,8 @@ def _decision_describe_divergence(divergence: Mapping[str, Any]) -> str:
 def _decision_describe_trigger(trigger: Mapping[str, Any]) -> str:
     if not trigger:
         return ""
-    label = _decision_first_present(
-        trigger, "label", "title", "name", "condition"
-    )
-    price = _decision_first_present(
-        trigger, "price", "level", "trigger_price"
-    )
+    label = _decision_first_present(trigger, "label", "title", "name", "condition")
+    price = _decision_first_present(trigger, "price", "level", "trigger_price")
     timeframe = _decision_first_present(trigger, "timeframe", "tf")
     parts: list[str] = []
     if timeframe:
@@ -2454,9 +2452,7 @@ def _decision_gate_from_any(item: Any) -> GateDiagnostic | None:
         return item
     if isinstance(item, Mapping):
         code = str(item.get("code") or item.get("id") or "UNKNOWN_GATE")
-        raw_severity = str(
-            item.get("severity") or item.get("level") or "info"
-        ).lower()
+        raw_severity = str(item.get("severity") or item.get("level") or "info").lower()
         status = str(item.get("status") or "info").lower()
         message = str(item.get("message") or item.get("reason") or code)
         # Map "warn" / "blocked" / "blocking" to the canonical severity set.
@@ -2482,17 +2478,11 @@ def _decision_gate_from_any(item: Any) -> GateDiagnostic | None:
             return None
         lowered = text.lower()
         if lowered in _BLOCK_SEVERITIES:
-            return GateDiagnostic(
-                code=text, status="fail", message=text, severity="block"
-            )
+            return GateDiagnostic(code=text, status="fail", message=text, severity="block")
         if lowered in _WARN_SEVERITIES:
-            return GateDiagnostic(
-                code=text, status="warn", message=text, severity="warning"
-            )
+            return GateDiagnostic(code=text, status="warn", message=text, severity="warning")
         if lowered in _PASS_STATUSES:
-            return GateDiagnostic(
-                code=text, status="pass", message=text, severity="info"
-            )
+            return GateDiagnostic(code=text, status="pass", message=text, severity="info")
         return GateDiagnostic(code=text, status="info", message=text, severity="info")
     return None
 
@@ -2544,9 +2534,7 @@ def _decision_format_gate_bullet(gate: GateDiagnostic) -> str:
     return f"{prefix}：{body}"
 
 
-def _decision_format_gates(
-    gates: Any, *, limit: int = 4
-) -> tuple[list[str], bool, bool]:
+def _decision_format_gates(gates: Any, *, limit: int = 4) -> tuple[list[str], bool, bool]:
     """Render gates for both the trading row and the risk row.
 
     Returns a tuple of (bullets, has_block, has_warning). Pass / info gates
@@ -2579,13 +2567,9 @@ def _decision_format_gates(
     ordered = sorted(surfaced, key=priority)
     bullets = [_decision_format_gate_bullet(gate) for gate in ordered[:limit]]
     has_block = any(
-        gate.severity == "block" or gate.status in {"fail", "missing"}
-        for gate in normalized
+        gate.severity == "block" or gate.status in {"fail", "missing"} for gate in normalized
     )
-    has_warning = any(
-        gate.severity == "warning" or gate.status == "warn"
-        for gate in normalized
-    )
+    has_warning = any(gate.severity == "warning" or gate.status == "warn" for gate in normalized)
     return bullets, has_block, has_warning
 
 
@@ -2639,9 +2623,7 @@ def _decision_extract_futures_pressure(decision: Mapping[str, Any]) -> dict[str,
     direct dict and the normalized ``primary_strategy`` shape.
     """
 
-    risk = decision.get("futures_risk") or decision.get("primary_strategy", {}).get(
-        "futures_risk"
-    )
+    risk = decision.get("futures_risk") or decision.get("primary_strategy", {}).get("futures_risk")
     if not isinstance(risk, Mapping) or not risk:
         return None
     side = decision.get("strategy_bias") or decision.get("dominant_direction")
@@ -2710,9 +2692,7 @@ def _decision_build_market_row(
     regime = _decision_text(base_summary.get("regime"), "状态待确认")
     bias = _decision_direction(base_summary.get("bias")) or "neutral"
     confidence = _decision_text(base_summary.get("confidence"), "--")
-    mtf_breakdown = _decision_format_mtf_breakdown(
-        timeframe_snapshots, include_scores=True
-    )
+    mtf_breakdown = _decision_format_mtf_breakdown(timeframe_snapshots, include_scores=True)
 
     bullets: list[str] = []
     sources: list[str] = ["terminal_summary"]
@@ -2741,22 +2721,16 @@ def _decision_build_market_row(
     # '当前为{regime}'. The conflict / degraded / aligned paths
     # surface only the *new* information.
     if has_mtf_conflict:
-        summary = (
-            f"高周期与短周期方向冲突（{mtf_breakdown}），按你的交易周期判断。"
-        )
+        summary = f"高周期与短周期方向冲突（{mtf_breakdown}），按你的交易周期判断。"
         tone = "warning"
     elif consistency == "conflict":
         summary = "跨页面证据存在冲突，方向结论等待确认。"
         tone = "warning"
     elif consistency == "degraded":
-        summary = (
-            f"维持{regime}判断，部分页面证据缺失，置信度 {confidence}。"
-        )
+        summary = f"维持{regime}判断，部分页面证据缺失，置信度 {confidence}。"
         tone = "warning"
     else:
-        summary = (
-            f"维持{regime}判断，置信度 {confidence}。"
-        )
+        summary = f"维持{regime}判断，置信度 {confidence}。"
         tone = bias
 
     dedup_sources = _decision_dedupe_text(sources, limit=8)
@@ -2769,9 +2743,7 @@ def _decision_build_market_row(
         "source_refs": dedup_sources,
         "source_refs_meta": _source_refs_meta(dedup_sources),
     }
-    strength = _row_evidence_strength(
-        dedup_sources, alignment.get("matrix") or [], base_summary
-    )
+    strength = _row_evidence_strength(dedup_sources, alignment.get("matrix") or [], base_summary)
     return _apply_evidence_strength(row, strength)
 
 
@@ -2794,29 +2766,22 @@ def _decision_build_mtf_breakdown_row(
         return None
     if not _decision_mtf_has_conflict(timeframe_snapshots):
         return None
-    breakdown = _decision_format_mtf_breakdown(
-        timeframe_snapshots, include_scores=True
-    )
+    breakdown = _decision_format_mtf_breakdown(timeframe_snapshots, include_scores=True)
     if not breakdown:
         return None
-    sources = ["terminal_summary"] + [
-        f"analysis.{tf}" for tf in timeframe_snapshots.keys()
-    ]
+    sources = ["terminal_summary"] + [f"analysis.{tf}" for tf in timeframe_snapshots.keys()]
     row = {
         "key": "mtf_breakdown",
         "title": "多周期方向",
         "tone": "warning",
         "summary": (
-            f"高周期与短周期方向冲突：{breakdown}。"
-            "短线交易以 1h/4h 为准，中长线以 1d/1w 为准。"
+            f"高周期与短周期方向冲突：{breakdown}。短线交易以 1h/4h 为准，中长线以 1d/1w 为准。"
         ),
         "bullets": [f"具体方向：{breakdown}。"],
         "source_refs": _decision_dedupe_text(sources, limit=8),
         "source_refs_meta": _source_refs_meta(_decision_dedupe_text(sources, limit=8)),
     }
-    strength = _row_evidence_strength(
-        row["source_refs"], alignment.get("matrix") or [], {}
-    )
+    strength = _row_evidence_strength(row["source_refs"], alignment.get("matrix") or [], {})
     return _apply_evidence_strength(row, strength)
 
 
@@ -2859,9 +2824,7 @@ def _decision_build_key_risk_row(
     # right that data gaps are an internal data-quality report
     # and not a market risk. The chips/structure divergence is
     # the actual risk the user needs to see.
-    sources.extend(
-        f"missing:{missing}" for missing in alignment.get("missing_sources") or []
-    )
+    sources.extend(f"missing:{missing}" for missing in alignment.get("missing_sources") or [])
 
     # Pick the single most critical invalidation condition across all
     # sources. The audit complained that the old row listed every chip
@@ -2901,8 +2864,7 @@ def _decision_build_key_risk_row(
 
     if not bullets:
         bullets.append(
-            "若价格重新站回或跌破关键均线、VWAP、结构边界，"
-            "或告警中心证据反向确认，则当前判断失效。"
+            "若价格重新站回或跌破关键均线、VWAP、结构边界，或告警中心证据反向确认，则当前判断失效。"
         )
         sources.append("terminal_summary")
 
@@ -2922,9 +2884,7 @@ def _decision_build_key_risk_row(
         "source_refs": dedup_sources,
         "source_refs_meta": _source_refs_meta(dedup_sources),
     }
-    strength = _row_evidence_strength(
-        dedup_sources, alignment.get("matrix") or [], base_summary
-    )
+    strength = _row_evidence_strength(dedup_sources, alignment.get("matrix") or [], base_summary)
     return _apply_evidence_strength(row, strength)
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -8,16 +10,20 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.cache.shared_query_cache import shared_query_cache
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import (
     AlertEventRead,
+    CandleRead,
     IndicatorObservationRead,
     MacroOverviewResponse,
     MonitoringDashboardRead,
     PrecomputeHintRequest,
 )
-from app.services.analysis_bundle import AnalysisBundleService
+from app.services.analysis_bundle import AnalysisBundleService, limit_for_view_window
+from app.services.analysis_reference_contract import claims_closed, current_payload
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
     alerts_bundle_cache_key,
@@ -41,8 +47,9 @@ from app.services.page_snapshot_cache import (
     expires_at_for_dataset,
     monitoring_dashboard_cache_key,
 )
+from app.services.structure.snapshot_service import read_published_structure_cache
 from app.services.technical_signal_classifier import classify_signals
-from app.services.terminal_summary_engine import TerminalSummaryEngine
+from app.services.terminal_summary_engine import TechnicalSummaryAdapter, TerminalSummaryEngine
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -163,19 +170,15 @@ class MonitoringDashboardService:
             )
             refresh_enqueued = refresh_enqueued or queued
             refresh_task_key = refresh_task_key or task_key
-        # T08: prefer the in-payload structure (written by refresh_bundle)
-        # but fall back to a direct structure_bundle cache load when the
-        # caller is reading a stale snapshot that pre-dates this change.
+        # Read the current published structure even when this monitoring
+        # snapshot already embeds an older summary. The structure page may have
+        # published independently since the monitoring cache was built.
         payload_structure = payload.get("structure") or {}
-        structure_task = (
-            asyncio.sleep(0, result={})
-            if payload_structure
-            else self._load_cached_structure_payload(
-                instrument_id,
-                timeframe,
-                strategy_bundle=None,
-                alerts_bundle=None,
-            )
+        structure_task = self._load_cached_structure_payload(
+            instrument_id,
+            timeframe,
+            strategy_bundle=None,
+            alerts_bundle=None,
         )
         (
             alerts_bundle,
@@ -190,8 +193,50 @@ class MonitoringDashboardService:
             structure_task,
             self._load_cached_unified_row(instrument_id),
         )
-        if payload_structure:
+        if not structure_payload and (strategy_bundle or alerts_bundle):
+            structure_payload = await self._load_cached_structure_payload(
+                instrument_id,
+                timeframe,
+                strategy_bundle=strategy_bundle,
+                alerts_bundle=alerts_bundle,
+            )
+        # A fresh overview does not imply that its structure dependency exists.
+        # Desktop light skips periodic reference-page work; a visible read must
+        # create a tracked job rather than waiting for an unrelated page visit.
+        structure_publication = structure_payload.get("publication") or {}
+        if allow_refresh and (
+            structure_payload.get("source") != "structure_bundle"
+            or structure_publication.get("cache_state") == "stale"
+        ):
+            queued, task_key = await self._enqueue_structure_refresh(instrument_id, timeframe)
+            refresh_enqueued = refresh_enqueued or queued
+            refresh_task_key = refresh_task_key or task_key
+        if not structure_payload and payload_structure:
             structure_payload = payload_structure
+        fresh_ids = {id(item) for item in technical_observations}
+        raw_technical = payload.get("technical_observations")
+        display_inputs = (
+            [
+                item if id(item) in fresh_ids else {**item, "freshness_label": "stale"}
+                for item in raw_technical
+                if isinstance(item, dict)
+            ]
+            if isinstance(raw_technical, list)
+            else []
+        )
+        display_technical = self._with_indicator_judgements(display_inputs)
+        stale_technical = False
+        for item in display_technical:
+            judgement = item["indicator_judgement"]
+            if judgement.get("freshness") == "stale":
+                stale_technical = True
+                # Historical values remain visible, but cannot carry an
+                # actionable direction into a current market conclusion.
+                judgement.update(
+                    direction="NONE", action_effect="OBSERVE", data_status="stale", confidence=0.0
+                )
+        if stale_technical and status == "fresh":
+            status = "stale"
         technical_observations = self._with_indicator_judgements(technical_observations)
         # PERF-P0b: 终端摘要构建是纯 CPU 重活，让出事件循环。
         terminal_summary = await asyncio.to_thread(
@@ -223,8 +268,8 @@ class MonitoringDashboardService:
             "timeframe": timeframe,
             "macro_overview": macro_overview,
             "terminal_summary": terminal_summary,
-            "technical_observations": technical_observations,
-            "technical_indicator_count": len(technical_observations),
+            "technical_observations": display_technical,
+            "technical_indicator_count": len(display_technical),
             "alert_events": self._filter_monitoring_alert_events(payload.get("alert_events", [])),
             "cross_asset": payload.get("cross_asset", []),
             "source_status": self._normalize_source_status(payload.get("source_status", {})),
@@ -246,6 +291,29 @@ class MonitoringDashboardService:
         return await self._validate_monitoring_dashboard(
             instrument_id, timeframe, response_dict, status
         )
+
+    async def _enqueue_structure_refresh(self, instrument_id: str, timeframe: str):
+        from app.services.precompute import precompute_service
+
+        try:
+            result = await precompute_service.enqueue_hint(
+                PrecomputeHintRequest(
+                    current_page="market-structure",
+                    instrument_id=instrument_id,
+                    timeframe=timeframe,
+                    candidates=["structure"],
+                    priority=2,
+                    visible=True,
+                    reason="monitoring_missing_structure",
+                )
+            )
+            key = result.queued_keys[0] if result.queued_keys else None
+            if key:
+                logger.info("monitoring structure dependency queued: %s", key)
+            return bool(key), key
+        except Exception:
+            logger.warning("monitoring structure dependency enqueue failed", exc_info=True)
+            return False, None
 
     async def _enqueue_refresh_hint(
         self,
@@ -337,19 +405,27 @@ class MonitoringDashboardService:
         )
         technical_items = response_dict.get("technical_observations") or []
         technical_count = len(technical_items)
-        technical_signature = ",".join(
-            str(item.get("indicator_key") or item.get("observation_id") or "-")
-            for item in technical_items
-            if isinstance(item, dict)
-        )
+        technical_signature = hashlib.sha256(
+            json.dumps(technical_items, sort_keys=True, default=str, separators=(",", ":")).encode()
+        ).hexdigest()
         summary = response_dict.get("terminal_summary") or {}
         alignment = (summary.get("decision_brief") or {}).get("source_alignment") or {}
+        summary_signature = hashlib.sha256(
+            json.dumps(
+                summary,
+                sort_keys=True,
+                default=str,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
         key = (
-            f"monitoring_dashboard_validated:v1:"
+            f"monitoring_dashboard_validated:v2:"
             f"{instrument_id}:{timeframe}:{data_ts}:{cache_state}:"
             f"refreshed={bool(response_dict.get('refreshed'))}:"
             f"tech={technical_count}:{technical_signature}:"
-            f"direction={summary.get('bias')}:{alignment.get('canonical_strategy_snapshot_id')}"
+            f"direction={summary.get('bias')}:{alignment.get('canonical_strategy_snapshot_id')}:"
+            f"summary={summary_signature}"
+            f":job={response_dict.get('refresh_task_key')}:{response_dict.get('refresh_enqueued')}"
         )
         ttl = 60
 
@@ -371,6 +447,8 @@ class MonitoringDashboardService:
         if await self._category_is_stale("macro"):
             try:
                 await monitoring_service.sync_macro()
+            except (asyncio.TimeoutError, SQLAlchemyError):
+                raise
             except Exception:
                 logger.warning("sync failed for %s", exc_info=True)
 
@@ -518,6 +596,8 @@ class MonitoringDashboardService:
             return await self.repository.get_page_snapshot_cache(
                 strategy_unified_cache_key(instrument_id)
             )
+        except SQLAlchemyError:
+            raise
         except Exception:
             logger.warning("monitoring unified snapshot read failed", exc_info=True)
             return None
@@ -550,6 +630,8 @@ class MonitoringDashboardService:
         if bundle.cache_state in {"missing", "stale", "error"}:
             try:
                 bundle = await service.refresh_bundle(instrument_id, timeframe, "default")
+            except SQLAlchemyError:
+                raise
             except Exception:
                 logger.warning("analysis bundle refresh failed for monitoring", exc_info=True)
         series = {
@@ -674,7 +756,8 @@ class MonitoringDashboardService:
     ) -> bool:
         if not isinstance(raw_items, list) or not raw_items:
             return True
-        return not fresh_items
+        valid_count = sum(isinstance(item, dict) for item in raw_items)
+        return not valid_count or len(fresh_items) < valid_count
 
     @classmethod
     def _fresh_technical_observations(
@@ -687,6 +770,8 @@ class MonitoringDashboardService:
         fresh: list[dict[str, Any]] = []
         for item in items:
             if not isinstance(item, dict):
+                continue
+            if str(item.get("freshness_label") or "").lower() in {"stale", "expired"}:
                 continue
             ts = cls._parse_ts(item.get("observation_ts") or item.get("updated_at"))
             if ts is None:
@@ -771,6 +856,8 @@ class MonitoringDashboardService:
             cache = await self.repository.get_page_snapshot_cache(
                 alerts_bundle_cache_key(instrument_id, timeframe)
             )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             logger.debug("alerts bundle cache read failed: %s", exc)
             return {}
@@ -778,6 +865,51 @@ class MonitoringDashboardService:
             return {}
         payload = cache.payload_json if isinstance(cache.payload_json, dict) else {}
         return dict(payload)
+
+    @staticmethod
+    def _published_structure_display(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+        """Describe the same screened primary as the default structure page.
+
+        Recognition/lifecycle are display facts. A forming bearish pattern does
+        not change the fused direction, score, or trading permission.
+        """
+        decision = (snapshot.get("overall") or {}).get("text_decision") or {}
+        if decision.get("resolved_state") == "pattern_expired":
+            return {
+                "state": "形态边界已失效",
+                "reason": decision.get("message") or "等待新的结构边界形成。",
+                "watch_points": [decision["next_trigger"]] if decision.get("next_trigger") else [],
+            }
+        patterns = snapshot.get("classic_patterns") or {}
+        if patterns.get("version") not in {
+            "classic-pattern-region-v1",
+            "classic-pattern-region-v2",
+        }:
+            return {}
+        candidates = [patterns.get("primary"), *(patterns.get("candidates") or [])]
+        primary = next(
+            (
+                p
+                for p in candidates
+                if isinstance(p, Mapping)
+                and p.get("display_role") == "primary"
+                and p.get("renderable") is not False
+            ),
+            None,
+        )
+        if primary is None:
+            return {}
+        explanation = primary.get("explanation") or {}
+        label = primary.get("display_name") or "已识别形态"
+        status = explanation.get("status_text") or "状态待确认"
+        reasons = list(explanation.get("evidence") or [])
+        return {
+            "state": f"{label} · {status}",
+            "reason": "；".join(reasons) or explanation.get("summary") or str(label),
+            "watch_points": reasons,
+            "pattern_type": primary.get("pattern_type"),
+            "pattern_status": primary.get("status"),
+        }
 
     async def _load_cached_structure_payload(
         self,
@@ -801,26 +933,42 @@ class MonitoringDashboardService:
         not run yet).
         """
 
-        cache = None
-        cache_keys: list[str] = []
-        for include_geometry in (True, False):
-            for candles_limit in (220, 180):
-                key = structure_bundle_cache_key(
-                    instrument_id=instrument_id,
-                    timeframe=timeframe,
-                    include_geometry=include_geometry,
-                    candles_limit=candles_limit,
-                )
-                if key not in cache_keys:
-                    cache_keys.append(key)
-        for cache_key in cache_keys:
-            try:
-                cache = await self.repository.get_page_snapshot_cache(cache_key)
-            except Exception as exc:
-                logger.debug("structure bundle cache read failed: %s", exc)
-                cache = None
-            if cache is not None:
-                break
+        try:
+            cache = await read_published_structure_cache(
+                self.repository,
+                instrument_id,
+                timeframe,
+                include_geometry=True,
+                candles_limit=220,
+            )
+            # Compatibility for flattened pre-snapshot cache rows only. A modern
+            # bundle rejected by the page reader must not re-enter through fallback.
+            if cache is None:
+                for include_geometry in (True, False):
+                    for candles_limit in (220, 180):
+                        candidate = await self.repository.get_page_snapshot_cache(
+                            structure_bundle_cache_key(
+                                instrument_id,
+                                timeframe,
+                                include_geometry,
+                                candles_limit,
+                            )
+                        )
+                        legacy = candidate.payload_json if candidate is not None else None
+                        if (
+                            isinstance(legacy, dict)
+                            and "snapshot" not in legacy
+                            and (legacy.get("regime") or legacy.get("overall_bias"))
+                        ):
+                            cache = candidate
+                            break
+                    if cache is not None:
+                        break
+        except SQLAlchemyError:
+            raise
+        except Exception:
+            logger.warning("Published structure cache read failed", exc_info=True)
+            return {}
         if cache is not None:
             payload = cache.payload_json if isinstance(cache.payload_json, dict) else {}
             if payload:
@@ -842,7 +990,18 @@ class MonitoringDashboardService:
                     if not watch_points:
                         watch_points = list(overall.get("opposing_factors") or [])[:4]
                     return {
-                        "score": overall.get("overall_score") or overall.get("score"),
+                        "score": overall.get("overall_score")
+                        if overall.get("overall_score") is not None
+                        else overall.get("score"),
+                        "overall": dict(overall),
+                        "publication": {
+                            "snapshot_version": snapshot.get("snapshot_version"),
+                            "instrument_id": snapshot.get("instrument_id") or instrument_id,
+                            "timeframe": snapshot.get("timeframe") or timeframe,
+                            "generated_at": snapshot.get("generated_at"),
+                            "cache_state": cache_status(cache),
+                        },
+                        "published_display": self._published_structure_display(snapshot),
                         "state": overall.get("regime") or overall.get("mode"),
                         "label": overall.get("suggested_action") or overall.get("regime"),
                         "reason": text_decision.get("message")
@@ -947,6 +1106,8 @@ class MonitoringDashboardService:
             cache = await self.repository.get_page_snapshot_cache(
                 strategy_bundle_cache_key(instrument_id, timeframe)
             )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             logger.debug("strategy bundle cache read failed: %s", exc)
             return {}
@@ -968,27 +1129,34 @@ class MonitoringDashboardService:
         """
 
         async def _one(timeframe: str) -> tuple[str, dict[str, Any]] | None:
-            try:
-                cache = await self.repository.get_page_snapshot_cache(
-                    analysis_cache_key(instrument_id, timeframe, 240)
-                )
-            except Exception as exc:
-                logger.debug(
-                    "analysis cache read failed for %s/%s: %s", instrument_id, timeframe, exc
-                )
-                return None
-            if cache is None:
-                return None
-            payload = cache.payload_json if isinstance(cache.payload_json, dict) else {}
-            trend = ((payload.get("module_scores") or {}).get("technical_trend")) or {}
-            impact = str(trend.get("impact") or "")
-            score = trend.get("score")
-            return timeframe, {
-                "bias": impact or trend.get("state") or "neutral",
-                "score": score,
-                "confidence": trend.get("confidence"),
-                "regime": trend.get("state"),
-            }
+            # Match the reference page's default window, with legacy LKG fallback.
+            keys = dict.fromkeys(
+                analysis_cache_key(instrument_id, timeframe, limit)
+                for limit in (limit_for_view_window(timeframe, "default"), 240)
+            )
+            for key in keys:
+                try:
+                    cache = await self.repository.get_page_snapshot_cache(key)
+                    if cache is None or not isinstance(cache.payload_json, dict):
+                        continue
+                    trend = self._published_analysis_trend(
+                        cache.payload_json, instrument_id, timeframe
+                    )
+                    if not trend:
+                        continue
+                    return timeframe, {
+                        "bias": str(trend.get("impact") or trend.get("state") or "neutral"),
+                        "score": trend.get("score"),
+                        "confidence": trend.get("confidence"),
+                        "regime": trend.get("state"),
+                    }
+                except SQLAlchemyError:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "monitoring analysis publication rejected: %s", key, exc_info=True
+                    )
+            return None
 
         results = await asyncio.gather(*(_one(tf) for tf in MONITORING_SUMMARY_TIMEFRAMES))
         snapshots: dict[str, dict[str, Any]] = {}
@@ -998,6 +1166,39 @@ class MonitoringDashboardService:
             tf, value = item
             snapshots[tf] = value
         return snapshots
+
+    def _published_analysis_trend(self, payload, instrument_id, timeframe):
+        if payload.get("instrument_id") not in (None, instrument_id) or payload.get(
+            "timeframe"
+        ) not in (None, timeframe):
+            return None
+        if not claims_closed(payload):
+            return (payload.get("module_scores") or {}).get("technical_trend")
+        if not current_payload(payload, instrument_id, timeframe, as_of=datetime.now(UTC)):
+            logger.warning("monitoring closed analysis rejected: %s/%s", instrument_id, timeframe)
+            return None
+        # Reuse the established summary adapter on the published closed values.
+        # No indicator recalculation, provider calls, or earlier non-null backfill.
+        candles = payload.get("candles") or []
+        if not candles:
+            return None
+        close = self._to_float(CandleRead.model_validate(candles[-1]).close)
+        series = {
+            **(payload.get("core_indicator_series") or {}),
+            **(payload.get("secondary_indicator_series") or {}),
+        }
+        observations = [
+            {
+                "indicator_key": key,
+                "value_num": self._to_float(values[-1]),
+                "value_json": {"close": close},
+                "source_provider": "analysis_bundle",
+            }
+            for key, values in series.items()
+            if isinstance(values, list) and values and self._to_float(values[-1]) is not None
+        ]
+        projected = TechnicalSummaryAdapter().summarize(observations)["technical_trend"]
+        return projected.to_dict() if projected.evidence else None
 
     async def _persist_decision_brief_snapshot(
         self,
@@ -1045,6 +1246,8 @@ class MonitoringDashboardService:
                 cost_ms=0,
                 meta_json=meta,
             )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             logger.debug("decision_brief snapshot write skipped: %s", exc)
 
@@ -1269,6 +1472,8 @@ class MonitoringDashboardService:
 
             macro_overview = await MacroOverviewService(self.repository).build_overview()
             return MacroOverviewResponse.model_validate(macro_overview).model_dump(mode="json")
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             logger.warning("macro overview build failed: %s", exc)
             return {
@@ -1276,15 +1481,16 @@ class MonitoringDashboardService:
                 "regime_key": "unknown",
                 "regime_label_cn": "宏观暂不可用",
                 "regime_summary": f"宏观数据构建异常：{exc}",
-                "policy_score": 0,
-                "inflation_score": 0,
-                "growth_score": 0,
-                "liquidity_score": 0,
-                "total_score": 0,
+                "status": "unavailable",
+                "policy_score": None,
+                "inflation_score": None,
+                "growth_score": None,
+                "liquidity_score": None,
+                "total_score": None,
                 "score_scale": "0-100；高分偏风险偏好，低分偏风险收缩",
                 "score_band": "不可用",
                 "layer_contributions": {},
-                "operation_bias": "观察",
+                "operation_bias": "unavailable",
                 "event_window_status": "inactive",
                 "event_window_summary": "无法获取事件窗口信息",
                 "next_event_title": None,
@@ -1309,6 +1515,8 @@ class MonitoringDashboardService:
                 timeframe="1d",
                 per_instrument_limit=2,
             )
+        except SQLAlchemyError:
+            raise
         except Exception:
             grouped = {}
         results = []
@@ -1357,6 +1565,8 @@ class MonitoringDashboardService:
                     "Gate.io",
                     "本地暂无 K 线缓存；等待手动刷新或后台预计算补齐。",
                 )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             status["gateio"] = self._source_status_entry(
                 "offline",
@@ -1385,6 +1595,8 @@ class MonitoringDashboardService:
                     "FRED",
                     "暂未读取到 FRED 最新观测；宏观页会使用缓存或降级展示。",
                 )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             status["fred"] = self._source_status_entry(
                 "offline",
@@ -1410,6 +1622,8 @@ class MonitoringDashboardService:
                     "市场事件",
                     "暂未读取到事件缓存；等待同步任务补齐。",
                 )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             status["market_events"] = self._source_status_entry(
                 "offline",

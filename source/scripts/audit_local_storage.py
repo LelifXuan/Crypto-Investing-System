@@ -96,7 +96,32 @@ def kline_coverage(conn, tables):
     return items
 
 
-def summarize_db(repo, db_path, active_urls):
+def strategy_history_storage(conn, tables):
+    """Describe recorded storage growth without reading or deleting facts."""
+    if "strategy_decision" not in tables:
+        return {"status": "unavailable", "reason": "strategy_decision_table_missing"}
+    columns = ("evidence_json", "conflict_json", "action_plan_json", "payload_json")
+    byte_sum = " + ".join(f'COALESCE(length(CAST("{column}" AS BLOB)), 0)' for column in columns)
+    blob_sum = " + ".join(f"(typeof(\"{column}\") = 'blob')" for column in columns)
+    rows = conn.execute(
+        "SELECT COALESCE(substr(created_at,1,7),'unknown') AS month, count(*), "
+        f"sum({byte_sum}), sum({blob_sum}) "
+        "FROM strategy_decision GROUP BY month ORDER BY month DESC"
+    ).fetchall()
+    months = [
+        {"month": month, "rows": count, "stored_json_bytes": size, "blob_fields": blobs}
+        for month, count, size, blobs in rows
+    ]
+    return {
+        "status": "ok",
+        "rows": sum(item["rows"] for item in months),
+        "stored_json_bytes": sum(item["stored_json_bytes"] for item in months),
+        "blob_fields": sum(item["blob_fields"] for item in months),
+        "months": months[:12],
+    }
+
+
+def summarize_db(repo, db_path, active_urls, *, include_strategy_history=False):
     item = {
         "path": str(db_path),
         "rel": str(db_path.relative_to(repo)) if db_path.is_relative_to(repo) else str(db_path),
@@ -116,8 +141,10 @@ def summarize_db(repo, db_path, active_urls):
             item["referenced_by"].append(env_file)
     if not db_path.exists():
         return item
+    c = None
     try:
-        c = sqlite3.connect(db_path)
+        c = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        c.execute("PRAGMA query_only=ON")
         names = {row[0] for row in c.execute("select name from sqlite_master where type='table'")}
         item["tables"] = {
             t: int(c.execute(f"select count(*) from {t}").fetchone()[0])
@@ -146,9 +173,19 @@ def summarize_db(repo, db_path, active_urls):
         item["recommendation"] = (
             "Run clean_workspace.py --clear-data to clear expired cache" if expired > 0 else None
         )
-        c.close()
+        if include_strategy_history:
+            item["strategy_history"] = strategy_history_storage(c, names)
+            page_size = int(c.execute("PRAGMA page_size").fetchone()[0])
+            item["free_page_bytes"] = page_size * int(
+                c.execute("PRAGMA freelist_count").fetchone()[0]
+            )
+            wal = Path(str(db_path) + "-wal")
+            item["wal_bytes"] = wal.stat().st_size if wal.exists() else 0
     except sqlite3.Error as e:
         item["error"] = str(e)
+    finally:
+        if c is not None:
+            c.close()
     return item
 
 
@@ -157,24 +194,33 @@ def main():
     p.add_argument("--repo", default=".")
     p.add_argument("--format", choices=("table", "json"), default="table")
     p.add_argument("--write-runtime-log", action="store_true")
+    p.add_argument("--database", type=Path, help="audit only this database")
+    p.add_argument(
+        "--strategy-history",
+        action="store_true",
+        help="include stored audit size by month",
+    )
     args = p.parse_args()
     repo = Path(args.repo).resolve()
     urls = parse_env_urls(repo)
-    dbs = find_dbs(repo)
-    for u in urls.values():
-        if u.startswith("sqlite+aiosqlite:///"):
-            raw = u[len("sqlite+aiosqlite:///") :]
-            tp = Path(raw)
-            if not tp.is_absolute():
-                tp = (repo / tp).resolve()
-            if tp not in dbs:
-                dbs.append(tp)
+    dbs = [args.database.resolve()] if args.database else find_dbs(repo)
+    if not args.database:
+        for u in urls.values():
+            if u.startswith("sqlite+aiosqlite:///"):
+                raw = u[len("sqlite+aiosqlite:///") :]
+                tp = Path(raw)
+                if not tp.is_absolute():
+                    tp = (repo / tp).resolve()
+                if tp not in dbs:
+                    dbs.append(tp)
     dbs = sorted(set(dbs))
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "repo": str(repo),
         "database_urls": urls,
-        "databases": [summarize_db(repo, p, urls) for p in dbs],
+        "databases": [
+            summarize_db(repo, p, urls, include_strategy_history=args.strategy_history) for p in dbs
+        ],
     }
     if args.write_runtime_log:
         ld = repo / "runtime/logs"
@@ -216,6 +262,22 @@ def main():
                 print(f"    ... {len(deficits) - 20} more")
             if db.get("recommendation"):
                 print(f"  REC: {db['recommendation']}")
+            history = db.get("strategy_history")
+            if history and history["status"] == "ok":
+                print(
+                    f"  strategy_history_rows={history['rows']} "
+                    f"stored_json_bytes={history['stored_json_bytes']} "
+                    f"blob_fields={history['blob_fields']} "
+                    f"free_page_bytes={db['free_page_bytes']} wal_bytes={db['wal_bytes']}"
+                )
+                for month in history["months"]:
+                    print(
+                        f"    {month['month']}: rows={month['rows']} "
+                        f"stored_json_bytes={month['stored_json_bytes']} "
+                        f"blob_fields={month['blob_fields']}"
+                    )
+            elif history:
+                print(f"  strategy_history: {history['reason']}")
     return 0
 
 

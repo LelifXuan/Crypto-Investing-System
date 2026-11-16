@@ -26,6 +26,12 @@ def verification_environment(runtime: Path, output: Path, port: int) -> dict[str
         **os.environ,
         "PYTHONPATH": str(PROJECT_ROOT),
         "PYTHONUTF8": "1",
+        # Child pytest/browser scratch must share the owned runtime's volume,
+        # not exhaust a small system TEMP or evade archive disk-reserve checks.
+        "TEMP": str(runtime),
+        "TMP": str(runtime),
+        "TMPDIR": str(runtime),
+        "PYTEST_DEBUG_TEMPROOT": str(runtime),
         "APP_RUNTIME_ROOT": str(runtime),
         "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}",
         "WORKER_PROFILE": "none",
@@ -34,10 +40,16 @@ def verification_environment(runtime: Path, output: Path, port: int) -> dict[str
         "AUTO_CREATE_SCHEMA": "true",
         "PRECOMPUTE_ENABLED": "true",
         "BTC_DERIVATIVES_LIVE_ENABLED": "false",
+        # Default quality/browser gates must never spend a real paid API quota.
+        # Paid-source acceptance is an explicit, separately recorded live run.
+        "COINGLASS_API_KEY": "",
+        "RESEARCH_EXTERNAL_READS_ENABLED": "false",
         "CFTC_DATA_ROOT": str(runtime / "cache" / "cftc"),
         "BASE_URL": f"http://127.0.0.1:{port}",
         "VERIFY_SCREENSHOT_DIR": str(output / "screenshots"),
         "WORKBENCH_SCREENSHOT_DIR": str(output / "workbench"),
+        "REFERENCE_SCREENSHOT_DIR": str(output / "reference-screenshots"),
+        "RESEARCH_SCREENSHOT_DIR": str(output / "research-screenshots"),
     }
 
 
@@ -135,14 +147,23 @@ def gate_steps(gate: str) -> list[tuple[str, list[str]]]:
     if gate in {"browser", "all"}:
         steps.extend(
             [
-                ("pages", [sys.executable, "tests/verify_pages.py", "--viewport", "2560x1600"]),
+                (
+                    "pages",
+                    [
+                        sys.executable,
+                        "tests/verify_pages.py",
+                        "--viewport",
+                        "2560x1440",
+                        "--fixtures",
+                    ],
+                ),
                 (
                     "stress",
                     [
                         sys.executable,
                         "tests/stress_test.py",
                         "--viewport",
-                        "2560x1600",
+                        "2560x1440",
                         "--fixtures",
                     ],
                 ),
@@ -165,8 +186,11 @@ def run_verification(gate: str, output: Path, source_db: Path | None, port: int)
     # Unique report directories preserve prior evidence and never get overwritten.
     output.mkdir(parents=True, exist_ok=False)
     summary: dict[str, object] = {"gate": gate, "status": "running", "passed": []}
+    runtime: Path | None = None
     try:
-        with tempfile.TemporaryDirectory(prefix="cis-verification-") as temporary:
+        with tempfile.TemporaryDirectory(
+            prefix="cis-verification-", dir=output.parent
+        ) as temporary:
             runtime = Path(temporary)
             env = verification_environment(runtime, output, port)
             seed_verification_cache(runtime)
@@ -202,6 +226,8 @@ def run_verification(gate: str, output: Path, source_db: Path | None, port: int)
         summary["error"] = str(exc)
         raise
     finally:
+        if runtime is not None:
+            summary["runtime_removed"] = not runtime.exists()
         (output / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 

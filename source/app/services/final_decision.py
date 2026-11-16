@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.repositories.market_repository import MarketRepository
 from app.services.chip_structure import ChipStructureService
 from app.services.macro_overview import MacroOverviewService
@@ -99,12 +101,16 @@ class FinalDecisionService:
                     "execution": context.execution_features,
                 },
             }
+        except SQLAlchemyError:
+            raise
         except Exception:
             return {}
 
     async def _chip_payload(self, instrument_id: str, timeframe: str) -> dict[str, Any]:
         try:
             return await ChipStructureService(self.repository).analyze(instrument_id, timeframe)
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             return {
                 "instrument_id": instrument_id,
@@ -138,6 +144,8 @@ class FinalDecisionService:
         try:
             macro = await MacroOverviewService(self.repository).build_overview()
             return macro.model_dump(mode="json")
+        except SQLAlchemyError:
+            raise
         except Exception as exc:
             return {
                 "status": "unavailable",
@@ -164,6 +172,8 @@ class FinalDecisionService:
             event_state = self._legacy_event_state(payload.get("event_window_status"))
         if event_state in {"pre_event", "live_event", "post_event"}:
             return "event_wait"
+        if payload.get("status") == "unavailable":
+            return "unavailable"
 
         confidence = str(payload.get("confidence") or "").strip().lower()
         if confidence == "low":

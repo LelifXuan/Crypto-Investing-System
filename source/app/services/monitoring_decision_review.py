@@ -91,13 +91,10 @@ async def count_decision_briefs_for_instrument(
 ) -> int:
     normalized_instrument = normalize_instrument_id(instrument_id)
     normalized_timeframe = normalize_timeframe_for_cache(timeframe)
-    statement = (
-        select(ComputedDatasetCache.dataset_cache_id)
-        .where(
-            ComputedDatasetCache.dataset_type == DECISION_BRIEF_DATASET_TYPE,
-            ComputedDatasetCache.instrument_id == normalized_instrument,
-            ComputedDatasetCache.timeframe == normalized_timeframe,
-        )
+    statement = select(ComputedDatasetCache.dataset_cache_id).where(
+        ComputedDatasetCache.dataset_type == DECISION_BRIEF_DATASET_TYPE,
+        ComputedDatasetCache.instrument_id == normalized_instrument,
+        ComputedDatasetCache.timeframe == normalized_timeframe,
     )
     result = await session.execute(statement)
     return len(list(result.scalars().all()))

@@ -26,9 +26,7 @@ class ExactNumeric(TypeDecorator[Decimal]):
     def load_dialect_impl(self, dialect: Dialect) -> TypeEngine:
         if dialect.name == "sqlite":
             return dialect.type_descriptor(String(96))
-        return dialect.type_descriptor(
-            Numeric(self.precision, self.scale, asdecimal=True)
-        )
+        return dialect.type_descriptor(Numeric(self.precision, self.scale, asdecimal=True))
 
     def process_bind_param(self, value: Decimal | None, dialect: Dialect) -> Decimal | str | None:
         if value is None:

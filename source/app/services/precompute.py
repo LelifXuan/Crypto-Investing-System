@@ -6,7 +6,7 @@ import hashlib
 import logging
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -21,7 +21,11 @@ from app.schemas.market import (
     PrecomputeTaskRead,
 )
 from app.services.alerts_bundle import AlertsBundleService
-from app.services.analysis_bundle import AnalysisBundleService, limit_for_view_window
+from app.services.analysis_bundle import (
+    AnalysisBundleService,
+    PreparedAnalysisInputs,
+    limit_for_view_window,
+)
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
     alerts_bundle_cache_key,
@@ -36,10 +40,12 @@ from app.services.cache_registry import (
     strategy_unified_cache_key,
     structure_bundle_cache_key,
 )
+from app.services.market_candle_refresh import PreparedCandleRefresh
 from app.services.monitoring_dashboard import MonitoringDashboardService
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
+MAX_RECENT_TASK_RESULTS = 1000
 
 PRIORITY_WEIGHTS = {
     "base_P0": 1000,
@@ -183,14 +189,16 @@ class PrecomputeTaskPlanner:
         view_window = payload.view_window or "default"
         selected_candidates = set(payload.candidates or [])
         page_plan = PAGE_PRIORITY_MATRIX[page]
+        targeted = payload.reason in {
+            "periodic_cache_refresh",
+            "bundle_shape_guard",
+            "strategy_bundle_published",
+            "startup_strategy_snapshot_finalize",
+        } or (payload.reason or "").startswith("strategy_cache_")
         tasks: list[PrecomputeTask] = []
         for bucket in ("current", "secondary", "related"):
             for task_type, priority_level in page_plan[bucket]:
-                if (
-                    payload.reason == "periodic_cache_refresh"
-                    and selected_candidates
-                    and task_type not in selected_candidates
-                ):
+                if targeted and selected_candidates and task_type not in selected_candidates:
                     continue
                 if (
                     selected_candidates
@@ -592,6 +600,7 @@ class PrecomputeService:
         self._running_by_lane: dict[str, PrecomputeTask] = {}
         self._last_seen_at: dict[str, float] = {}
         self._recent_failures: list[dict] = []
+        self._recent_results: list[dict] = []
         self._lock = asyncio.Lock()
         self._wakeup = asyncio.Event()
         self._planner = PrecomputeTaskPlanner()
@@ -685,26 +694,50 @@ class PrecomputeService:
                         visible=task.visible,
                         current_page=task.current_page,
                     )
-            failure = next(
+            result = next(
                 (
                     item
-                    for item in reversed(self._recent_failures)
+                    for item in reversed(self._recent_results)
                     if item.get("cache_key") == task_key or item.get("task_key") == task_key
                 ),
                 None,
             )
-            if failure:
+            if result:
                 return PrecomputeTaskRead(
                     task_key=task_key,
-                    status="error",
-                    lane=failure.get("lane"),
-                    cache_key=failure.get("cache_key"),
-                    task_type=failure.get("task_type"),
-                    last_error=failure.get("error"),
+                    status=result["status"],
+                    lane=result.get("lane"),
+                    cache_key=result.get("cache_key"),
+                    task_type=result.get("task_type"),
+                    last_error=result.get("error"),
                 )
         return PrecomputeTaskRead(task_key=task_key, status="missing")
 
-    async def process_next(self, repository: MarketRepository) -> bool:
+    def _remember_result(self, task: PrecomputeTask, status: str, error: str | None = None) -> None:
+        # Called with the queue lock held; the bounded record distinguishes a
+        # completed task from an unknown key or a lost in-memory task.
+        result = {
+            "task_key": task.dedupe_key,
+            "cache_key": task.cache_key,
+            "task_type": task.task_type,
+            "lane": task.lane,
+            "status": status,
+            "error": error,
+            "ts": datetime.now(timezone.utc).isoformat(),
+        }
+        self._recent_results.append(result)
+        del self._recent_results[:-MAX_RECENT_TASK_RESULTS]
+        if status == "error":
+            self._recent_failures.append(result)
+            del self._recent_failures[:-MAX_RECENT_TASK_RESULTS]
+
+    async def process_next(
+        self,
+        repository: MarketRepository | None,
+        *,
+        run_task: Callable[[PrecomputeTask], Awaitable[None]] | None = None,
+        save_failure: Callable[[PrecomputeTask, str], Awaitable[None]] | None = None,
+    ) -> bool:
         if not settings.precompute_enabled or not self._cpu_is_idle():
             return False
         now = time.monotonic()
@@ -721,23 +754,29 @@ class PrecomputeService:
             self._queued.pop(task.dedupe_key, None)
             self._running_by_lane[task.lane] = task
         try:
-            await self._execute_task(repository, task)
+            if run_task is None:
+                if repository is None:
+                    raise ValueError("precompute_repository_required")
+                await self._execute_task(repository, task)
+            else:
+                await run_task(task)
+            async with self._lock:
+                self._remember_result(task, "completed")
             return True
+        except asyncio.CancelledError:
+            # A cancelled or timed-out task must be retryable and observable.
+            async with self._lock:
+                self._last_seen_at.pop(task.dedupe_key, None)
+                self._remember_result(task, "error", "precompute_cancelled")
+            raise
         except Exception as exc:  # pragma: no cover
             logger.exception("precompute task failed for %s: %s", task.cache_key, exc)
-            with contextlib.suppress(Exception):
-                await repository.session.rollback()
+            if repository is not None:
+                with contextlib.suppress(Exception):
+                    await repository.session.rollback()
             error_text = str(exc)
-            self._recent_failures.append(
-                {
-                    "task_key": task.dedupe_key,
-                    "cache_key": task.cache_key,
-                    "task_type": task.task_type,
-                    "lane": task.lane,
-                    "error": error_text,
-                    "ts": datetime.now(timezone.utc).isoformat(),
-                }
-            )
+            async with self._lock:
+                self._remember_result(task, "error", error_text)
             if "database is locked" in error_text.lower() and task.attempt_count < 2:
                 task.attempt_count += 1
                 task.score -= PRIORITY_WEIGHTS["retry_penalty_per_attempt"] * task.attempt_count
@@ -749,29 +788,10 @@ class PrecomputeService:
                     self._wakeup.set()
                 return False
             try:
-                await repository.upsert_page_snapshot_cache(
-                    cache_key=task.cache_key,
-                    page_type=task.page_type,
-                    instrument_id=task.instrument_id,
-                    timeframe=task.timeframe,
-                    payload_json={},
-                    status="error",
-                    cache_state="error",
-                    snapshot_at=datetime.now(timezone.utc),
-                    expires_at=expires_at_for_page(
-                        task.page_type,
-                        datetime.now(timezone.utc),
-                        timeframe=task.timeframe,
-                    ),
-                    source_updated_at=None,
-                    source_version=CACHE_SOURCE_VERSION,
-                    last_error=error_text,
-                    meta_json={
-                        "reason": task.reason or "",
-                        "view_window": task.view_window,
-                        "lane": task.lane,
-                    },
-                )
+                if save_failure is not None:
+                    await save_failure(task, error_text)
+                elif repository is not None:
+                    await self._save_failure_snapshot(repository, task, error_text)
             except Exception as write_error:
                 logger.warning(
                     "precompute error-state write failed for %s: %s",
@@ -785,6 +805,34 @@ class PrecomputeService:
                 self._running_by_lane.pop(task.lane, None)
                 if self._queue:
                     self._wakeup.set()
+
+    async def _save_failure_snapshot(
+        self, repository: MarketRepository, task: PrecomputeTask, error_text: str
+    ) -> None:
+        existing = await repository.get_page_snapshot_cache(task.cache_key)
+        if existing is not None and existing.payload_json and existing.status == "ready":
+            # A failed refresh is availability evidence. Preserve the last snapshot.
+            return
+        now = datetime.now(timezone.utc)
+        await repository.upsert_page_snapshot_cache(
+            cache_key=task.cache_key,
+            page_type=task.page_type,
+            instrument_id=task.instrument_id,
+            timeframe=task.timeframe,
+            payload_json={},
+            status="error",
+            cache_state="error",
+            snapshot_at=now,
+            expires_at=expires_at_for_page(task.page_type, now, timeframe=task.timeframe),
+            source_updated_at=None,
+            source_version=CACHE_SOURCE_VERSION,
+            last_error=error_text,
+            meta_json={
+                "reason": task.reason or "",
+                "view_window": task.view_window,
+                "lane": task.lane,
+            },
+        )
 
     async def wait_for_work(self, timeout_seconds: float) -> bool:
         async with self._lock:
@@ -817,6 +865,11 @@ class PrecomputeService:
         bypass_recent_dedupe = (
             task.task_type == "strategy_unified"
             and task.reason == "startup_strategy_snapshot_finalize"
+        ) or (
+            # A malformed published row is new evidence of a failed repair.
+            # Active/queued work was deduped above; a completed old task must
+            # not masquerade as a fresh repair of this row.
+            task.task_type == "strategy" and task.reason == "bundle_shape_guard"
         )
         if (
             not bypass_recent_dedupe
@@ -829,7 +882,15 @@ class PrecomputeService:
         self._queue.sort(key=lambda item: (-item.score, item.created_at))
         return "accepted"
 
-    async def _execute_task(self, repository: MarketRepository, task: PrecomputeTask) -> None:
+    async def _execute_task(
+        self,
+        repository: MarketRepository | None,
+        task: PrecomputeTask,
+        *,
+        analysis_inputs: PreparedAnalysisInputs | None = None,
+        alert_inputs: PreparedCandleRefresh | None = None,
+        structure_inputs: PreparedCandleRefresh | None = None,
+    ) -> None:
         if task.page_type == "analysis" and task.instrument_id and task.timeframe:
             service = AnalysisBundleService(repository)
             if task.reason in {"startup_critical_snapshot", "daily_first_page_access"}:
@@ -840,12 +901,16 @@ class PrecomputeService:
                 )
                 if existing.cache_state == "fresh" and existing.freshness_state == "fresh":
                     return
+            kwargs = {"prepared_inputs": analysis_inputs} if analysis_inputs is not None else {}
             await service.refresh_bundle(
-                task.instrument_id, task.timeframe, task.view_window or "default"
+                task.instrument_id, task.timeframe, task.view_window or "default", **kwargs
             )
             return
         if task.page_type == "alerts" and task.instrument_id and task.timeframe:
-            await AlertsBundleService(repository).refresh_bundle(task.instrument_id, task.timeframe)
+            kwargs = {"prepared_inputs": alert_inputs} if alert_inputs is not None else {}
+            await AlertsBundleService(repository).refresh_bundle(
+                task.instrument_id, task.timeframe, **kwargs
+            )
             return
         if task.page_type == "monitoring" and task.instrument_id and task.timeframe:
             await MonitoringDashboardService(repository).refresh_bundle(
@@ -877,6 +942,9 @@ class PrecomputeService:
             )
             return
         if task.page_type == "strategy_unified" and task.instrument_id:
+            from app.services.strategy_unified.publication import (
+                ensure_degraded_does_not_replace_lkg,
+            )
             from app.services.strategy_unified.unified_service import UnifiedStrategyService
 
             started = time.perf_counter()
@@ -884,6 +952,7 @@ class PrecomputeService:
                 task.instrument_id,
                 force=task.reason != "strategy_bundle_published",
             )
+            await ensure_degraded_does_not_replace_lkg(repository, task.cache_key, payload)
             now = datetime.now(timezone.utc)
             await repository.upsert_page_snapshot_cache(
                 cache_key=task.cache_key,
@@ -915,17 +984,16 @@ class PrecomputeService:
                 )
                 if existing.cache_state == "fresh" and existing.freshness_state == "fresh":
                     return
-            await service.refresh_snapshot(
-                task.instrument_id,
-                task.timeframe,
-                include_geometry=True,
-                include_diagnostics=True,
-            )
+            # One provider read / detector pass publishes both the requested
+            # and default cache keys. refresh_snapshot + persist_bundle_cache
+            # used to run the same expensive pipeline twice per task.
+            kwargs = {"prepared_inputs": structure_inputs} if structure_inputs is not None else {}
             await service.persist_bundle_cache(
                 task.instrument_id,
                 task.timeframe,
                 include_geometry=True,
                 candles_limit=220,
+                **kwargs,
             )
             return
         if task.page_type == "market_context" and task.instrument_id and task.timeframe:

@@ -1,0 +1,25 @@
+{
+  "indexes": {
+    "ix_execution_fill_account_known": "CREATE INDEX ix_execution_fill_account_known ON execution_fill_facts (tenant_id, account_id, known_at, fact_id)"
+  },
+  "tables": {
+    "execution_fill_evidence": "\nCREATE TABLE execution_fill_evidence (\n\tfact_id VARCHAR NOT NULL, \n\tdocument_sha256 VARCHAR(64) NOT NULL, \n\trow_reference VARCHAR NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\tPRIMARY KEY (fact_id, document_sha256, row_reference), \n\tFOREIGN KEY(fact_id) REFERENCES execution_fill_facts (fact_id)\n)\n\n",
+    "execution_fill_facts": "\nCREATE TABLE execution_fill_facts (\n\tsequence INTEGER NOT NULL, \n\tfact_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tsource VARCHAR NOT NULL, \n\tfill_id VARCHAR NOT NULL, \n\tspec_id VARCHAR NOT NULL, \n\texecuted_at DATETIME NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\tsigned_quantity VARCHAR(96) NOT NULL, \n\tprice VARCHAR(96) NOT NULL, \n\teconomic_hash VARCHAR(64) NOT NULL, \n\tpayload JSON NOT NULL, \n\tPRIMARY KEY (sequence), \n\tCONSTRAINT uq_execution_source_account_fill UNIQUE (source, account_id, fill_id), \n\tFOREIGN KEY(tenant_id, spec_id) REFERENCES execution_specification_facts (tenant_id, spec_id), \n\tUNIQUE (fact_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tFOREIGN KEY(account_id) REFERENCES accounts (account_id)\n)\n\n",
+    "execution_import_receipts": "\nCREATE TABLE execution_import_receipts (\n\ttenant_id VARCHAR NOT NULL, \n\trequest_id VARCHAR NOT NULL, \n\trequest_hash VARCHAR(64) NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\trequest_payload JSON NOT NULL, \n\tresult_payload JSON NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\tPRIMARY KEY (tenant_id, request_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id)\n)\n\n",
+    "execution_schema_migrations": "CREATE TABLE execution_schema_migrations (\n    version TEXT NOT NULL PRIMARY KEY,\n    resource_sha256 TEXT NOT NULL,\n    applied_at_ms INTEGER NOT NULL\n)",
+    "execution_specification_facts": "\nCREATE TABLE execution_specification_facts (\n\ttenant_id VARCHAR NOT NULL, \n\tspec_id VARCHAR NOT NULL, \n\tbody_hash VARCHAR(64) NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\tpayload JSON NOT NULL, \n\tPRIMARY KEY (tenant_id, spec_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id)\n)\n\n"
+  },
+  "triggers": {
+    "execution_fill_evidence_no_delete": "CREATE TRIGGER execution_fill_evidence_no_delete BEFORE DELETE ON execution_fill_evidence BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_fill_evidence_no_update": "CREATE TRIGGER execution_fill_evidence_no_update BEFORE UPDATE ON execution_fill_evidence BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_fill_facts_no_delete": "CREATE TRIGGER execution_fill_facts_no_delete BEFORE DELETE ON execution_fill_facts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_fill_facts_no_update": "CREATE TRIGGER execution_fill_facts_no_update BEFORE UPDATE ON execution_fill_facts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_import_receipts_no_delete": "CREATE TRIGGER execution_import_receipts_no_delete BEFORE DELETE ON execution_import_receipts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_import_receipts_no_update": "CREATE TRIGGER execution_import_receipts_no_update BEFORE UPDATE ON execution_import_receipts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_schema_migrations_no_delete": "CREATE TRIGGER execution_schema_migrations_no_delete BEFORE DELETE ON execution_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_schema_migrations_no_update": "CREATE TRIGGER execution_schema_migrations_no_update BEFORE UPDATE ON execution_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_specification_facts_no_delete": "CREATE TRIGGER execution_specification_facts_no_delete BEFORE DELETE ON execution_specification_facts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END",
+    "execution_specification_facts_no_update": "CREATE TRIGGER execution_specification_facts_no_update BEFORE UPDATE ON execution_specification_facts BEGIN SELECT RAISE(ABORT, 'execution_facts_append_only'); END"
+  },
+  "version": "execution-journal-20261024-v1"
+}

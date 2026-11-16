@@ -68,4 +68,4 @@ __all__ = [
     "TranslationTextCache",
     "VolatilityFeatureObservation",
     "VolatilityResearchSnapshot",
-] 
+]

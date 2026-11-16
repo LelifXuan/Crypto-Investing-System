@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from fastapi import HTTPException, status
 
-from app.cache.market_cache import market_cache
+from app.cache.market_cache import LIVE_MARK_MAX_AGE_SECONDS, market_cache
 from app.cache.shared_query_cache import shared_query_cache
 from app.core.config import settings
 from app.db.models.instrument import Instrument
@@ -18,10 +20,7 @@ from app.services.eventing import EventPublisher
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
-# Fast-path cutoff for returning the in-memory WS mark directly. Mirrored in
-# app.cache.market_cache.LIVE_MARK_MAX_AGE_SECONDS — keep the two values in
-# lockstep so the cache and the service agree on what "fresh" means.
-LIVE_MARK_MAX_AGE_SECONDS = 15
+# Quote freshness cutoff is owned by market_cache and shared by both read paths.
 # Anything older than this from the WS cache is treated as a stale residue
 # (the websocket disconnected and no replacement has arrived yet). It must
 # NOT participate in the last-known-good merge — otherwise a 6-day-old
@@ -215,31 +214,49 @@ class MarketService:
         from_ts: int | None = None,
         to_ts: int | None = None,
         persist: bool = True,
+        use_shared_cache: bool = True,
     ) -> list[MarketCandle]:
-        cache_key = (
-            f"candles:{instrument_id}:{timeframe}:{price_kind}:{limit}:"
-            f"{from_ts or '-'}:{to_ts or '-'}"
+        # Resolve while the caller's session is still owned by the caller;
+        # a coalesced network task must not borrow that session after the
+        # creating request is cancelled.
+        instrument = await self._require_instrument(instrument_id)
+        reference = self.resolve_gate_reference(instrument)
+        resolved_instrument_id = instrument.instrument_id
+        endpoint = str(getattr(self.gate_client, "base_url", ""))
+        endpoint_hash = hashlib.sha256(endpoint.encode()).hexdigest()
+        cache_key = "candles:" + json.dumps(
+            [
+                resolved_instrument_id,
+                timeframe,
+                price_kind,
+                limit,
+                from_ts,
+                to_ts,
+                reference.product_type,
+                reference.symbol,
+                reference.settle,
+                endpoint_hash,
+            ],
+            separators=(",", ":"),
         )
 
         async def producer() -> list[dict]:
-            instrument = await self._require_instrument(instrument_id)
-            ref = self.resolve_gate_reference(instrument)
-            if ref.product_type == "spot":
+            if reference.product_type == "spot":
                 remote = await self.gate_client.get_spot_candles(
-                    currency_pair=ref.symbol,
+                    currency_pair=reference.symbol,
                     interval=timeframe,
                     limit=limit,
                     from_ts=from_ts,
                     to_ts=to_ts,
                 )
             else:
-                contract = ref.symbol
+                contract = reference.symbol
                 if price_kind == "mark":
                     contract = f"mark_{contract}"
                 elif price_kind == "index":
                     contract = f"index_{contract}"
                 remote = await self.gate_client.get_futures_candles(
-                    settle=ref.settle or settings.gateio_default_settle,
+                    settle=reference.settle or settings.gateio_default_settle,
                     contract=contract,
                     interval=timeframe,
                     limit=limit,
@@ -248,7 +265,7 @@ class MarketService:
                 )
             return [
                 {
-                    "instrument_id": instrument.instrument_id,
+                    "instrument_id": resolved_instrument_id,
                     "timeframe": timeframe,
                     "ts_open": item.ts_open,
                     "open": item.open,
@@ -263,11 +280,16 @@ class MarketService:
                 for item in remote
             ]
 
-        candle_rows = await shared_query_cache.get_or_set(
-            cache_key,
-            settings.shared_query_cache_seconds,
-            producer,
-        )
+        if use_shared_cache:
+            candle_rows = await shared_query_cache.get_or_set(
+                cache_key,
+                settings.shared_query_cache_seconds,
+                producer,
+            )
+        else:
+            # A caller doing an optimistic publication must not retry with
+            # a cached response fetched before a concurrent candle update.
+            candle_rows = await producer()
         candles = [MarketCandle(**row) for row in candle_rows]
         if not persist:
             return candles

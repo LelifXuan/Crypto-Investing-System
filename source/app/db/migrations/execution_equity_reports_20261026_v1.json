@@ -1,0 +1,22 @@
+{
+  "version": "execution-equity-reports-20261026-v1",
+  "tables": {
+    "execution_equity_report_facts": "CREATE TABLE execution_equity_report_facts (\n\tsequence INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \n\treport_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tclient_report_id VARCHAR NOT NULL, \n\tformula_version VARCHAR NOT NULL, \n\tperiod_start DATETIME NOT NULL, \n\tperiod_end DATETIME NOT NULL, \n\tknown_as_of DATETIME NOT NULL, \n\tpublished_at DATETIME NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\torigin_request_id VARCHAR NOT NULL, \n\teconomic_hash VARCHAR(64) NOT NULL, \n\tinput_hash VARCHAR(64) NOT NULL, \n\tresult_hash VARCHAR(64) NOT NULL, \n\tcapture_payload JSON NOT NULL, \n\tresult_payload JSON NOT NULL, \n\tCONSTRAINT ck_equity_report_period CHECK (period_end>period_start), \n\tCONSTRAINT ck_equity_report_clocks CHECK (known_as_of>=period_end AND published_at>=known_as_of), \n\tCONSTRAINT uq_equity_report_identity UNIQUE (account_id, client_report_id), \n\tUNIQUE (report_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tFOREIGN KEY(account_id) REFERENCES accounts (account_id)\n)",
+    "execution_equity_report_imports": "CREATE TABLE execution_equity_report_imports (\n\ttenant_id VARCHAR NOT NULL, \n\trequest_id VARCHAR NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\trequest_hash VARCHAR(64) NOT NULL, \n\tresult_hash VARCHAR(64) NOT NULL, \n\taccepted_at DATETIME NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\trequest_payload JSON NOT NULL, \n\tresult_payload JSON NOT NULL, \n\tPRIMARY KEY (tenant_id, request_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tFOREIGN KEY(account_id) REFERENCES accounts (account_id)\n)",
+    "execution_equity_report_amounts": "CREATE TABLE execution_equity_report_amounts (\n\treport_id VARCHAR NOT NULL, \n\tamount_path VARCHAR NOT NULL, \n\tnumerator VARCHAR(1024) NOT NULL, \n\tdenominator VARCHAR(1024) NOT NULL, \n\tdecimal VARCHAR(2048) NOT NULL, \n\tPRIMARY KEY (report_id, amount_path), \n\tFOREIGN KEY(report_id) REFERENCES execution_equity_report_facts (report_id)\n)",
+    "execution_equity_report_schema_migrations": "CREATE TABLE execution_equity_report_schema_migrations (version TEXT PRIMARY KEY, resource_sha256 TEXT NOT NULL, applied_at_epoch_ms INTEGER NOT NULL)"
+  },
+  "indexes": {
+    "ix_equity_report_account": "CREATE INDEX ix_equity_report_account ON execution_equity_report_facts (tenant_id, account_id, sequence)"
+  },
+  "triggers": {
+    "execution_equity_report_facts_no_update": "CREATE TRIGGER execution_equity_report_facts_no_update BEFORE UPDATE ON execution_equity_report_facts BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_facts_no_delete": "CREATE TRIGGER execution_equity_report_facts_no_delete BEFORE DELETE ON execution_equity_report_facts BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_imports_no_update": "CREATE TRIGGER execution_equity_report_imports_no_update BEFORE UPDATE ON execution_equity_report_imports BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_imports_no_delete": "CREATE TRIGGER execution_equity_report_imports_no_delete BEFORE DELETE ON execution_equity_report_imports BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_amounts_no_update": "CREATE TRIGGER execution_equity_report_amounts_no_update BEFORE UPDATE ON execution_equity_report_amounts BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_amounts_no_delete": "CREATE TRIGGER execution_equity_report_amounts_no_delete BEFORE DELETE ON execution_equity_report_amounts BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_schema_migrations_no_update": "CREATE TRIGGER execution_equity_report_schema_migrations_no_update BEFORE UPDATE ON execution_equity_report_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END",
+    "execution_equity_report_schema_migrations_no_delete": "CREATE TRIGGER execution_equity_report_schema_migrations_no_delete BEFORE DELETE ON execution_equity_report_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_equity_report_append_only'); END"
+  }
+}

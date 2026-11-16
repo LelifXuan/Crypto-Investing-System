@@ -9,13 +9,14 @@ from app.core.config import settings
 from app.core.db import db_manager
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import PrecomputeHintRequest
-from app.services.precompute import precompute_service
+from app.services.analysis_bundle import AnalysisBundleService
+from app.services.market_candle_refresh import prepare_candle_refresh
+from app.services.precompute import PrecomputeTask, precompute_service
 from app.services.storage_maintenance import StorageMaintenanceService
 
 logger = logging.getLogger(__name__)
 
-# §九.4：单任务写锁跨度上界。合法长任务（strategy unified / 多周期分析）
-# 实测 10-60s；180s 覆盖重试退避型的慢采集，同时保证锁必然释放。
+# Bound a task even when its upstream source does not return.
 PRECOMPUTE_TASK_TIMEOUT_SECONDS = 180
 
 # Periodic cache refresh: these page × candidate × timeframe combos are
@@ -72,8 +73,82 @@ class PrecomputeWorker:
         self._task = None
         self._scan_task = None
 
+    async def _run_task(self, task: PrecomputeTask) -> None:
+        if task.page_type == "btc_derivatives":
+            # The collector waits on network and publishes through its own writer.
+            await precompute_service._execute_task(None, task)
+            return
+        if task.page_type == "analysis" and task.instrument_id and task.timeframe:
+            async with db_manager.session() as session:
+                service = AnalysisBundleService(MarketRepository(session))
+                if task.reason in {"startup_critical_snapshot", "daily_first_page_access"}:
+                    existing = await service.get_bundle(
+                        task.instrument_id, task.timeframe, task.view_window or "default"
+                    )
+                    if existing.cache_state == "fresh" and existing.freshness_state == "fresh":
+                        return
+                prepared = await service.prepare_inputs(
+                    task.instrument_id, task.timeframe, task.view_window or "default"
+                )
+            async with db_manager.writer_session() as session:
+                await precompute_service._execute_task(
+                    MarketRepository(session), task, analysis_inputs=prepared
+                )
+            return
+        if task.page_type == "alerts" and task.instrument_id and task.timeframe:
+            async with db_manager.session() as session:
+                prepared = await prepare_candle_refresh(
+                    MarketRepository(session), task.instrument_id, task.timeframe, 220
+                )
+            async with db_manager.writer_session() as session:
+                await precompute_service._execute_task(
+                    MarketRepository(session), task, alert_inputs=prepared
+                )
+            logger.info(
+                "alerts precompute published instrument=%s timeframe=%s",
+                task.instrument_id,
+                task.timeframe,
+            )
+            return
+        if task.page_type == "structure" and task.instrument_id and task.timeframe:
+            async with db_manager.session() as session:
+                repository = MarketRepository(session)
+                if task.reason in {"startup_critical_snapshot", "daily_first_page_access"}:
+                    from app.services.structure import StructureSnapshotService
+
+                    existing = await StructureSnapshotService(repository).get_bundle(
+                        task.instrument_id, task.timeframe, include_geometry=True, candles_limit=220
+                    )
+                    if existing.cache_state == "fresh" and existing.freshness_state == "fresh":
+                        return
+                prepared = await prepare_candle_refresh(
+                    repository, task.instrument_id, task.timeframe, 221
+                )
+            async with db_manager.writer_session() as session:
+                await precompute_service._execute_task(
+                    MarketRepository(session), task, structure_inputs=prepared
+                )
+            logger.info(
+                "structure precompute completed instrument=%s timeframe=%s",
+                task.instrument_id,
+                task.timeframe,
+            )
+            return
+        async with db_manager.writer_session() as session:
+            await precompute_service._execute_task(MarketRepository(session), task)
+
+    async def _save_failure(self, task: PrecomputeTask, error_text: str) -> None:
+        # The failed task's transaction is already rolled back and closed.
+        async with db_manager.writer_session() as session:
+            await precompute_service._save_failure_snapshot(
+                MarketRepository(session), task, error_text
+            )
+
     async def _run_loop(self) -> None:
         next_maintenance_at = 0.0
+        # Reference pages still enqueue explicit jobs. Desktop light must not
+        # manufacture unrelated background work ahead of the research queue.
+        automatic_legacy_refresh = settings.worker_profile.lower() != "desktop_light"
         fast_interval = max(600, settings.cache_refresh_scan_seconds * 5)
         medium_interval = max(1800, settings.cache_refresh_scan_seconds * 15)
         slow_interval = max(7200, settings.cache_refresh_scan_seconds * 60)
@@ -83,27 +158,22 @@ class PrecomputeWorker:
         while not self._stopping.is_set():
             processed = False
             try:
+                try:
+                    processed = await asyncio.wait_for(
+                        precompute_service.process_next(
+                            None, run_task=self._run_task, save_failure=self._save_failure
+                        ),
+                        timeout=PRECOMPUTE_TASK_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "precompute task exceeded %ss; writer session released",
+                        PRECOMPUTE_TASK_TIMEOUT_SECONDS,
+                    )
                 async with db_manager.writer_session() as session:
                     repository = MarketRepository(session)
 
-                    # 1. Process user-requested / stale-detected precompute hints
-                    # 2026-10-11（翻译提效批）：§九.4 锁跨度上界——单个任务
-                    # （如 BTC 衍生品采集含多源重试退避）可能跑数分钟，此前
-                    # writer session 全程持有，翻译/事件/策略写入全局饿死。
-                    # wait_for 超时强制取消并释放写锁；被取消的任务靠页面
-                    # hint / 周期刷新重新入队。
-                    try:
-                        processed = await asyncio.wait_for(
-                            precompute_service.process_next(repository),
-                            timeout=PRECOMPUTE_TASK_TIMEOUT_SECONDS,
-                        )
-                    except asyncio.TimeoutError:
-                        logger.warning(
-                            "precompute task exceeded %ss; writer session released",
-                            PRECOMPUTE_TASK_TIMEOUT_SECONDS,
-                        )
-
-                    # 2. Storage maintenance (every 900s)
+                    # Storage maintenance (every 900s)
                     if time.monotonic() >= next_maintenance_at:
                         from app.services.btc_derivatives.live_service import (
                             btc_derivatives_live_service,
@@ -117,17 +187,20 @@ class PrecomputeWorker:
                     # 3. Periodic cache refresh — two cadences:
                     #    Short-horizon inputs: every 10 minutes by default.
                     #    4h/daily inputs: every two hours by default.
-                    if time.monotonic() >= next_cache_refresh_fast_at:
+                    if automatic_legacy_refresh and time.monotonic() >= next_cache_refresh_fast_at:
                         await self._enqueue_periodic_refresh(
                             repository, _PERIODIC_REFRESH_PLAN_FAST
                         )
                         next_cache_refresh_fast_at = time.monotonic() + fast_interval
-                    if time.monotonic() >= next_cache_refresh_medium_at:
+                    if (
+                        automatic_legacy_refresh
+                        and time.monotonic() >= next_cache_refresh_medium_at
+                    ):
                         await self._enqueue_periodic_refresh(
                             repository, _PERIODIC_REFRESH_PLAN_MEDIUM
                         )
                         next_cache_refresh_medium_at = time.monotonic() + medium_interval
-                    if time.monotonic() >= next_cache_refresh_slow_at:
+                    if automatic_legacy_refresh and time.monotonic() >= next_cache_refresh_slow_at:
                         await self._enqueue_periodic_refresh(
                             repository, _PERIODIC_REFRESH_PLAN_SLOW, include_global=True
                         )
@@ -166,6 +239,7 @@ class PrecomputeWorker:
             strategy_scan_cache_key,
         )
         from app.services.strategy_unified.opportunity_scanner import (
+            SCAN_INSTRUMENT_IDS,
             OpportunityScanner,
             scan_inputs_newer_than_scan,
         )
@@ -178,7 +252,9 @@ class PrecomputeWorker:
             if status == "fresh" and not await scan_inputs_newer_than_scan(repository, cache):
                 return
             instruments = await repository.list_instruments()
-            instrument_ids = [i.instrument_id for i in instruments if i.instrument_id]
+            instrument_ids = [
+                i.instrument_id for i in instruments if i.instrument_id in SCAN_INSTRUMENT_IDS
+            ]
             if not instrument_ids:
                 return
             instrument_codes = {}

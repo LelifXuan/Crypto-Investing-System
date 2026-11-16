@@ -85,16 +85,52 @@ async def _enqueue_strategy_critical_warmup(
         )
 
 
+async def _enqueue_research_startup_warmup() -> None:
+    """Share the visible research queue; never prewarm legacy pages by default."""
+    if not settings.research_external_reads_enabled:
+        return
+    # The landing page owns macro context, independently of any BTC strategy.
+    await precompute_service.enqueue_hint(
+        PrecomputeHintRequest(
+            current_page="macro",
+            candidates=["macro"],
+            reason="startup_macro_home",
+            visible=True,
+            priority=2,
+        )
+    )
+    from app.api.v1.endpoints.research import get_research_workbench
+    from app.schemas.research import ResearchSeries
+    from app.services.research_workbench import ASSETS, TIMEFRAMES
+
+    workbench = get_research_workbench()
+    for asset in ASSETS:
+        for timeframe in TIMEFRAMES:
+            workbench.refresh(ResearchSeries(asset=asset, product="SPOT", timeframe=timeframe))
+    logger.info("research startup warmup: queued 8 canonical SPOT series with shared dedupe")
+
+
 def _should_start_worker(name: str) -> bool:
+    if name == "research_coinglass" and (
+        not settings.research_external_reads_enabled
+        or not settings.research_coinglass_worker_enabled
+        or not settings.coinglass_api_key.get_secret_value().strip()
+    ):
+        return False
+    if name == "research_public" and (
+        not settings.research_external_reads_enabled or not settings.research_public_worker_enabled
+    ):
+        return False
     profile = settings.worker_profile.lower()
     if profile in {"none", "off", "disabled"}:
         return False
     if profile == "desktop_light":
         enabled = {
-            "indicator_monitor",
             "precompute",
             "market_event_translation",
             "market_events_feed",
+            "research_public",
+            "research_coinglass",
         }
         return name in enabled
     if profile == "desktop_full":
@@ -105,12 +141,22 @@ def _should_start_worker(name: str) -> bool:
             "market_events_feed",
             "market_event_translation",
             "precompute",
+            "research_public",
+            "research_coinglass",
         }
         return name in enabled
     return True
 
 
 def _load_worker(name: str):
+    if name == "research_coinglass":
+        from app.workers.research_coinglass import research_coinglass_worker
+
+        return research_coinglass_worker
+    if name == "research_public":
+        from app.workers.research_public import research_public_worker
+
+        return research_public_worker
     if name == "event_bus":
         from app.events.bus import event_bus_worker
 
@@ -143,6 +189,7 @@ async def lifespan(app: FastAPI):
     warmup_task: asyncio.Task | None = None
     warmup_instrument_ids: list[str] | None = None
     cold_source_start = False
+    research_first = settings.worker_profile.lower() == "desktop_light"
     bootstrap_runtime_environment()
     init_network()
     await db_manager.connect()
@@ -185,6 +232,8 @@ async def lifespan(app: FastAPI):
                 )
             )
     worker_names = [
+        ("research_public", "research_public"),
+        ("research_coinglass", "research_coinglass"),
         ("event_bus", "event_bus"),
         ("market_stream", "market_stream"),
         ("indicator_monitor", "indicator_monitor"),
@@ -193,8 +242,8 @@ async def lifespan(app: FastAPI):
         ("precompute", "precompute"),
     ]
 
-    async def start_workers() -> None:
-        for profile_key, worker_name in worker_names:
+    async def start_workers(names=worker_names) -> None:
+        for profile_key, worker_name in names:
             if _should_start_worker(profile_key):
                 try:
                     await _load_worker(profile_key).start()
@@ -208,7 +257,10 @@ async def lifespan(app: FastAPI):
                     settings.worker_profile,
                 )
 
-    if cold_source_start:
+    if cold_source_start and settings.local_bootstrap_warmup_enabled and not research_first:
+        # Public research does not depend on legacy Gate candles or strategy
+        # warmup. Its network and small writer transactions can start now.
+        await start_workers([entry for entry in worker_names if entry[0] == "research_public"])
         logger.info("cold source database detected; deferring workers until source warmup")
     else:
         await start_workers()
@@ -218,7 +270,16 @@ async def lifespan(app: FastAPI):
         sum(1 for k, _ in worker_names if _should_start_worker(k)),
         bool(warmup_instrument_ids),
     )
-    if settings.local_auto_bootstrap_enabled and warmup_instrument_ids:
+    if research_first and settings.local_bootstrap_warmup_enabled:
+        warmup_task = asyncio.create_task(
+            _enqueue_research_startup_warmup(), name="startup-research-warmup"
+        )
+    elif (
+        settings.worker_profile.lower() not in {"none", "off", "disabled"}
+        and settings.local_auto_bootstrap_enabled
+        and settings.local_bootstrap_warmup_enabled
+        and warmup_instrument_ids
+    ):
 
         async def run_startup_warmup(instrument_ids: list[str]) -> None:
             await _enqueue_strategy_critical_warmup(
@@ -236,7 +297,9 @@ async def lifespan(app: FastAPI):
                         await warm_local_market_data(
                             MarketRepository(session), target_instrument_id
                         )
-                await start_workers()
+                await start_workers(
+                    [entry for entry in worker_names if entry[0] != "research_public"]
+                )
             else:
                 await asyncio.sleep(45)
             for target_instrument_id in instrument_ids:
@@ -264,6 +327,8 @@ async def lifespan(app: FastAPI):
             with suppress(asyncio.CancelledError):
                 await warmup_task
         for worker_name in (
+            "research_coinglass",
+            "research_public",
             "precompute",
             "market_event_translation",
             "market_events_feed",
@@ -273,6 +338,9 @@ async def lifespan(app: FastAPI):
         ):
             with suppress(Exception):
                 await _load_worker(worker_name).stop()
+        from app.services.refresh_jobs import refresh_job_service
+
+        await refresh_job_service.shutdown()
         await db_manager.disconnect()
 
 

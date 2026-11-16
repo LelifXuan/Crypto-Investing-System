@@ -21,8 +21,15 @@ RANGE_REGIMES = {
     "context_neutral",
 }
 BAD_DATA_STATES = {
-    "missing", "error", "stale", "expired", "updating", "data_unavailable",
-    "data_insufficient", "unavailable", "invalid",
+    "missing",
+    "error",
+    "stale",
+    "expired",
+    "updating",
+    "data_unavailable",
+    "data_insufficient",
+    "unavailable",
+    "invalid",
 }
 
 
@@ -67,8 +74,7 @@ def classify_range(
 
     conflicts: list[str] = []
     has_confirmation = any(
-        value is not None
-        for value in (structure_score, long_score, short_score, composite_score)
+        value is not None for value in (structure_score, long_score, short_score, composite_score)
     )
     if primary == "UP" and evidence_score < -5:
         conflicts.append("价格结构抬升，但综合方向证据偏向下行。")

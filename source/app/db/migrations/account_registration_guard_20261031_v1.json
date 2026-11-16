@@ -1,0 +1,15 @@
+{
+  "version": "account-registration-guard-20261031-v1",
+  "tables": {
+    "account_registration_guard_migrations": "CREATE TABLE account_registration_guard_migrations (version TEXT PRIMARY KEY NOT NULL, resource_sha256 TEXT NOT NULL, applied_at_ms INTEGER NOT NULL)"
+  },
+  "indexes": {},
+  "triggers": {
+    "account_registration_guard_no_update": "CREATE TRIGGER account_registration_guard_no_update BEFORE UPDATE ON event_store WHEN OLD.event_type = 'execution.account.registered.v1' OR NEW.event_type = 'execution.account.registered.v1' OR OLD.event_id LIKE 'execution-registration:%' OR NEW.event_id LIKE 'execution-registration:%' BEGIN SELECT RAISE(ABORT, 'account_registration_append_only'); END",
+    "account_registration_guard_no_delete": "CREATE TRIGGER account_registration_guard_no_delete BEFORE DELETE ON event_store WHEN OLD.event_type = 'execution.account.registered.v1' OR OLD.event_id LIKE 'execution-registration:%' BEGIN SELECT RAISE(ABORT, 'account_registration_append_only'); END",
+    "account_registration_guard_no_replace": "CREATE TRIGGER account_registration_guard_no_replace BEFORE INSERT ON event_store WHEN EXISTS (SELECT 1 FROM event_store WHERE event_id = NEW.event_id AND (event_type = 'execution.account.registered.v1' OR event_id LIKE 'execution-registration:%' OR NEW.event_type = 'execution.account.registered.v1' OR NEW.event_id LIKE 'execution-registration:%')) BEGIN SELECT RAISE(ABORT, 'account_registration_append_only'); END",
+    "account_registration_guard_journal_no_update": "CREATE TRIGGER account_registration_guard_journal_no_update BEFORE UPDATE ON account_registration_guard_migrations BEGIN SELECT RAISE(ABORT, 'account_registration_guard_journal_append_only'); END",
+    "account_registration_guard_journal_no_delete": "CREATE TRIGGER account_registration_guard_journal_no_delete BEFORE DELETE ON account_registration_guard_migrations BEGIN SELECT RAISE(ABORT, 'account_registration_guard_journal_append_only'); END",
+    "account_registration_guard_journal_no_replace": "CREATE TRIGGER account_registration_guard_journal_no_replace BEFORE INSERT ON account_registration_guard_migrations WHEN EXISTS (SELECT 1 FROM account_registration_guard_migrations WHERE version = NEW.version) BEGIN SELECT RAISE(ABORT, 'account_registration_guard_journal_append_only'); END"
+  }
+}

@@ -91,9 +91,10 @@ def create_verification_database(source_path: Path, output_path: Path) -> dict[s
     source_uri = f"file:{source_path.as_posix()}?mode=ro"
     copied: dict[str, int] = {}
     try:
-        with closing(sqlite3.connect(source_uri, uri=True)) as source, closing(
-            sqlite3.connect(output_path)
-        ) as destination:
+        with (
+            closing(sqlite3.connect(source_uri, uri=True)) as source,
+            closing(sqlite3.connect(output_path)) as destination,
+        ):
             destination.execute("PRAGMA foreign_keys=OFF")
             copied["instruments"] = _copy_rows(
                 source,

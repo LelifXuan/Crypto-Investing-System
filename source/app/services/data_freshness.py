@@ -6,12 +6,14 @@ from typing import Any
 
 TIMEFRAME_ALIASES = {
     "1M": "30d",
-    "1m": "30d",
     "1mo": "30d",
     "30D": "30d",
 }
 
 TIMEFRAME_SECONDS = {
+    "1m": 60,
+    "5m": 5 * 60,
+    "15m": 15 * 60,
     "1h": 60 * 60,
     "4h": 4 * 60 * 60,
     "1d": 24 * 60 * 60,
@@ -31,19 +33,13 @@ class FreshnessState:
         return {
             "freshness_state": self.freshness_state,
             "expected_closed_bar_ts": (
-                self.expected_closed_bar_ts.isoformat()
-                if self.expected_closed_bar_ts
-                else None
+                self.expected_closed_bar_ts.isoformat() if self.expected_closed_bar_ts else None
             ),
             "latest_cached_bar_ts": (
-                self.latest_cached_bar_ts.isoformat()
-                if self.latest_cached_bar_ts
-                else None
+                self.latest_cached_bar_ts.isoformat() if self.latest_cached_bar_ts else None
             ),
             "next_refresh_after": (
-                self.next_refresh_after.isoformat()
-                if self.next_refresh_after
-                else None
+                self.next_refresh_after.isoformat() if self.next_refresh_after else None
             ),
             "refresh_reason": self.refresh_reason,
         }
@@ -86,22 +82,21 @@ def expected_closed_bar_ts(
     grace_seconds: int = 90,
 ) -> datetime | None:
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    # Apply the grace period before flooring, including when it is longer
+    # than a short candle's duration.
+    eligible = current - timedelta(seconds=grace_seconds)
     tf = normalize_timeframe(timeframe)
     if tf == "30d":
-        boundary = _floor_month(current)
-        previous = (
-            datetime(boundary.year - 1, 12, 1, tzinfo=timezone.utc)
-            if boundary.month == 1
-            else datetime(boundary.year, boundary.month - 1, 1, tzinfo=timezone.utc)
-        )
-        return previous if current < boundary + timedelta(seconds=grace_seconds) else boundary
+        return _floor_month(eligible)
+    if tf == "1w":
+        # Gate's weekly candles close on Monday UTC. A Unix-epoch floor
+        # instead anchors weeks to Thursday and mislabels valid bars stale.
+        day = eligible.replace(hour=0, minute=0, second=0, microsecond=0)
+        return day - timedelta(days=day.weekday())
     seconds = TIMEFRAME_SECONDS.get(tf)
     if seconds is None:
         return None
-    boundary = _floor_fixed_interval(current, seconds)
-    if current < boundary + timedelta(seconds=grace_seconds):
-        return boundary - timedelta(seconds=seconds)
-    return boundary
+    return _floor_fixed_interval(eligible, seconds)
 
 
 def bar_close_freshness(
@@ -125,9 +120,16 @@ def bar_close_freshness(
             next_refresh_after=None,
             refresh_reason="unsupported_timeframe",
         )
-    next_refresh = expected + timedelta(
-        seconds=TIMEFRAME_SECONDS.get(normalize_timeframe(timeframe), 0) or 30 * 24 * 60 * 60
-    )
+    tf = normalize_timeframe(timeframe)
+    if tf == "30d":
+        next_boundary = (
+            datetime(expected.year + 1, 1, 1, tzinfo=timezone.utc)
+            if expected.month == 12
+            else datetime(expected.year, expected.month + 1, 1, tzinfo=timezone.utc)
+        )
+    else:
+        next_boundary = expected + timedelta(seconds=TIMEFRAME_SECONDS[tf])
+    next_refresh = next_boundary + timedelta(seconds=grace_seconds)
     if latest is None:
         return FreshnessState(
             freshness_state="missing",

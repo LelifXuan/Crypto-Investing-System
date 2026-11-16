@@ -114,12 +114,20 @@ async def get_macro_overview(
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ):
+    from app.services.macro.market_quotes import MacroMarketQuotes
+
     repository = MarketRepository(session)
+    market_observations = await MacroMarketQuotes(repository).read()
     cache = await repository.get_page_snapshot_cache(macro_overview_cache_key())
     if cache is not None:
         payload = cache.payload_json.get("overview", cache.payload_json)
-        if cache_status(cache) != "fresh":
-            await precompute_service.enqueue_hint(
+        freshness = cache_status(cache)
+        published_at = cache.snapshot_at
+        if published_at is not None and published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=UTC)
+        receipt = None
+        if freshness != "fresh":
+            receipt = await precompute_service.enqueue_hint(
                 PrecomputeHintRequest(
                     current_page="macro",
                     reason="macro_overview_stale_read",
@@ -128,13 +136,22 @@ async def get_macro_overview(
                     priority=2,
                 )
             )
-        return MacroOverviewResponse.model_validate(payload)
+        return MacroOverviewResponse.model_validate(payload).model_copy(
+            update={
+                "snapshot_at": published_at,
+                "market_observations": market_observations,
+                "freshness_state": "fresh" if freshness == "fresh" else "stale",
+                "refresh_task_key": receipt.queued_keys[0]
+                if receipt and receipt.queued_keys
+                else None,
+            }
+        )
 
     from app.services.macro_overview import MacroOverviewService
 
     started = datetime.now(UTC)
     overview = await MacroOverviewService(repository).build_overview(now=started)
-    await precompute_service.enqueue_hint(
+    receipt = await precompute_service.enqueue_hint(
         PrecomputeHintRequest(
             current_page="macro",
             reason="macro_overview_cold_read",
@@ -143,7 +160,13 @@ async def get_macro_overview(
             priority=2,
         )
     )
-    return overview
+    return overview.model_copy(
+        update={
+            "freshness_state": "missing",
+            "market_observations": market_observations,
+            "refresh_task_key": receipt.queued_keys[0] if receipt.queued_keys else None,
+        }
+    )
 
 
 @indicators_catalog_router.get("/catalog", response_model=list[IndicatorDefinitionRead])
@@ -213,7 +236,11 @@ async def get_monitoring_dashboard(
     )
 
 
-@router.post("/monitoring/dashboard/refresh", response_model=MonitoringDashboardRead)
+@router.post(
+    "/monitoring/dashboard/refresh",
+    response_model=MonitoringDashboardRead,
+    responses={503: {"description": "Refresh failed; the published snapshot remains available"}},
+)
 async def refresh_monitoring_dashboard(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str = Query(default="1d"),
@@ -223,13 +250,13 @@ async def refresh_monitoring_dashboard(
     service = MonitoringDashboardService(MarketRepository(session))
     try:
         return await service.refresh_bundle(instrument_id, timeframe)
-    except SQLAlchemyError:
-        await session.rollback()
-        return await service.get_bundle(instrument_id, timeframe, allow_refresh=False)
+    except (TimeoutError, SQLAlchemyError) as error:
+        # Let the dependency roll back and close the failed writer session.
+        raise HTTPException(503, detail="monitoring_refresh_unavailable") from error
 
 
-@indicators_catalog_router.post("/refresh", response_model=MonitoringSyncResponse)
-async def refresh_indicators(
+@indicators_catalog_router.post("/observations/refresh", response_model=MonitoringSyncResponse)
+async def refresh_indicator_observations(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str | None = Query(default=None),
     payload: IndicatorRefreshRequest | None = Body(default=None),
@@ -332,7 +359,7 @@ async def list_alert_events(
 async def update_alert_event_status(
     alert_event_id: str,
     payload: AlertEventStatusUpdate,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     allowed_statuses = {"open", "acknowledged", "resolved", "suppressed"}
@@ -372,7 +399,10 @@ async def get_divergence_summary(
             instrument_id=instrument_id,
             timeframe=timeframe,
             limit=limit,
+            persist_cache=False,
         )
+    except SQLAlchemyError:
+        raise
     except Exception:
         indicator_matrix = None
     payload = DivergenceService().analyze(
@@ -394,15 +424,40 @@ async def get_alerts_bundle(
     return await AlertsBundleService(MarketRepository(session)).get_bundle(instrument_id, timeframe)
 
 
-@alerts_router.post("/refresh", response_model=AlertsBundleRead)
+@alerts_router.post(
+    "/refresh",
+    response_model=AlertsBundleRead,
+    description="Queue a background refresh and return the previously published snapshot, if any.",
+    responses={503: {"description": "Alert refresh could not be queued"}},
+)
 async def refresh_alerts_bundle(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str = Query(default="1h"),
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
-    return await AlertsBundleService(MarketRepository(session)).refresh_bundle(
-        instrument_id, timeframe
+    bundle = await AlertsBundleService(MarketRepository(session)).get_bundle(
+        instrument_id, timeframe, allow_refresh=False
+    )
+    try:
+        receipt = await precompute_service.enqueue_hint(
+            PrecomputeHintRequest(
+                current_page="alerts",
+                instrument_id=instrument_id,
+                timeframe=timeframe,
+                reason="alerts_manual_refresh",
+                visible=True,
+                candidates=["alerts"],
+                priority=3,
+            )
+        )
+    except Exception as error:
+        raise HTTPException(status_code=503, detail="alerts_refresh_unavailable") from error
+    return bundle.model_copy(
+        update={
+            "refresh_enqueued": receipt.accepted > 0 or receipt.deduped > 0,
+            "refresh_task_key": receipt.queued_keys[0] if receipt.queued_keys else None,
+        }
     )
 
 
@@ -430,7 +485,11 @@ async def list_macro_calendar(
 ):
     async def producer() -> list[dict]:
         items = await MarketRepository(session).list_macro_events(
-            event_key=event_key, status=status, limit=limit
+            # Date-only rows can move back into the upcoming window when their
+            # verified statement time is added. Filter after that projection.
+            event_key=event_key,
+            status=None,
+            limit=500 if status else limit,
         )
         return [
             MacroEventCalendarRead.model_validate(item).model_dump(mode="json") for item in items
@@ -440,17 +499,29 @@ async def list_macro_calendar(
     cached = await shared_query_cache.get_or_set(
         cache_key, settings.macro_calendar_cache_seconds, producer
     )
-    return [MacroEventCalendarRead.model_validate(item) for item in cached]
+    from app.services.macro_calendar_display import calendar_display
+
+    projected = calendar_display(cached)
+    if status:
+        projected = [item for item in projected if item["status"] == status]
+    return [MacroEventCalendarRead.model_validate(item) for item in projected[:limit]]
 
 
-@macro_router.post("/sync", response_model=MonitoringSyncResponse)
+@macro_router.post(
+    "/sync",
+    response_model=MonitoringSyncResponse,
+    responses={503: {"description": "Macro sync failed; the previous snapshot remains available"}},
+)
 async def sync_macro(
     session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     service = IndicatorMonitoringService(MarketRepository(session))
-    await service.seed_defaults()
-    runs = await service.sync_macro()
+    try:
+        await service.seed_defaults()
+        runs = await service.sync_macro()
+    except (TimeoutError, SQLAlchemyError) as error:
+        raise HTTPException(503, detail="macro_sync_unavailable") from error
     await shared_query_cache.invalidate_prefix("monitoring:macro_calendar:")
     await shared_query_cache.invalidate_prefix("monitoring:macro_overview")
     await shared_query_cache.invalidate_prefix("monitoring:observations:")

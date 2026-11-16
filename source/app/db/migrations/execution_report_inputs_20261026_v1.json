@@ -1,0 +1,25 @@
+{
+  "version": "execution-report-inputs-20261026-v1",
+  "tables": {
+    "execution_report_input_facts": "CREATE TABLE execution_report_input_facts (\n\tsequence INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, \n\tfact_id VARCHAR NOT NULL, \n\ttenant_id VARCHAR NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\tsource VARCHAR NOT NULL, \n\tkind VARCHAR NOT NULL, \n\tinput_id VARCHAR NOT NULL, \n\teffective_at DATETIME NOT NULL, \n\tthrough_at DATETIME NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\torigin_request_id VARCHAR NOT NULL, \n\teconomic_hash VARCHAR(64) NOT NULL, \n\tpayload JSON NOT NULL, \n\tCONSTRAINT ck_report_input_kind CHECK (kind IN ('ACCOUNT_DECLARATION','SETTLEMENT_SELECTION','FX_QUOTE','MARK_QUOTE')), \n\tCONSTRAINT ck_report_input_clocks CHECK (through_at>=effective_at), \n\tCONSTRAINT ck_report_input_knowledge CHECK (known_at>=through_at), \n\tCONSTRAINT uq_report_input_identity UNIQUE (source, account_id, kind, input_id), \n\tUNIQUE (fact_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tFOREIGN KEY(account_id) REFERENCES accounts (account_id)\n)",
+    "execution_report_input_imports": "CREATE TABLE execution_report_input_imports (\n\ttenant_id VARCHAR NOT NULL, \n\trequest_id VARCHAR NOT NULL, \n\taccount_id VARCHAR NOT NULL, \n\trequest_hash VARCHAR(64) NOT NULL, \n\tresult_hash VARCHAR(64) NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\trequest_payload JSON NOT NULL, \n\tresult_payload JSON NOT NULL, \n\tPRIMARY KEY (tenant_id, request_id), \n\tFOREIGN KEY(tenant_id) REFERENCES tenants (tenant_id), \n\tFOREIGN KEY(account_id) REFERENCES accounts (account_id)\n)",
+    "execution_report_input_amounts": "CREATE TABLE execution_report_input_amounts (\n\tfact_id VARCHAR NOT NULL, \n\tamount_path VARCHAR NOT NULL, \n\tamount VARCHAR(96) NOT NULL, \n\tPRIMARY KEY (fact_id, amount_path), \n\tFOREIGN KEY(fact_id) REFERENCES execution_report_input_facts (fact_id)\n)",
+    "execution_report_input_evidence": "CREATE TABLE execution_report_input_evidence (\n\tfact_id VARCHAR NOT NULL, \n\tdocument_sha256 VARCHAR(64) NOT NULL, \n\trow_reference VARCHAR NOT NULL, \n\tknown_at DATETIME NOT NULL, \n\trecorded_by VARCHAR NOT NULL, \n\tPRIMARY KEY (fact_id, document_sha256, row_reference), \n\tFOREIGN KEY(fact_id) REFERENCES execution_report_input_facts (fact_id)\n)",
+    "execution_report_input_schema_migrations": "CREATE TABLE execution_report_input_schema_migrations (version TEXT PRIMARY KEY, resource_sha256 TEXT NOT NULL, applied_at_epoch_ms INTEGER NOT NULL)"
+  },
+  "indexes": {
+    "ix_report_input_account_known": "CREATE INDEX ix_report_input_account_known ON execution_report_input_facts (tenant_id, account_id, known_at, sequence)"
+  },
+  "triggers": {
+    "execution_report_input_facts_no_update": "CREATE TRIGGER execution_report_input_facts_no_update BEFORE UPDATE ON execution_report_input_facts BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_facts_no_delete": "CREATE TRIGGER execution_report_input_facts_no_delete BEFORE DELETE ON execution_report_input_facts BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_imports_no_update": "CREATE TRIGGER execution_report_input_imports_no_update BEFORE UPDATE ON execution_report_input_imports BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_imports_no_delete": "CREATE TRIGGER execution_report_input_imports_no_delete BEFORE DELETE ON execution_report_input_imports BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_amounts_no_update": "CREATE TRIGGER execution_report_input_amounts_no_update BEFORE UPDATE ON execution_report_input_amounts BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_amounts_no_delete": "CREATE TRIGGER execution_report_input_amounts_no_delete BEFORE DELETE ON execution_report_input_amounts BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_evidence_no_update": "CREATE TRIGGER execution_report_input_evidence_no_update BEFORE UPDATE ON execution_report_input_evidence BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_evidence_no_delete": "CREATE TRIGGER execution_report_input_evidence_no_delete BEFORE DELETE ON execution_report_input_evidence BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_schema_migrations_no_update": "CREATE TRIGGER execution_report_input_schema_migrations_no_update BEFORE UPDATE ON execution_report_input_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END",
+    "execution_report_input_schema_migrations_no_delete": "CREATE TRIGGER execution_report_input_schema_migrations_no_delete BEFORE DELETE ON execution_report_input_schema_migrations BEGIN SELECT RAISE(ABORT, 'execution_report_input_append_only'); END"
+  }
+}

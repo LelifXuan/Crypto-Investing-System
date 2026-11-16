@@ -99,35 +99,43 @@ class DatabaseManager:
             self._write_lock_holder = (
                 asyncio.current_task().get_name() if asyncio.current_task() else "?"
             )
-            waited = time.monotonic() - acquired_at
-            if waited > 2:  # 2026-10-11: §九.4 观测——写锁等待 >2s 记录等待者与池状态
-                pool_status = ""
-                try:
-                    pool_status = self._engine.pool.status() if self._engine else ""
-                except Exception:
-                    pass
-                logging.getLogger(__name__).warning(
-                    "writer_session: task %s waited %.1fs for write lock; pool=[%s]",
-                    asyncio.current_task().get_name() if asyncio.current_task() else "?",
-                    waited,
-                    pool_status,
-                )
-            session = self.session_factory()
-            self._ambient_writer_session = session
-            self._writer_depth = 1
-            self._writer_owner = current_task
+            session = None
             try:
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
+                waited = time.monotonic() - acquired_at
+                if waited > 2:  # 2026-10-11: §九.4 等锁过久时记录等待者和连接池状态
+                    pool_status = ""
+                    try:
+                        pool_status = self._engine.pool.status() if self._engine else ""
+                    except Exception:
+                        pass
+                    logging.getLogger(__name__).warning(
+                        "writer_session: task %s waited %.1fs for write lock; pool=[%s]",
+                        asyncio.current_task().get_name() if asyncio.current_task() else "?",
+                        waited,
+                        pool_status,
+                    )
+                # Session creation may fail after the lock is acquired. Keep
+                # it inside the cleanup boundary so no stale owner remains.
+                session = self.session_factory()
+                self._ambient_writer_session = session
+                self._writer_depth = 1
+                self._writer_owner = current_task
+                try:
+                    yield session
+                    await session.commit()
+                except BaseException:
+                    # Cancellation must roll back just like ordinary errors.
+                    await session.rollback()
+                    raise
             finally:
-                self._writer_depth = 0
-                self._ambient_writer_session = None
-                self._writer_owner = None
-                self._write_lock_holder = None
-                await session.close()
+                try:
+                    if session is not None:
+                        await session.close()
+                finally:
+                    self._writer_depth = 0
+                    self._ambient_writer_session = None
+                    self._writer_owner = None
+                    self._write_lock_holder = None
 
     async def disconnect(self) -> None:
         if self._engine is not None:

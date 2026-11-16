@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -91,6 +91,24 @@ class Settings(BaseSettings):
     )
 
     market_data_provider: str = Field(default="gateio", alias="MARKET_DATA_PROVIDER")
+    coinglass_api_key: SecretStr = Field(
+        default=SecretStr(""), alias="COINGLASS_API_KEY", repr=False
+    )
+    research_external_reads_enabled: bool = Field(
+        default=True, alias="RESEARCH_EXTERNAL_READS_ENABLED"
+    )
+    research_public_worker_enabled: bool = Field(
+        default=True, alias="RESEARCH_PUBLIC_WORKER_ENABLED"
+    )
+    research_coinglass_worker_enabled: bool = Field(
+        default=True, alias="RESEARCH_COINGLASS_WORKER_ENABLED"
+    )
+    research_archive_max_bytes: int = Field(
+        default=4 * 1024**3, ge=0, alias="RESEARCH_ARCHIVE_MAX_BYTES"
+    )
+    research_archive_min_free_bytes: int = Field(
+        default=2 * 1024**3, ge=0, alias="RESEARCH_ARCHIVE_MIN_FREE_BYTES"
+    )
     market_data_prefer_live: bool = Field(default=False, alias="MARKET_DATA_PREFER_LIVE")
     btc_derivatives_timeout_seconds: int = Field(default=8, alias="BTC_DERIVATIVES_TIMEOUT_SECONDS")
     btc_derivatives_live_enabled: bool = Field(

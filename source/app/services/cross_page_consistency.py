@@ -6,6 +6,7 @@ backend's canonical daily decision, so pages never publish rival verdicts.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -93,6 +94,12 @@ def compare_published_conclusions(
     }
     if not summary or not strategy or not monitor_at or not strategy_at:
         return result
+    # A cache key is not proof that its payload belongs to this instrument.
+    # Missing identity remains compatible with older frozen publications.
+    if strategy.get("instrument_id") not in (None, instrument_id) or node.get(
+        "instrument_id"
+    ) not in (None, instrument_id):
+        return result
     if (
         monitoring_cache_state != "fresh"
         or strategy_cache_state != "fresh"
@@ -101,11 +108,22 @@ def compare_published_conclusions(
         result["status"] = "stale_sources"
         result["message"] = "监控与统一策略快照不同步，暂不作跨页方向结论。"
         return result
+    freshness = str(node.get("freshness") or "").lower()
+    if freshness in {"stale", "usable_stale", "expired"}:
+        result["status"] = "stale_sources"
+        result["message"] = "同周期策略仍使用旧输入，更新完成前保留原有观察。"
+        return result
     if (
         not monitor_direction
         or not strategy_direction
-        or str(node.get("freshness") or "").lower() not in {"fresh", "ready", "live"}
+        or freshness not in {"fresh", "ready", "live"}
     ):
+        return result
+    # WAIT is a completed market judgement when its input is current. It must
+    # not become a missing-data state, nor a lower-timeframe disagreement.
+    if strategy_direction == "WAIT":
+        result["status"] = "unconfirmed"
+        result["message"] = "同周期统一策略已完成判断，当前没有明确交易方向。"
         return result
     if (
         monitor_direction in {"LONG", "SHORT"}
@@ -124,6 +142,8 @@ def compare_published_conclusions(
     if (
         timeframe == "1d"
         and lower_direction in {"LONG", "SHORT"}
+        and str(lower_node.get("freshness") or "").lower() in {"fresh", "ready", "live"}
+        and lower_node.get("instrument_id") in (None, instrument_id)
         and lower_direction != strategy_direction
     ):
         result["status"] = "timeframe_divergence"
@@ -166,7 +186,7 @@ def apply_check_to_monitoring_summary(
         "strategy_snapshot_id": check.get("strategy_snapshot_id"),
     }
     trade = (unified_strategy or {}).get("trade_decision")
-    ready = check.get("status") not in {"unavailable", "stale_sources"}
+    ready = check.get("status") in {"aligned", "conflict", "timeframe_divergence", "unconfirmed"}
     if isinstance(trade, Mapping) and ready:
         result["trade_decision"] = dict(trade)
     canonical = check.get("strategy_direction") if ready else None
@@ -177,24 +197,36 @@ def apply_check_to_monitoring_summary(
     )
     result["canonical_timeframe"] = check.get("timeframe")
     result["canonical_timeframe_label"] = timeframe_label
-    if canonical not in {"LONG", "SHORT"}:
+    if canonical == "WAIT":
+        result["range_state"] = "NONE"
+        result["regime"] = f"{timeframe_label}暂无交易方向"
+        result["bias"] = "中性"
+        result["confidence"] = _confidence(check.get("strategy_confidence"))
+        symbol = str(check.get("instrument_id") or "BTC").split("-", 1)[0].upper()
+        result["headline"] = f"{symbol} {timeframe_label}暂无明确交易方向。"
+        reason = trade.get("primary_reason") if isinstance(trade, Mapping) else None
+        result["strategy_implication"] = (
+            reason.get("message") if isinstance(reason, Mapping) else None
+        )
+        result["trade_decision"] = None
+        result["main_conflict"] = None
+        result["pending_strategy"] = False
+    elif canonical not in {"LONG", "SHORT"}:
         result["range_state"] = "NONE"
         result["regime"] = "等待方向确认"
-        result["bias"] = "中性"
-        result["confidence"] = min(int(result.get("confidence") or 0), 50)
+        result["bias"] = "unknown"
+        result["confidence"] = None
         result["headline"] = "关键周期的策略判断尚未齐备，等待后台更新后给出全局方向。"
         result["trade_decision"] = None
         result["pending_strategy"] = True
+        result["main_conflict"] = None
+        result["strategy_implication"] = None
     else:
         result["range_state"] = "NONE"
         result["bias"] = "偏多" if canonical == "LONG" else "偏空"
         result["regime"] = f"{timeframe_label}{'偏多' if canonical == 'LONG' else '偏空'}"
-        try:
-            result["confidence"] = round(
-                max(0.0, min(100.0, float(check.get("strategy_confidence"))))
-            )
-        except (TypeError, ValueError):
-            result["confidence"] = min(int(result.get("confidence") or 0), 50)
+        result["confidence"] = _confidence(check.get("strategy_confidence"))
+        result["pending_strategy"] = False
         label = "偏多" if canonical == "LONG" else "偏空"
         reason = trade.get("primary_reason") if isinstance(trade, Mapping) else {}
         reason_text = reason.get("message") if isinstance(reason, Mapping) else None
@@ -219,8 +251,17 @@ def apply_check_to_monitoring_summary(
     brief["rows"] = rows
     alignment = dict(brief.get("source_alignment") or {})
     alignment["canonical_strategy_snapshot_id"] = check.get("strategy_snapshot_id")
-    alignment["consistency"] = "canonical" if canonical in {"LONG", "SHORT"} else "pending"
+    alignment["consistency"] = "canonical" if canonical in {"LONG", "SHORT", "WAIT"} else "pending"
     alignment["conflicts"] = []
     brief["source_alignment"] = alignment
     result["decision_brief"] = brief
     return result
+
+
+def _confidence(value: Any) -> int | None:
+    """Missing confidence is not a neutral score; non-finite inputs stay unknown."""
+    try:
+        number = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return round(max(0.0, min(100.0, number))) if math.isfinite(number) else None

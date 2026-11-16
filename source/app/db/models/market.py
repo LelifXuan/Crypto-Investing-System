@@ -9,7 +9,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
-    Numeric,
     String,
     UniqueConstraint,
     func,
@@ -17,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.db.compact_json import CompactStrategyJSON
 from app.db.types import ExactNumeric
 
 
@@ -27,7 +27,7 @@ class MarkPrice(Base):
     instrument_id: Mapped[str] = mapped_column(
         ForeignKey("instruments.instrument_id"), nullable=False, index=True
     )
-    mark_price: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    mark_price: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
     source: Mapped[str] = mapped_column(String, nullable=False)
     ts_event: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -47,11 +47,11 @@ class MarketCandle(Base):
     )
     timeframe: Mapped[str] = mapped_column(String, nullable=False)
     ts_open: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
-    open: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    high: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    low: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    close: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    volume: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False, default=0)
+    open: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    high: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    low: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    close: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    volume: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False, default=0)
     source: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -74,21 +74,19 @@ class GoldPolicyVersion(Base):
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     base_currency: Mapped[str] = mapped_column(String(16), nullable=False)
-    portfolio_total: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    gold_current_value: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    available_cash: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
-    target_min: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
-    target_max: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
-    base_dca_amount: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    fixed_dip_add_amount: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    portfolio_total: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    gold_current_value: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    available_cash: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18))
+    target_min: Mapped[Decimal] = mapped_column(ExactNumeric(18, 8), nullable=False)
+    target_max: Mapped[Decimal] = mapped_column(ExactNumeric(18, 8), nullable=False)
+    base_dca_amount: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    fixed_dip_add_amount: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
     cooldown_days: Mapped[int] = mapped_column(Integer, nullable=False)
     quote_max_age_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
     confirmations_required: Mapped[int] = mapped_column(Integer, nullable=False)
-    drawdown_threshold: Mapped[Decimal] = mapped_column(Numeric(18, 8), nullable=False)
+    drawdown_threshold: Mapped[Decimal] = mapped_column(ExactNumeric(18, 8), nullable=False)
     pause_base_when_overweight: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class GoldExecutionEvent(Base):
@@ -111,14 +109,12 @@ class GoldExecutionEvent(Base):
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     event_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    amount: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
-    price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
-    quantity: Mapped[Decimal | None] = mapped_column(Numeric(38, 18))
+    amount: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
+    price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18))
+    quantity: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18))
     executed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class IndicatorValue(Base):
@@ -474,20 +470,20 @@ class IndicatorObservation(Base):
     effective_end_ts: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    value_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
+    value_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
     value_text: Mapped[str | None] = mapped_column(String, nullable=True)
     value_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    baseline_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    delta_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    zscore_num: Mapped[Decimal | None] = mapped_column(Numeric(20, 8), nullable=True)
-    percentile_num: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    baseline_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    delta_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    zscore_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(20, 8), nullable=True)
+    percentile_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     signal_state: Mapped[str | None] = mapped_column(String, nullable=True)
-    signal_score: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    signal_score: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     source_provider: Mapped[str] = mapped_column(String, nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String, nullable=True)
     source_granularity: Mapped[str | None] = mapped_column(String, nullable=True)
     is_preliminary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    quality_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=100)
+    quality_score: Mapped[Decimal] = mapped_column(ExactNumeric(5, 2), nullable=False, default=100)
     run_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
     inserted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
@@ -507,9 +503,9 @@ class IndicatorAlertRule(Base):
     scope_type: Mapped[str] = mapped_column(String, nullable=False)
     condition_type: Mapped[str] = mapped_column(String, nullable=False)
     comparator: Mapped[str | None] = mapped_column(String, nullable=True)
-    threshold_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    lower_threshold_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    upper_threshold_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
+    threshold_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    lower_threshold_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    upper_threshold_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
     state_value: Mapped[str | None] = mapped_column(String, nullable=True)
     percentile_ref_window_points: Mapped[int | None] = mapped_column(Integer, nullable=True)
     consecutive_points: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -566,10 +562,10 @@ class MacroEventCalendar(Base):
     scheduled_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
-    actual_value_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    consensus_value_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    previous_value_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
-    surprise_num: Mapped[Decimal | None] = mapped_column(Numeric(30, 10), nullable=True)
+    actual_value_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    consensus_value_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    previous_value_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
+    surprise_num: Mapped[Decimal | None] = mapped_column(ExactNumeric(30, 10), nullable=True)
     importance: Mapped[str] = mapped_column(String, nullable=False, default="high")
     status: Mapped[str] = mapped_column(String, nullable=False, default="scheduled")
     source_ref: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -698,19 +694,19 @@ class SignalOutcome(Base):
     instrument_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
     timeframe: Mapped[str] = mapped_column(String, nullable=False, index=True)
     signal_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
-    entry_ref_price: Mapped[Decimal] = mapped_column(Numeric(38, 18), nullable=False)
+    entry_ref_price: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
     bars_1: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_3: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_6: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_12: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_24: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    return_1: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_3: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_6: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_12: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_24: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mfe: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mae: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+    return_1: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_3: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_6: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_12: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_24: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mfe: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mae: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
     stop_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     take_profit_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -730,22 +726,24 @@ class StrategyDecision(Base):
         nullable=False,
         index=True,
     )
-    current_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
+    current_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
     action: Mapped[str] = mapped_column(String, nullable=False, index=True)
     direction: Mapped[str] = mapped_column(String, nullable=False, index=True)
-    confidence_score: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    execution_score: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    risk_score: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    capital_ceiling_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    confidence_score: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    execution_score: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    risk_score: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    capital_ceiling_pct: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     position_side: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
-    position_notional: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
+    position_notional: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
     model_version: Mapped[str] = mapped_column(String, nullable=False)
     config_version: Mapped[str] = mapped_column(String, nullable=False)
     input_hash: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    evidence_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    conflict_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    action_plan_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    evidence_json: Mapped[list] = mapped_column(CompactStrategyJSON(), nullable=False, default=list)
+    conflict_json: Mapped[list] = mapped_column(CompactStrategyJSON(), nullable=False, default=list)
+    action_plan_json: Mapped[dict] = mapped_column(
+        CompactStrategyJSON(), nullable=False, default=dict
+    )
+    payload_json: Mapped[dict] = mapped_column(CompactStrategyJSON(), nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -754,15 +752,17 @@ class StrategyDecisionOutcome(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     decision_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
-    bars_1_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    bars_3_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    bars_6_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    bars_12_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    bars_24_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    fee_adjusted_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    slippage_adjusted_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mfe: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mae: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+    bars_1_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    bars_3_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    bars_6_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    bars_12_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    bars_24_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    fee_adjusted_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    slippage_adjusted_return: Mapped[Decimal | None] = mapped_column(
+        ExactNumeric(18, 8), nullable=True
+    )
+    mfe: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mae: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
     stop_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     take_profit_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     confirmation_hit: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
@@ -815,8 +815,10 @@ class StrategyTemplate(Base):
     applicable_instruments_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     applicable_timeframes_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     required_indicators_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    strength_score: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=0)
-    confidence_ceiling: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=100)
+    strength_score: Mapped[Decimal] = mapped_column(ExactNumeric(5, 2), nullable=False, default=0)
+    confidence_ceiling: Mapped[Decimal] = mapped_column(
+        ExactNumeric(5, 2), nullable=False, default=100
+    )
     is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     version: Mapped[str] = mapped_column(String(32), nullable=False, default="v1")
@@ -852,13 +854,15 @@ class StrategyRecommendation(Base):
     template_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     direction: Mapped[str] = mapped_column(String(32), nullable=False)  # long/short
     bias_label: Mapped[str] = mapped_column(String(64), nullable=False)
-    confidence_score: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False, default=0)
-    strength_score: Mapped[Decimal] = mapped_column(Numeric(10, 4), nullable=False, default=0)
+    confidence_score: Mapped[Decimal] = mapped_column(
+        ExactNumeric(10, 4), nullable=False, default=0
+    )
+    strength_score: Mapped[Decimal] = mapped_column(ExactNumeric(10, 4), nullable=False, default=0)
     entry_price_range_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    stop_loss_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
     take_profit_prices_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-    risk_reward_ratio: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    position_size_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    risk_reward_ratio: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    position_size_pct: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     current_market_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     entry_conditions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     exit_conditions_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
@@ -870,7 +874,7 @@ class StrategyRecommendation(Base):
     )  # active/expired/triggered/archived
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    triggered_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
+    triggered_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
     model_version: Mapped[str] = mapped_column(String(64), nullable=False, default="gpt-4")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -895,12 +899,12 @@ class StrategySignal(Base):
     signal_state: Mapped[str] = mapped_column(
         String(32), nullable=False
     )  # pending/active/closed/cancelled
-    confidence_score: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    entry_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
-    stop_loss_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
-    take_profit_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
-    risk_reward_ratio: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
-    position_size_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    confidence_score: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    entry_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
+    stop_loss_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
+    take_profit_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
+    risk_reward_ratio: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
+    position_size_pct: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     signal_source: Mapped[str] = mapped_column(String(64), nullable=False, default="ai_generated")
     trigger_indicators_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     context_snapshot_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
@@ -927,36 +931,83 @@ class StrategySignalOutcome(Base):
     timeframe: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     signal_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     direction: Mapped[str] = mapped_column(String(32), nullable=False)
-    entry_ref_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
-    exit_price: Mapped[Decimal | None] = mapped_column(Numeric(38, 18), nullable=True)
+    entry_ref_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
+    exit_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
     outcome_status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     bars_1: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_3: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_6: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_12: Mapped[int | None] = mapped_column(Integer, nullable=True)
     bars_24: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    return_1: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_3: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_6: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_12: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    return_24: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mfe: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    mae: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    fee_adjusted_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    slippage_adjusted_return: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
+    return_1: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_3: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_6: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_12: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_24: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mfe: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mae: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    fee_adjusted_return: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    slippage_adjusted_return: Mapped[Decimal | None] = mapped_column(
+        ExactNumeric(18, 8), nullable=True
+    )
     stop_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     take_profit_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     confirmation_hit: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     invalidation_hit: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     trailing_stop_activated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    atr_at_entry: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    atr_at_exit: Mapped[Decimal | None] = mapped_column(Numeric(18, 8), nullable=True)
-    risk_reward_actual: Mapped[Decimal | None] = mapped_column(Numeric(10, 4), nullable=True)
+    atr_at_entry: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    atr_at_exit: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    risk_reward_actual: Mapped[Decimal | None] = mapped_column(ExactNumeric(10, 4), nullable=True)
     payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class StrategySignalReviewObservation(Base):
+    """Versioned, post-hoc price observation; never a real execution or PnL."""
+
+    __tablename__ = "strategy_signal_review_observation"
+    __table_args__ = (
+        UniqueConstraint(
+            "signal_key",
+            "signal_type",
+            "instrument_id",
+            "timeframe",
+            "signal_ts",
+            "observation_version",
+            name="uq_strategy_review_observation_identity",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    signal_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    signal_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    recommendation_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    instrument_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(32), nullable=False)
+    signal_ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    observation_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    direction: Mapped[str] = mapped_column(String(32), nullable=False)
+    entry_ref_price: Mapped[Decimal | None] = mapped_column(ExactNumeric(38, 18), nullable=True)
+    outcome_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    bars_1: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bars_3: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bars_6: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bars_12: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    bars_24: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    return_1: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_3: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_6: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_12: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    return_24: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mfe: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    mae: Mapped[Decimal | None] = mapped_column(ExactNumeric(18, 8), nullable=True)
+    stop_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    take_profit_hit_first: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class SupplyEventCalendarNode(Base):
