@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "trading-system-fastapi"
-version = "2.3.1"
+version = "2.6.0"
 description = "Local-first FastAPI crypto trading management app"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,6 +24,7 @@ dependencies = [
   "PyJWT>=2.8",
   "httpx>=0.27",
   "websockets>=16.0",
+  "pycryptodome==4.1.0",
 ]
 
 [project.urls]
@@ -53,6 +54,9 @@ where = ["."]
 include = ["app*"]
 namespaces = true
 
+[tool.setuptools.package-data]
+app = ["db/migrations/*.json"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
@@ -66,7 +70,7 @@ extend-exclude = [
     "scripts/dev_env.ps1",
     "tools/launcher/Program.cs",
     # 2026-09-16 (T1): ruff scope 收回到真维护代码 — vendor / build / data / cache 不再扫。
-    # runtime_python: Python 3.11 嵌入式解释器副本 (DLLs/Lib/Scripts/python.exe)。
+    # runtime_python: 便携包使用的 Python 3.14 嵌入式解释器与依赖。
     # runtime: 后台 worker runtime 目录 (含 site-packages 风格副本)。
     # data: 市场数据缓存 / 历史 JSON 副本。
     "runtime_python",
