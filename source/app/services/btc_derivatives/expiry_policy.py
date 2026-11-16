@@ -47,14 +47,10 @@ def classify_expiry(value: object, *, as_of: date) -> ExpiryClassification:
     expiry_text = str(value or "")[:10]
     expiry_date = parse_expiry(value)
     if expiry_date is None:
-        return ExpiryClassification(
-            expiry_text, None, None, False, "INVALID", "invalid_expiry"
-        )
+        return ExpiryClassification(expiry_text, None, None, False, "INVALID", "invalid_expiry")
     dte = (expiry_date - as_of).days
     if dte <= 0:
-        return ExpiryClassification(
-            expiry_text, expiry_date, dte, False, "EXPIRED", "expired"
-        )
+        return ExpiryClassification(expiry_text, expiry_date, dte, False, "EXPIRED", "expired")
     is_standard = expiry_date == last_friday(expiry_date.year, expiry_date.month)
     if not is_standard:
         return ExpiryClassification(
@@ -70,18 +66,10 @@ def classify_expiry(value: object, *, as_of: date) -> ExpiryClassification:
 
 
 def standard_expiries(values: Iterable[str], *, as_of: date) -> list[str]:
-    return sorted(
-        {
-            value
-            for value in values
-            if classify_expiry(value, as_of=as_of).is_standard
-        }
-    )
+    return sorted({value for value in values if classify_expiry(value, as_of=as_of).is_standard})
 
 
-def nearest_standard_expiry(
-    values: Iterable[str], *, as_of: date, target_dte: int
-) -> str | None:
+def nearest_standard_expiry(values: Iterable[str], *, as_of: date, target_dte: int) -> str | None:
     candidates = [
         classification
         for value in values

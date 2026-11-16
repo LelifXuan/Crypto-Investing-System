@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,7 +63,6 @@ def test_page_renders_current_chart_layout_from_backend_metadata() -> None:
 
     for chart_id in {
         "leverage_pressure_timeline",
-        "aggregate_oi_90d",
         "strike_surface",
         "key_levels_history",
         "options_risk_premium_history",
@@ -76,26 +76,27 @@ def test_page_renders_current_chart_layout_from_backend_metadata() -> None:
     assert "OVERVIEW_CHARTS" not in source
     assert "CHART_CANVAS_IDS" not in source
     assert "renderDecisionCards" in source
-    assert "renderHedgePlanner" in source
+    assert "renderHedgePlanner" not in source
     assert "renderGovernanceGroup" in source
     assert "renderFuturesTable" in source, "the per-venue crowding table renderer must be present"
     assert "destroyChartsForPage" in source
+    assert "aggregate_oi_90d" not in source
+    assert "renderFuturesEvidence" in source
 
 
-def test_page_exposes_expiry_switching_and_hedge_fields() -> None:
+def test_page_keeps_expiry_switching_without_manual_hedge_fields() -> None:
     source = PAGE.read_text(encoding="utf-8")
-
-    for field in {
+    for field in (
         "portfolio_type",
         "grid_lower",
         "grid_upper",
         "net_notional_usd",
         "hedge_budget_usd",
         "preferred_expiry_bucket",
-    }:
-        assert f'name="{field}"' in source
-    assert 'name="selected_expiry"' in source
-    assert "api.planBtcDerivativeHedge" in source
+    ):
+        assert f'name="{field}"' not in source
+    assert '"btc-selected-expiry"' in source
+    assert "api.planBtcDerivativeHedge" not in source
     assert "api.refreshBtcDerivativesDashboard" in source
 
 
@@ -103,28 +104,23 @@ def test_page_exposes_window_maturity_and_strike_controls() -> None:
     source = PAGE.read_text(encoding="utf-8")
     api = API.read_text(encoding="utf-8")
 
-    for field in {
-        "window",
-        "expiry_mode",
-        "maturity_bucket",
-        "selected_expiry",
-        "strike_range_pct",
-    }:
-        assert f'name="{field}"' in source
+    for control in ("btc-window", "btc-maturity-bucket", "btc-selected-expiry", "btc-strike-range"):
+        assert control in source
+    assert "btc-chart-controls" not in source
     assert "dashboardQuery()" in source
     assert "expiryMode" in api
     assert "maturityBucket" in api
     assert "strikeRangePct" in api
 
 
-def test_page_renders_standard_expiry_matrix_and_disables_fixed_selector_in_constant_mode() -> None:
+def test_page_renders_standard_expiry_matrix_with_local_expiry_control() -> None:
     source = PAGE.read_text(encoding="utf-8")
     styles = STYLES.read_text(encoding="utf-8")
 
     assert "function renderMaturityLadder()" in source
     assert "标准到期日期限矩阵" in source
     assert "standard_expiries" in source
-    assert 'filters.expiryMode === "fixed" ? "" : "disabled"' in source
+    assert 'scopeControl("btc-selected-expiry", "标准到期日"' in source
     assert "optionDirectionLabel" in source
     assert ".btc-maturity-table" in styles
     assert 'class="btc-table-wrap btc-maturity-table-wrap"' in source
@@ -175,12 +171,17 @@ def test_data_source_footer_matches_gold_governance_ledger() -> None:
 def test_filter_request_abort_is_not_reported_as_page_error() -> None:
     source = PAGE.read_text(encoding="utf-8")
 
-    assert "function handleLoadError(error)" in source
-    handler = source[
-        source.index("function handleLoadError(error)") : source.index("function showError(error)")
-    ]
-    assert 'error?.name !== "AbortError"' in handler
-    assert ".catch(handleLoadError)" in source
+    # Filter failures now preserve the committed view locally; they do not
+    # use the retired manual-refresh handler or replace the whole page.
+    controls = source.split("function mountBtcChartDropdowns()", 1)[1].split("\nfunction ", 1)[0]
+    request = controls.split("loadDashboard({ swr: false, filterChange: true })", 1)[1]
+    assert ".catch((error) => {" in request
+    assert 'if (error?.name === "AbortError") return;' in request
+    assert request.index('error?.name === "AbortError"') < request.index("renderCurrentDashboard")
+    assert "showError(" not in controls
+    # Initial loading still surfaces genuine errors while ignoring teardown.
+    initial = source.split("const ready = loadDashboard().catch", 1)[1].split("});", 1)[0]
+    assert 'if (error?.name !== "AbortError") showError(error);' in initial
 
 
 def test_chart_styles_and_risk_series_are_split_into_two_charts() -> None:
@@ -220,7 +221,10 @@ def test_single_point_history_charts_show_centered_markers() -> None:
     assert "extra.pointRadius = Math.max(Number(extra.pointRadius) || 0, 4)" in source
     assert "extra.pointHoverRadius = Math.max(Number(extra.pointHoverRadius) || 0, 6)" in source
     assert "expanded.labels.length === 1" in source
-    assert "{ x: { offset: true } }" in source
+    assert re.search(
+        r"expanded\.labels\.length === 1\s*\?\s*\{\s*x:\s*\{[^}]*offset:\s*true",
+        source,
+    )
 
 
 def test_method_notes_section_is_removed() -> None:
@@ -253,7 +257,7 @@ def test_empty_charts_are_compact_and_do_not_claim_a_direction() -> None:
     styles = Path(ROOT / "source/app/static/styles.css").read_text(encoding="utf-8")
     judgement = Path(ROOT / "source/app/static/core/judgement.js").read_text(encoding="utf-8")
 
-    assert 'hasData ? chartInsight(chartId, riskView) : "数据不足"' in source
+    assert 'hasData ? "" : \'<p class="btc-chart-insight">数据不足</p>\'' in source
     assert '${hasData ? "" : " is-empty"}' in source
     assert ".btc-chart-card.is-empty .btc-chart-wrap" in styles
     assert "height: 120px" in styles
@@ -293,23 +297,21 @@ def test_hero_uses_market_verdict_not_generic_page_description() -> None:
     ]
 
     assert "function heroMarketVerdict" in source
-    assert "暂不能形成可靠多空判定" in source
+    assert "衍生品数据不足，等待更新。" in source
     assert "用真实公开数据观察期货拥挤" not in source
     assert "依据：" not in hero_verdict
 
 
-def test_page_renders_options_wall_signal_card_from_dashboard_metrics() -> None:
+def test_page_does_not_render_unproduced_wall_interpretation_scores() -> None:
     source = PAGE.read_text(encoding="utf-8")
 
-    assert "function renderWallInterpretation" in source
-    assert "wall_matrix" in source
+    assert "function renderWallInterpretation" not in source
+    assert "wall_matrix" not in source
     assert "call_wall" in source
     assert "put_wall" in source
     assert "max_pain" in source
-    assert "btc-interp-card" in source
-    assert "trade_meaning" in source
-    assert "trading_instruction" in source
-    assert "synthesis" in source
+    assert "btc-interp-card" not in source
+    assert "quality_score" not in source
 
 
 def test_bottom_sections_are_grouped_into_parent_containers() -> None:
@@ -319,7 +321,7 @@ def test_bottom_sections_are_grouped_into_parent_containers() -> None:
     shared = Path(ROOT / "source/app/static/ui/governanceLedger.js").read_text(encoding="utf-8")
 
     assert "btc-bottom-group" in source
-    assert "btc-protection-group" in source
+    assert "btc-protection-group" not in source
     assert "btc-audit-group" in source
     # The .btc-governance class hook moved into the shared
     # governanceLedger.js (GOVERNANCE_VARIANTS.btc.extraClass) — the
@@ -333,15 +335,10 @@ def test_bottom_sections_are_grouped_into_parent_containers() -> None:
     assert ".governance-ledger__item" in editorial
 
 
-def test_protection_planner_is_collapsed_by_default_and_toggle_hides_its_body() -> None:
+def test_protection_planner_and_its_empty_layout_row_are_removed() -> None:
     source = PAGE.read_text(encoding="utf-8")
-    styles = STYLES.read_text(encoding="utf-8")
-
-    assert "let isHedgePlannerCollapsed = true;" in source
-    assert "body.hidden = isHedgePlannerCollapsed" in source
-    assert "setHedgePlannerCollapsed(!isHedgePlannerCollapsed)" in source
-    assert ".btc-bottom-group .btc-bottom-group-body[hidden]" in styles
-    assert "display: none !important;" in styles
+    for token in ("btc-protection-body", "btc-protection-toggle", "btc-layout-row--protection"):
+        assert token not in source
 
 
 def test_audit_details_are_collapsed_by_default_and_toggle_hides_the_body() -> None:
@@ -464,14 +461,13 @@ def test_funding_z_legend_hide_toggles_both_positive_and_negative_datasets() -> 
     )
 
 
-def test_btc_derivatives_expiry_mode_is_a_locked_context_value() -> None:
+def test_btc_derivatives_fixed_mode_is_request_context_without_a_control() -> None:
     # Only one supported UI value must not masquerade as an interactive dropdown.
     # The backend still accepts both Literal values for backward compatibility.
     source = PAGE.read_text(encoding="utf-8")
 
-    assert 'class="dropdown btc-locked-control"' in source
-    assert 'aria-label="到期模式：固定到期日"' in source
-    assert '<input type="hidden" name="expiry_mode" value="fixed"' in source
+    assert "btc-locked-control" not in source
+    assert "到期模式" not in source
     assert 'id: "btc-expiry-mode"' not in source
     assert 'field: "expiry_mode"' not in source
     assert 'const expiryMode = "fixed"' in source
@@ -482,57 +478,6 @@ def test_btc_derivatives_expiry_mode_is_a_locked_context_value() -> None:
         r"expiry_mode:\s*Literal\[[\"']fixed[\"'],\s*[\"']constant_maturity[\"']\]",
         api,
     ), "backend should still accept both expiry_mode values for backward compat"
-
-
-def test_chart_toolbar_uses_equal_fifth_columns() -> None:
-    # 2026-08-19: the previous weighted template (`1.4fr 0.7fr 1fr 1.4fr 1fr`)
-    # gave the locked `到期模式` badge a visibly narrower cell than its
-    # neighbours, and stretched `标准到期日` to a different rhythm from
-    # `期限桶` / `行权价范围`. On a 2560×1600 viewport the five controls
-    # read as having uneven horizontal spacing even though the gaps were
-    # identical. Switched back to equal fifths so all 5 controls share the
-    # same width and the row reads as visually consistent.
-    import re
-
-    css = STYLES.read_text(encoding="utf-8")
-    toolbar_block = css[css.index(".btc-chart-toolbar {") :]
-    toolbar_block = toolbar_block[: toolbar_block.index("}") + 1]
-    # Extract only the CSS declarations (lines that start with a property
-    # name like `display:`, `grid-template-columns:`). This strips out the
-    # multi-line `/* ... */` comment block above the property — the
-    # comment intentionally references the old weights to document why
-    # the change was made.
-    declarations = " ".join(
-        match.group(0)
-        for match in re.finditer(
-            r"^\s*[a-z-]+\s*:[^;]+;",
-            toolbar_block,
-            flags=re.MULTILINE,
-        )
-    )
-    # Old weighted tracks must be gone from the declarations
-    for fr in ("1.4fr", "0.7fr", "1.0fr"):
-        assert fr not in declarations, (
-            f"chart toolbar must not use weighted tracks ({fr}); use equal fifths"
-        )
-    # New equal-fifths pattern must be present (one repeat() with 5 tracks)
-    assert "repeat(5, minmax(0, 1fr))" in declarations, (
-        "chart toolbar must use equal fifths: repeat(5, minmax(0, 1fr))"
-    )
-
-
-def test_chart_toolbar_dropdowns_fill_their_equal_columns() -> None:
-    """The shared dropdown max-width must not make four controls look shorter."""
-    css = STYLES.read_text(encoding="utf-8")
-    selector = 'body[data-page="btc-derivatives"] .btc-chart-toolbar .dropdown {'
-    block = css[css.index(selector) :]
-    block = block[: block.index("}") + 1]
-
-    assert "width: 100%;" in block
-    assert "--dropdown-max-width: none;" in block
-    assert "min-width: 0;" in block
-    assert "max-width: none;" in block
-    assert "box-sizing: border-box;" in block
 
 
 def test_table_wraps_are_capped_for_2560x1600_viewport() -> None:
@@ -560,25 +505,26 @@ def test_btc_chart_dropdowns_bind_to_camel_case_filter_state() -> None:
     source = PAGE.read_text(encoding="utf-8")
     chart_dropdown_block = source[
         source.index("function mountBtcChartDropdowns") : source.index(
-            "function mountBtcHedgeDropdowns"
+            "function renderDecisionCards"
         )
     ]
-    for key in ("window", "maturityBucket", "selectedExpiry", "strikeRangePct"):
-        assert f'filterKey: "{key}"' in source
-    assert "filters[cfg.filterKey]" in source
+    for key in ("maturityBucket", "selectedExpiry", "strikeRangePct"):
+        assert f'key: "{key}"' in source
+    assert "filters[cfg.key]" in source
     assert "filters[cfg.field]" not in source
     assert 'placeholder: "请选择"' not in chart_dropdown_block
     assert "filters.selectedExpiry" in source
 
 
-def test_option_wall_table_distinguishes_effective_wall_from_raw_max_oi() -> None:
+def test_option_wall_table_shows_actual_oi_peaks_without_invented_strength() -> None:
     source = PAGE.read_text(encoding="utf-8")
 
     assert "renderMaturityWall" in source
-    assert "有效 Put Wall" in source
-    assert "有效 Call Wall" in source
-    assert "未形成有效墙" in source
-    assert "原始最大 OI" in source
+    assert "Put OI 峰值" in source
+    assert "Call OI 峰值" in source
+    assert "未形成有效墙" not in source
+    assert "_strength" not in source
+    assert "_cluster_concentration" not in source
     assert "期限 OI" in source
 
 

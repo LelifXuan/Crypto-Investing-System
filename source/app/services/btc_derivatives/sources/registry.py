@@ -12,6 +12,7 @@ class EndpointSpec:
     ttl_seconds: int
     params: dict[str, str] | None = None
     json_body: dict[str, object] | None = None
+    force_refresh: bool = True
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/api/v2/public/get_instruments",
                 21600,
                 {"currency": "BTC", "kind": "option", "expired": "false"},
+                force_refresh=False,
             ),
             EndpointSpec(
                 "option_book",
@@ -55,6 +57,14 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 60,
                 {"currency": "BTC", "kind": "future"},
             ),
+            EndpointSpec(
+                "btc_index",
+                "futures",
+                "GET",
+                "/api/v2/public/get_index_price",
+                60,
+                {"index_name": "btc_usd"},
+            ),
         ),
     ),
     "okx": ProviderSpec(
@@ -70,6 +80,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/api/v5/public/instruments",
                 21600,
                 {"instType": "OPTION", "uly": "BTC-USD"},
+                force_refresh=False,
             ),
             EndpointSpec(
                 "option_tickers",
@@ -88,12 +99,12 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 {"uly": "BTC-USD"},
             ),
             EndpointSpec(
-                "swap_tickers",
-                "perps",
+                "option_open_interest",
+                "options",
                 "GET",
-                "/api/v5/market/tickers",
-                60,
-                {"instType": "SWAP"},
+                "/api/v5/public/open-interest",
+                120,
+                {"instType": "OPTION", "instFamily": "BTC-USD"},
             ),
             EndpointSpec(
                 "open_interest",
@@ -103,13 +114,51 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 60,
                 {"instType": "SWAP", "uly": "BTC-USDT"},
             ),
+            EndpointSpec(
+                "open_interest_usd",
+                "perps",
+                "GET",
+                "/api/v5/public/open-interest",
+                60,
+                {"instType": "SWAP", "uly": "BTC-USD"},
+            ),
+            *(
+                endpoint
+                for suffix, instrument in (("usdt", "BTC-USDT-SWAP"), ("usd", "BTC-USD-SWAP"))
+                for endpoint in (
+                    EndpointSpec(
+                        f"mark_{suffix}",
+                        "perps",
+                        "GET",
+                        "/api/v5/public/mark-price",
+                        60,
+                        {"instType": "SWAP", "instId": instrument},
+                    ),
+                    EndpointSpec(
+                        f"funding_{suffix}",
+                        "perps",
+                        "GET",
+                        "/api/v5/public/funding-rate",
+                        60,
+                        {"instId": instrument},
+                    ),
+                    EndpointSpec(
+                        f"index_{suffix}",
+                        "perps",
+                        "GET",
+                        "/api/v5/market/index-tickers",
+                        60,
+                        {"instId": instrument.removesuffix("-SWAP")},
+                    ),
+                )
+            ),
         ),
     ),
     "bybit": ProviderSpec(
         "bybit",
         "Bybit",
         "https://api.bybit.com",
-        ("options", "perps"),
+        ("options", "perps", "history"),
         (
             EndpointSpec(
                 "option_instruments",
@@ -117,7 +166,8 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "GET",
                 "/v5/market/instruments-info",
                 21600,
-                {"category": "option", "baseCoin": "BTC"},
+                {"category": "option", "baseCoin": "BTC", "limit": "1000"},
+                force_refresh=False,
             ),
             EndpointSpec(
                 "option_tickers",
@@ -135,6 +185,24 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 60,
                 {"category": "linear", "symbol": "BTCUSDT"},
             ),
+            EndpointSpec(
+                "paired_oi_1h",
+                "history",
+                "GET",
+                "/v5/market/open-interest",
+                900,
+                {"category": "linear", "symbol": "BTCUSDT", "intervalTime": "1h", "limit": "30"},
+                force_refresh=False,
+            ),
+            EndpointSpec(
+                "paired_mark_1h",
+                "history",
+                "GET",
+                "/v5/market/mark-price-kline",
+                900,
+                {"category": "linear", "symbol": "BTCUSDT", "interval": "60", "limit": "30"},
+                force_refresh=False,
+            ),
         ),
     ),
     "binance_futures": ProviderSpec(
@@ -150,6 +218,14 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/fapi/v1/premiumIndex",
                 30,
                 {"symbol": "BTCUSDT"},
+            ),
+            EndpointSpec(
+                "funding_info",
+                "perps",
+                "GET",
+                "/fapi/v1/fundingInfo",
+                60,
+                force_refresh=False,
             ),
             EndpointSpec(
                 "open_interest",
@@ -174,6 +250,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/fapi/v1/fundingRate",
                 900,
                 {"symbol": "BTCUSDT", "limit": "1000"},
+                force_refresh=False,
             ),
             EndpointSpec(
                 "oi_history",
@@ -182,6 +259,7 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/futures/data/openInterestHist",
                 1800,
                 {"symbol": "BTCUSDT", "period": "1d", "limit": "90"},
+                force_refresh=False,
             ),
             EndpointSpec(
                 "mark_history",
@@ -190,6 +268,25 @@ PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
                 "/fapi/v1/markPriceKlines",
                 1800,
                 {"symbol": "BTCUSDT", "interval": "1d", "limit": "90"},
+                force_refresh=False,
+            ),
+            EndpointSpec(
+                "paired_oi_1h",
+                "history",
+                "GET",
+                "/futures/data/openInterestHist",
+                900,
+                {"symbol": "BTCUSDT", "period": "1h", "limit": "30"},
+                force_refresh=False,
+            ),
+            EndpointSpec(
+                "paired_mark_1h",
+                "history",
+                "GET",
+                "/fapi/v1/markPriceKlines",
+                900,
+                {"symbol": "BTCUSDT", "interval": "1h", "limit": "30"},
+                force_refresh=False,
             ),
         ),
     ),

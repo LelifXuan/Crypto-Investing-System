@@ -7,6 +7,7 @@ two states previously rendered with the same visual weight because
 colors / borders so the user can scan the column and immediately tell
 which rows have actionable levels.
 """
+
 from __future__ import annotations
 
 import re
@@ -66,10 +67,14 @@ def test_effective_value_font_size_larger_than_insufficient() -> None:
     base_match = re.search(r"\.btc-wall-cell\s+b\s*\{[^}]*font-size:\s*([\d.]+)px", base_block)
     base_size = float(base_match.group(1)) if base_match else None
     # The insufficient override.
-    ins_match = re.search(r"\.btc-wall-cell\.is-insufficient\s+b\s*\{[^}]*font-size:\s*([\d.]+)px", insufficient_block)
+    ins_match = re.search(
+        r"\.btc-wall-cell\.is-insufficient\s+b\s*\{[^}]*font-size:\s*([\d.]+)px", insufficient_block
+    )
     ins_size = float(ins_match.group(1)) if ins_match else None
     # Effective size = either the explicit override (if present) or the base.
-    eff_match = re.search(r"\.btc-wall-cell\.is-effective\s+b\s*\{[^}]*font-size:\s*([\d.]+)px", effective_block)
+    eff_match = re.search(
+        r"\.btc-wall-cell\.is-effective\s+b\s*\{[^}]*font-size:\s*([\d.]+)px", effective_block
+    )
     eff_size = float(eff_match.group(1)) if eff_match else base_size
     assert eff_size is not None and ins_size is not None, (
         f"both wall-cell states must declare a font-size; got "

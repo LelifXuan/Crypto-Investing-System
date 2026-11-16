@@ -12,6 +12,7 @@ We assert the renderer source exposes:
   2. The plugin reads `maturity_ladder` rows from the dashboard payload.
   3. The chart config for `key_levels_history` includes the overlay.
 """
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -52,9 +53,8 @@ def test_wall_migration_chart_config_uses_overlay() -> None:
     src = _read(BTCD) + _read(CHARTS)
     # either by inline plugin registration next to the chart config,
     # or by passing anchors via chart.options.plugins.expiryAnchors
-    found = (
-        "expiryAnchors" in src
-        and ("key_levels_history" in src or "wall-migration" in src or "wallMigration" in src)
+    found = "expiryAnchors" in src and (
+        "key_levels_history" in src or "wall-migration" in src or "wallMigration" in src
     )
     assert found, (
         "key_levels_history chart config must include expiryAnchors "

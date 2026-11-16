@@ -27,10 +27,7 @@ def test_time_window_policy_uses_independent_defaults_and_caps_overrides() -> No
 
 
 def test_filter_history_window_changes_time_series_but_not_cross_sections() -> None:
-    history = [
-        {"timestamp": f"2026-06-{day:02d}", "value": day}
-        for day in range(1, 31)
-    ]
+    history = [{"timestamp": f"2026-06-{day:02d}", "value": day} for day in range(1, 31)]
 
     assert len(filter_history_window(history, "7D", as_of=date(2026, 6, 30))) == 7
     assert len(filter_history_window(history, "30D", as_of=date(2026, 6, 30))) == 30

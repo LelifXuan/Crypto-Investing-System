@@ -7,6 +7,10 @@ from app.services.btc_derivatives.chart_builder import (
     REQUIRED_CHART_IDS,
     build_consolidated_dashboard_charts,
 )
+from app.services.btc_derivatives.sources.history_inputs import (
+    FUNDING_Z_VERSION,
+    HISTORY_VERSION,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -38,6 +42,14 @@ def _inputs() -> dict:
                 "spot_price": 58_000,
                 "aggregate_oi_usd": 13.1e9,
                 "funding_zscore": -0.2,
+                "provider": "binance_futures",
+                "instrument": "BTCUSDT",
+                "product": "USDT_PERPETUAL",
+                "history_contract_version": HISTORY_VERSION,
+                "funding_basis": {
+                    "state": "complete",
+                    "baseline": {"days": 30, "formula_version": FUNDING_Z_VERSION},
+                },
             }
         ],
         "futures_rows": [
@@ -77,14 +89,18 @@ def _inputs() -> dict:
 def test_consolidated_dashboard_contains_only_six_decision_charts() -> None:
     result = build_consolidated_dashboard_charts(**_inputs())
 
-    assert set(result["charts"]) == REQUIRED_CHART_IDS == {
-        "leverage_pressure_timeline",
-        "exchange_crowding_snapshot",
-        "term_structure",
-        "strike_surface",
-        "key_levels_history",
-        "options_risk_premium_history",
-    }
+    assert (
+        set(result["charts"])
+        == REQUIRED_CHART_IDS
+        == {
+            "leverage_pressure_timeline",
+            "exchange_crowding_snapshot",
+            "term_structure",
+            "strike_surface",
+            "key_levels_history",
+            "options_risk_premium_history",
+        }
+    )
     assert not {
         "walls_history",
         "max_pain_history",
@@ -117,9 +133,7 @@ def test_merged_charts_keep_key_levels_and_strike_surface_series() -> None:
 
 
 def test_leverage_timeline_contains_one_funding_z_series() -> None:
-    chart = build_consolidated_dashboard_charts(**_inputs())["charts"][
-        "leverage_pressure_timeline"
-    ]
+    chart = build_consolidated_dashboard_charts(**_inputs())["charts"]["leverage_pressure_timeline"]
 
     funding_series = [item for item in chart["datasets"] if item["label"] == "Funding Z"]
     assert len(funding_series) == 1
@@ -233,8 +247,7 @@ def test_crowding_snapshot_no_longer_renders_as_chart() -> None:
     for pattern in forbidden:
         assert pattern not in content, (
             f"btc_derivatives.js still renders the buggy mixed chart "
-            f"via {pattern!r}; replace with renderCrowdingTable + "
-            f"renderAggregateOiChart."
+            f"via {pattern!r}; snapshot comparisons own their DOM/SVG."
         )
 
 
@@ -251,10 +264,7 @@ def test_btc_derivatives_exposes_render_crowding_table() -> None:
         "renderer (renderCrowdingTable or renderFuturesTable)"
     )
     # Match either `dashboard.futures.rows` or `futures?.rows` (optional chaining).
-    has_rows_read = (
-        "futures.rows" in content
-        or "futures?.rows" in content
-    )
+    has_rows_read = "futures.rows" in content or "futures?.rows" in content
     assert has_rows_read, (
         "the crowding renderer must read from dashboard.futures.rows "
         "(or futures?.rows with optional chaining); the API already "
@@ -262,19 +272,13 @@ def test_btc_derivatives_exposes_render_crowding_table() -> None:
     )
 
 
-def test_btc_derivatives_exposes_aggregate_oi_90d_chart() -> None:
-    """The page JS must define renderAggregateOiChart that consumes the
-    existing leverage_pressure_timeline chart payload (the 聚合 OI
-    dataset)."""
+def test_btc_derivatives_does_not_duplicate_summary_oi_history() -> None:
+    """Historical OI remains in the summary; futures snapshots use compact comparisons."""
     content = (REPO / "app" / "static" / "pages" / "btc_derivatives.js").read_text(encoding="utf-8")
-    assert "renderAggregateOiChart" in content, (
-        "btc_derivatives.js must define renderAggregateOiChart for the "
-        "new 90D aggregate-OI line chart"
-    )
-    assert "leverage_pressure_timeline" in content, (
-        "renderAggregateOiChart must read from the existing "
-        "leverage_pressure_timeline chart payload (aggregate_oi_usd series)"
-    )
+    assert "renderAggregateOiChart" not in content
+    assert "aggregate_oi_90d" not in content
+    assert "renderFuturesEvidence" in content
+    assert "leverage_pressure_timeline" in content
 
 
 # ---------------------------------------------------------------------------
@@ -300,14 +304,16 @@ def test_collector_persists_price_history_to_cache() -> None:
         collector = LiveCollector(cache=cache)
         result = AdapterResult(provider="binance_futures")
         for day in ("2026-07-20", "2026-07-21", "2026-07-22"):
-            result.history.append({
-                "timestamp": day,
-                "spot_price": 67000.0,
-                "aggregate_oi_usd": 4_200_000_000.0,
-                "funding_rate": 0.00018,
-                "funding_zscore": 0.5,
-                "provider": "binance_futures",
-            })
+            result.history.append(
+                {
+                    "timestamp": day,
+                    "spot_price": 67000.0,
+                    "aggregate_oi_usd": 4_200_000_000.0,
+                    "funding_rate": 0.00018,
+                    "funding_zscore": 0.5,
+                    "provider": "binance_futures",
+                }
+            )
         collector._persist_price_history([result])
         cached = cache.read_history()
         cached_days = {row.get("timestamp"): row for row in cached}
@@ -335,24 +341,39 @@ def test_collector_dedupes_price_history_by_day() -> None:
         collector = LiveCollector(cache=cache)
 
         r1 = AdapterResult(provider="binance_futures")
-        r1.history.append({
-            "timestamp": "2026-07-22", "spot_price": 67000.0,
-            "aggregate_oi_usd": 4_200_000_000.0, "funding_rate": 0.00018,
-            "funding_zscore": 0.5, "provider": "binance_futures",
-        })
+        r1.history.append(
+            {
+                "timestamp": "2026-07-22",
+                "spot_price": 67000.0,
+                "aggregate_oi_usd": 4_200_000_000.0,
+                "funding_rate": 0.00018,
+                "funding_zscore": 0.5,
+                "provider": "binance_futures",
+            }
+        )
         collector._persist_price_history([r1])
 
         r2 = AdapterResult(provider="binance_futures")
-        r2.history.append({
-            "timestamp": "2026-07-22", "spot_price": 67500.0,
-            "aggregate_oi_usd": 4_300_000_000.0, "funding_rate": 0.00020,
-            "funding_zscore": 0.6, "provider": "binance_futures",
-        })
-        r2.history.append({
-            "timestamp": "2026-07-23", "spot_price": 68000.0,
-            "aggregate_oi_usd": 4_400_000_000.0, "funding_rate": 0.00022,
-            "funding_zscore": 0.7, "provider": "binance_futures",
-        })
+        r2.history.append(
+            {
+                "timestamp": "2026-07-22",
+                "spot_price": 67500.0,
+                "aggregate_oi_usd": 4_300_000_000.0,
+                "funding_rate": 0.00020,
+                "funding_zscore": 0.6,
+                "provider": "binance_futures",
+            }
+        )
+        r2.history.append(
+            {
+                "timestamp": "2026-07-23",
+                "spot_price": 68000.0,
+                "aggregate_oi_usd": 4_400_000_000.0,
+                "funding_rate": 0.00022,
+                "funding_zscore": 0.7,
+                "provider": "binance_futures",
+            }
+        )
         collector._persist_price_history([r2])
 
         cached = cache.read_history()
@@ -383,26 +404,39 @@ def test_collector_merges_price_history_with_cached() -> None:
 
         old_result = AdapterResult(provider="binance_futures")
         for day in ("2026-07-18", "2026-07-19", "2026-07-20"):
-            old_result.history.append({
-                "timestamp": day, "spot_price": 66000.0,
-                "aggregate_oi_usd": 4_100_000_000.0, "funding_rate": 0.0001,
-                "funding_zscore": 0.0, "provider": "binance_futures",
-            })
+            old_result.history.append(
+                {
+                    "timestamp": day,
+                    "spot_price": 66000.0,
+                    "aggregate_oi_usd": 4_100_000_000.0,
+                    "funding_rate": 0.0001,
+                    "funding_zscore": 0.0,
+                    "provider": "binance_futures",
+                }
+            )
         collector._persist_price_history([old_result])
 
         new_result = AdapterResult(provider="binance_futures")
         for day in ("2026-07-21", "2026-07-22"):
-            new_result.history.append({
-                "timestamp": day, "spot_price": 67000.0,
-                "aggregate_oi_usd": 4_200_000_000.0, "funding_rate": 0.00018,
-                "funding_zscore": 0.5, "provider": "binance_futures",
-            })
+            new_result.history.append(
+                {
+                    "timestamp": day,
+                    "spot_price": 67000.0,
+                    "aggregate_oi_usd": 4_200_000_000.0,
+                    "funding_rate": 0.00018,
+                    "funding_zscore": 0.5,
+                    "provider": "binance_futures",
+                }
+            )
 
         merged = collector._merge_price_history(new_result.history)
         merged_days = sorted({row.get("timestamp") for row in merged})
         assert merged_days == [
-            "2026-07-18", "2026-07-19", "2026-07-20",
-            "2026-07-21", "2026-07-22",
+            "2026-07-18",
+            "2026-07-19",
+            "2026-07-20",
+            "2026-07-21",
+            "2026-07-22",
         ], f"expected 5 days merged, got {merged_days}"
 
 
@@ -428,34 +462,29 @@ def test_collector_persists_price_history_to_archive() -> None:
 
         result = AdapterResult(provider="binance_futures")
         for day in ("2026-07-20", "2026-07-21", "2026-07-22"):
-            result.history.append({
-                "timestamp": day,
-                "spot_price": 67000.0,
-                "aggregate_oi_usd": 4_200_000_000.0,
-                "funding_rate": 0.00018,
-                "funding_zscore": 0.5,
-                "provider": "binance_futures",
-            })
+            result.history.append(
+                {
+                    "timestamp": day,
+                    "spot_price": 67000.0,
+                    "aggregate_oi_usd": 4_200_000_000.0,
+                    "funding_rate": 0.00018,
+                    "funding_zscore": 0.5,
+                    "provider": "binance_futures",
+                }
+            )
         collector._persist_price_history([result])
 
         # Read only the daily_metrics archive rows; ignore other writes
         # the collector may have made for key_levels etc.
         archive_rows = archive.read_records(data_type="daily_metrics")
-        assert archive_rows, (
-            "expected at least one daily_metrics archive row, got 0"
-        )
+        assert archive_rows, "expected at least one daily_metrics archive row, got 0"
         # The most recent day must be the one persisted.
-        latest_day = max(
-            str(r.get("timestamp") or "") for r in archive_rows
-        )
+        latest_day = max(str(r.get("timestamp") or "") for r in archive_rows)
         assert latest_day == "2026-07-22", (
             f"expected archive to keep the latest day 2026-07-22, got {latest_day}"
         )
         # That row must carry the same series_key + an archive_captured_at stamp.
-        latest_row = next(
-            r for r in archive_rows
-            if str(r.get("timestamp") or "") == latest_day
-        )
+        latest_row = next(r for r in archive_rows if str(r.get("timestamp") or "") == latest_day)
         assert latest_row.get("series_key") == "binance_futures:BTC", (
             f"archive row missing series_key, got {latest_row}"
         )

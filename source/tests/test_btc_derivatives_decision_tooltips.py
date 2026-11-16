@@ -28,7 +28,10 @@ def _node(script: str) -> dict:
 
     result = subprocess.run(
         ["node", "--input-type=module", "-e", script],
-        check=True, capture_output=True, text=True, encoding="utf-8",
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         cwd=str(REPO),
     )
     return json.loads(result.stdout)
@@ -119,8 +122,7 @@ def test_btc_derivatives_decision_cards_invoke_knowledgeTooltip() -> None:
     # Must still import knowledgeTooltip (already used by the key level
     # strip, but we want a clear dependency).
     assert "knowledgeTooltip" in content, (
-        "btc_derivatives.js must import knowledgeTooltip to surface "
-        "decision-card term links"
+        "btc_derivatives.js must import knowledgeTooltip to surface decision-card term links"
     )
 
     # The function renderDecisionCards must reference the card-id map

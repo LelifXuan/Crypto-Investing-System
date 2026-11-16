@@ -115,9 +115,7 @@ def test_key_levels_axis_prevents_single_call_wall_rising_from_becoming_strong_b
         },
     )
 
-    key_block = next(
-        block for block in result["inference_blocks"] if block["id"] == "key_levels"
-    )
+    key_block = next(block for block in result["inference_blocks"] if block["id"] == "key_levels")
     assert result["key_levels_axis"]["overall_signal"] == "bearish_confirmed"
     assert "call_wall_rising" not in result["helps_long"]
     assert key_block["tone"] == "bearish"
@@ -147,9 +145,7 @@ def test_stable_key_level_basis_uses_concise_capsule_copy() -> None:
         options_wall_signal=axis,
     )
 
-    key_block = next(
-        block for block in result["inference_blocks"] if block["id"] == "key_levels"
-    )
+    key_block = next(block for block in result["inference_blocks"] if block["id"] == "key_levels")
     assert key_block["basis"] == [
         "Call Wall 未出现有效迁移",
         "Put Wall 未出现有效迁移",

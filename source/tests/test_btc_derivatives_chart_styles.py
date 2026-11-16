@@ -20,13 +20,9 @@ def test_chart_dataset_accepts_style_contract() -> None:
 
 def test_option_chart_series_emit_visually_distinct_styles() -> None:
     charts = build_consolidated_dashboard_charts(**_inputs())["charts"]
-    levels = {
-        item["label"]: item["style"]
-        for item in charts["key_levels_history"]["datasets"]
-    }
+    levels = {item["label"]: item["style"] for item in charts["key_levels_history"]["datasets"]}
     risk = {
-        item["label"]: item["style"]
-        for item in charts["options_risk_premium_history"]["datasets"]
+        item["label"]: item["style"] for item in charts["options_risk_premium_history"]["datasets"]
     }
 
     assert levels["Spot"]["borderWidth"] > levels["Max Pain"]["borderWidth"]

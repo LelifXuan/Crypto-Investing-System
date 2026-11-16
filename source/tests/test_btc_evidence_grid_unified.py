@@ -25,8 +25,8 @@ def test_workbench_removes_persistent_indicator_rail_and_keeps_inference_audit_g
     shell_start = source.index('<div class="btc-derivatives-page">')
     shell = source[shell_start : shell_start + 1800]
     assert "renderWorkbenchEvidenceRail()" not in shell
-    assert 'id="btc-open-summary-evidence"' in source
-    assert 'firstChartInspection("leverage_pressure_timeline")' in source
+    assert 'id="btc-open-summary-evidence"' not in source
+    assert "mountInspector" not in source
 
     # The supporting audit section remains below and keeps the inference
     # blocks for users who need the full audit trail.

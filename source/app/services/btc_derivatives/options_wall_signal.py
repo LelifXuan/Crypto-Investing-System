@@ -139,9 +139,7 @@ def _expiry_calendar_context(
         "labels": labels,
         "note": note,
         "monthly_expiry": last_friday.date().isoformat(),
-        "quad_witching_reference": third_friday.date().isoformat()
-        if is_quarter_month
-        else None,
+        "quad_witching_reference": third_friday.date().isoformat() if is_quarter_month else None,
     }
 
 
@@ -325,16 +323,17 @@ def _confidence(
 
 def _aggregate(levels: Mapping[str, Mapping[str, Any]]) -> tuple[str, Bias, str, list[str]]:
     bullish_confirmed = [
-        level["label"] for level in levels.values()
+        level["label"]
+        for level in levels.values()
         if level.get("bias") == "bullish" and level.get("confirmation") == "confirmed"
     ]
     bearish_confirmed = [
-        level["label"] for level in levels.values()
+        level["label"]
+        for level in levels.values()
         if level.get("bias") == "bearish" and level.get("confirmation") == "confirmed"
     ]
     divergent = [
-        level["label"] for level in levels.values()
-        if level.get("confirmation") == "divergent"
+        level["label"] for level in levels.values() if level.get("confirmation") == "divergent"
     ]
     conflicts: list[str] = []
     if bullish_confirmed and bearish_confirmed:
@@ -430,7 +429,8 @@ def evaluate_key_levels_axis(
         ),
     }
     usable_levels = [
-        level for level in levels.values()
+        level
+        for level in levels.values()
         if level["value"] is not None and level["previous_value"] is not None
     ]
     status = "ok" if _finite(spot_price) is not None and usable_levels else "data_insufficient"
@@ -463,9 +463,7 @@ def evaluate_key_levels_axis(
             "signal": expiry_context["cycle"],
             "bias": "neutral",
             "confirmation": "metadata",
-            "explanation": (
-                f"{'、'.join(expiry_context['labels'])}：{expiry_context['note']}"
-            ),
+            "explanation": (f"{'、'.join(expiry_context['labels'])}：{expiry_context['note']}"),
         }
     )
     if rollover:

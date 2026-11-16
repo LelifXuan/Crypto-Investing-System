@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from math import isfinite
 from typing import Any
 
@@ -11,21 +12,57 @@ from app.services.btc_derivatives.constant_maturity import (
     BUCKET_DTE,
     select_constant_maturity_expiry,
 )
+from app.services.btc_derivatives.context_inputs import basis_input_state
 from app.services.btc_derivatives.expiry_policy import (
     classify_expiry,
     nearest_standard_expiry,
     standard_expiries,
 )
+from app.services.btc_derivatives.funding_contract import funding_signal
 from app.services.btc_derivatives.futures_metrics import (
     futures_metrics,
-    pct_change,
+    unique_futures,
+)
+from app.services.btc_derivatives.futures_read_model import (
+    current_futures,
+    current_futures_rows,
+    futures_read_rows,
+    futures_snapshots,
 )
 from app.services.btc_derivatives.market_state_engine import (
     build_key_level_cards,
     build_market_state,
     decision_cards,
 )
-from app.services.btc_derivatives.models import FuturesSnapshot, OptionQuote
+from app.services.btc_derivatives.max_pain import (
+    MAX_PAIN_VERSION,
+    verified_max_pain_history,
+)
+from app.services.btc_derivatives.max_pain import (
+    max_pain_movement as observed_pain_movement,
+)
+from app.services.btc_derivatives.models import OptionQuote
+from app.services.btc_derivatives.option_aggregates import (
+    AGGREGATE_VERSION,
+    aggregate_movement,
+    complete_total,
+    option_aggregates,
+    ratio,
+    verified_aggregate_history,
+)
+from app.services.btc_derivatives.option_iv import iv_coverage, verified_iv_history
+from app.services.btc_derivatives.option_money import price as option_price
+from app.services.btc_derivatives.option_price_contract import (
+    LEGACY_OPTION_PRICE_REASON,
+    OPTION_PRICE_VERSION,
+    price_coverage,
+    valuation_reference,
+    verified_price_history,
+)
+from app.services.btc_derivatives.option_quantity import (
+    quantity_coverage,
+    verified_quantity_history,
+)
 from app.services.btc_derivatives.options_metrics import (
     atm_iv_term_structure,
     chain_rows_for_expiry,
@@ -33,20 +70,24 @@ from app.services.btc_derivatives.options_metrics import (
     liquidity_class,
     max_pain,
     mid_price,
-    option_walls,
-    put_call_ratios,
     skew_25d,
     spread_pct,
     standardized_protection_costs,
 )
 from app.services.btc_derivatives.options_wall_signal import evaluate_key_levels_axis
+from app.services.btc_derivatives.price_oi_pairing import select_price_oi_window
+from app.services.btc_derivatives.protection_contract import (
+    PROTECTION_VERSION,
+    comparable_maturity,
+    protection_history_stats,
+    verified_protection_history,
+)
+from app.services.btc_derivatives.snapshot_clock import chart_clock
+from app.services.btc_derivatives.sources.bybit_catalog import currency_coverage
 from app.services.btc_derivatives.time_window_policy import (
     TIME_WINDOW_POLICY,
     filter_history_window,
     resolve_window,
-)
-from app.services.btc_derivatives.wall_tracker import (
-    movement_summary,
 )
 from app.services.indicator_judgement import build_indicator_judgement
 
@@ -61,6 +102,15 @@ def _finite(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if isfinite(number) else None
+
+
+def _distance(value, reference):
+    value, reference = option_price(value), option_price(reference)
+    return (
+        float((value - reference) / reference)
+        if value is not None and reference is not None
+        else None
+    )
 
 
 def _last_history_number(history: list[dict[str, Any]], key: str) -> float | None:
@@ -142,36 +192,6 @@ def _parse_expiry_date(value: Any) -> date | None:
     return None
 
 
-def _basis_pct(mark_price: float | None, spot_price: float | None) -> float | None:
-    if mark_price is None or spot_price is None or spot_price <= 0:
-        return None
-    return (mark_price - spot_price) / spot_price
-
-
-def _annualized_basis_pct(
-    basis_pct: float | None,
-    expiry: str | None,
-    *,
-    as_of: date,
-) -> float | None:
-    expiry_date = _parse_expiry_date(expiry)
-    if basis_pct is None or expiry_date is None:
-        return None
-    dte = (expiry_date - as_of).days
-    if dte <= 0:
-        return None
-    return basis_pct * 365 / dte
-
-
-def _wall_concentration(rows: list[Any], option_type: str, wall_oi: Any) -> float | None:
-    total = sum(
-        _finite(getattr(getattr(row, option_type, None), "open_interest", None)) or 0
-        for row in rows
-    )
-    value = _finite(wall_oi)
-    return value / total if value is not None and total > 0 else None
-
-
 def _maturity_band(dte: int | None) -> str:
     if dte is None:
         return "unknown"
@@ -202,8 +222,10 @@ def _options_direction(ladder: list[dict[str, Any]]) -> dict[str, Any]:
     for band, values in by_band.items():
         average = sum(values) / len(values)
         band_states[band] = (
-            "DOWNSIDE_PROTECTION" if average >= 0.03
-            else "UPSIDE_DEMAND" if average <= -0.03
+            "DOWNSIDE_PROTECTION"
+            if average >= 0.03
+            else "UPSIDE_DEMAND"
+            if average <= -0.03
             else "BALANCED"
         )
     directional = {value for value in band_states.values() if value != "BALANCED"}
@@ -255,9 +277,11 @@ def _interpolate_metric(
         weight = (target_dte - lower[0]) / (upper[0] - lower[0])
         return low_value + weight * (high_value - low_value), sources, "interpolated"
     source = min(points, key=lambda item: abs(item[0] - target_dte))
-    return float(source[1]["protection_cost"][key]), sources or [
-        {"expiry": source[1]["expiry"], "dte": source[0]}
-    ], "single_source"
+    return (
+        float(source[1]["protection_cost"][key]),
+        sources or [{"expiry": source[1]["expiry"], "dte": source[0]}],
+        "single_source",
+    )
 
 
 def _break_legacy_rolls(
@@ -302,13 +326,9 @@ def _break_legacy_rolls(
             # on the very first row in theory, but break_reason is only set when
             # previous_* is not None, so the lookups below are safe.
             if break_reason == "expiry_rollover":
-                current["series_break_detail"] = (
-                    f"expiry_rollover:{previous_expiry}->{expiry}"
-                )
+                current["series_break_detail"] = f"expiry_rollover:{previous_expiry}->{expiry}"
             elif break_reason == "method_change":
-                current["series_break_detail"] = (
-                    f"method_change:{previous_method}->{method}"
-                )
+                current["series_break_detail"] = f"method_change:{previous_method}->{method}"
         output.append(current)
         previous_expiry = expiry
         previous_method = method
@@ -329,6 +349,15 @@ def _serialize_side(quote: OptionQuote | None) -> dict[str, Any] | None:
         "open_interest": quote.open_interest,
         "volume_24h": quote.volume_24h,
         "liquidity": liquidity_class(quote),
+        "native_bid": quote.native_bid,
+        "native_ask": quote.native_ask,
+        "native_mark": quote.native_mark,
+        "premium_currency": quote.premium_currency,
+        "price_currency": quote.price_currency,
+        "index_price": quote.index_price,
+        "price_reference_at": quote.price_reference_at,
+        "observed_at": quote.quote_at or quote.observed_at,
+        "quantity": quote.quantity,
     }
 
 
@@ -349,59 +378,80 @@ class BtcDerivativesService:
             else datetime.now(timezone.utc).date()
         )
         quotes = [
-                OptionQuote(
-                    expiry=item.expiry,
-                    strike=item.strike,
-                    option_type=item.option_type,
-                    bid=item.bid,
-                    ask=item.ask,
-                    mark=item.mark_price,
-                    iv=item.iv,
-                    delta=item.delta,
-                    gamma=item.gamma,
-                    theta=item.theta,
-                    vega=item.vega,
-                    open_interest=item.open_interest,
-                    volume_24h=item.volume_24h,
-                    timestamp=(item.provider_timestamp or item.collected_at).isoformat(),
-                    provider=item.provider,
-                )
-                for item in live_snapshot.options
-            ]
-        futures = [
-                FuturesSnapshot(
-                    exchange=item.provider,
-                    instrument=item.instrument,
-                    timestamp=(item.provider_timestamp or item.collected_at).isoformat(),
-                    mark_price=item.mark_price,
-                    index_price=item.index_price,
-                    funding_rate=item.funding_rate,
-                    open_interest_usd=item.open_interest_usd,
-                    volume_24h_usd=item.volume_24h_usd,
-                    expiry=item.expiry,
-                    basis_pct=item.basis_pct,
-                    annualized_basis_pct=item.annualized_basis_pct,
-                )
-                for item in live_snapshot.perps
-            ]
+            OptionQuote(
+                expiry=item.expiry,
+                strike=item.strike,
+                option_type=item.option_type,
+                bid=item.bid,
+                ask=item.ask,
+                mark=item.mark_price,
+                native_bid=item.native_bid,
+                native_ask=item.native_ask,
+                native_mark=item.native_mark,
+                premium_currency=item.premium_currency,
+                price_currency=item.price_currency,
+                price_contract_version=item.price_contract_version,
+                index_price=item.index_price,
+                price_reference_at=item.price_reference_at,
+                model_reference_price=valuation_reference(item),
+                expires_at=item.expires_at,
+                observed_at=item.valuation_at or item.provider_timestamp or item.observed_at,
+                quote_at=item.native_quote_at or item.provider_timestamp or item.observed_at,
+                quantity=item.quantity,
+                iv=item.iv,
+                delta=item.delta,
+                gamma=item.gamma,
+                theta=item.theta,
+                vega=item.vega,
+                open_interest=item.open_interest,
+                volume_24h=item.volume_24h,
+                timestamp=(item.provider_timestamp or item.collected_at).isoformat(),
+                provider=item.provider,
+            )
+            for item in live_snapshot.options
+        ]
+        futures = futures_snapshots(live_snapshot.perps)
+        currencies = {item.price_currency for item in live_snapshot.options if item.price_currency}
+        if len(currencies) > 1:
+            raise ValueError("mixed option quote currencies require separate snapshots")
+        price_currency = (
+            next(iter(currencies))
+            if currencies
+            else "USD"
+            if not any(item.price_contract_version for item in live_snapshot.options)
+            else None
+        )
         spot_values = [
-                item.underlying_price
-                for item in live_snapshot.options
-                if item.underlying_price is not None
-            ] or [
+            item.index_price
+            if item.price_contract_version == OPTION_PRICE_VERSION
+            else item.underlying_price
+            for item in live_snapshot.options
+            if LEGACY_OPTION_PRICE_REASON not in item.quality_notes
+            and (
+                item.index_price
+                if item.price_contract_version == OPTION_PRICE_VERSION
+                else item.underlying_price
+            )
+            is not None
+        ]
+        if not spot_values and not any(
+            item.price_contract_version or LEGACY_OPTION_PRICE_REASON in item.quality_notes
+            for item in live_snapshot.options
+        ):
+            spot_values = [
                 item.index_price or item.mark_price
-                for item in live_snapshot.perps
-                if item.index_price is not None or item.mark_price is not None
+                for item in current_futures(futures)
+                if (item.index_price is not None or item.mark_price is not None)
+                and item.quote_currency in {None, "USD"}
+                and item.exchange != "binance_futures"
             ]
         spot_price = (
-                sorted(spot_values)[len(spot_values) // 2]
-                if spot_values
-                else 0.0
+            option_price(sorted(spot_values)[len(spot_values) // 2]) if spot_values else None
         )
         all_expiries = sorted({quote.expiry for quote in quotes})
         expiries = standard_expiries(all_expiries, as_of=as_of)
         quotes = [quote for quote in quotes if quote.expiry in expiries]
-        if not expiries or spot_price <= 0:
+        if not expiries:
             raise ValueError("live snapshot lacks a usable BTC option chain")
         maturity_selection = select_constant_maturity_expiry(
             expiries,
@@ -421,9 +471,10 @@ class BtcDerivativesService:
                     if requested.dte and requested.dte > 0
                     else BUCKET_DTE[maturity_bucket]
                 )
-                selected_expiry = nearest_standard_expiry(
-                    expiries, as_of=as_of, target_dte=target_dte
-                ) or fallback_expiry
+                selected_expiry = (
+                    nearest_standard_expiry(expiries, as_of=as_of, target_dte=target_dte)
+                    or fallback_expiry
+                )
                 selection_status = "normalized"
                 selection_reason = "所选到期日不是标准月末到期，已迁移至最近标准到期日。"
         else:
@@ -433,46 +484,53 @@ class BtcDerivativesService:
                 selection_reason = "恒定期限模式忽略固定到期日，按期限桶选择标准到期日。"
         selected_context = classify_expiry(selected_expiry, as_of=as_of)
         chain = chain_rows_for_expiry(quotes, selected_expiry)
-        walls = option_walls(chain)
-        pain = max_pain(chain)
-        # The fallback pool is every standard expiry *other* than the
-        # selected one, in case the primary chain is too sparse to produce
-        # 25D call/put on its own. The metric stays per-selected-expiry in
-        # semantics; only missing sides are borrowed (skew_25d handles that).
-        skew_fallback_quotes = [
-            quote for quote in quotes if quote.expiry != selected_expiry
-        ]
+        aggregate = option_aggregates(
+            chain, source_quotes=[quote for quote in quotes if quote.expiry == selected_expiry]
+        )
+        walls = aggregate["walls"]
+        pain = max_pain(
+            chain, source_quotes=[quote for quote in quotes if quote.expiry == selected_expiry]
+        )
         skew = skew_25d(
             [quote for quote in quotes if quote.expiry == selected_expiry],
             spot_price,
             as_of=as_of,
-            fallback_quotes=skew_fallback_quotes,
         )
-        ratios = put_call_ratios(chain)
+        ratios = aggregate["ratios"]
         live_price_history = live_snapshot.price_history
         priced = [
             float(item["spot_price"])
             for item in live_price_history
             if item.get("spot_price") not in (None, 0)
         ]
-        price_change_pct = (
-            (priced[-1] - priced[0]) / abs(priced[0])
-            if len(priced) >= 2
-            else None
+        price_change_pct = (priced[-1] - priced[0]) / abs(priced[0]) if len(priced) >= 2 else None
+        price_oi_window = select_price_oi_window(
+            live_snapshot.price_oi_windows, as_of=live_snapshot.data_timestamp
         )
         metric_summary = futures_metrics(
             futures,
             price_change_pct=price_change_pct,
         )
-        history = list(live_snapshot.key_level_history)
+        futures = unique_futures(futures)
+        history = verified_aggregate_history(
+            verified_max_pain_history(
+                verified_price_history(
+                    verified_quantity_history(
+                        live_snapshot.key_level_history,
+                        provider=live_snapshot.primary_option_provider,
+                    )
+                )
+            )
+        )
         maturity_ladder: list[dict[str, Any]] = []
         for ladder_expiry in expiries:
             ladder_context = classify_expiry(ladder_expiry, as_of=as_of)
             ladder_quotes = [quote for quote in quotes if quote.expiry == ladder_expiry]
             ladder_rows = chain_rows_for_expiry(quotes, ladder_expiry)
-            ladder_walls = option_walls(ladder_rows)
-            ladder_pain = max_pain(ladder_rows)
-            ladder_ratios = put_call_ratios(ladder_rows)
+            ladder_aggregate = option_aggregates(ladder_rows, source_quotes=ladder_quotes)
+            ladder_walls = ladder_aggregate["walls"]
+            ladder_pain = max_pain(ladder_rows, source_quotes=ladder_quotes)
+            ladder_ratios = ladder_aggregate["ratios"]
             ladder_skew = skew_25d(
                 ladder_quotes,
                 spot_price,
@@ -486,9 +544,7 @@ class BtcDerivativesService:
             same_expiry_history = [
                 item for item in history if item.get("source_expiry") == ladder_expiry
             ]
-            total_oi = float(ladder_ratios.get("call_oi") or 0) + float(
-                ladder_ratios.get("put_oi") or 0
-            )
+            total_oi = ladder_ratios["total_oi"]
             maturity_ladder.append(
                 {
                     "expiry": ladder_expiry,
@@ -497,23 +553,23 @@ class BtcDerivativesService:
                     "maturity_band": _maturity_band(ladder_context.dte),
                     "call_wall": ladder_walls.get("call_wall_strike"),
                     "put_wall": ladder_walls.get("put_wall_strike"),
+                    "oi_aggregate_contract_version": AGGREGATE_VERSION,
+                    "oi_aggregate_coverage": ladder_ratios["coverage"],
                     "max_pain": ladder_pain.get("strike"),
-                    "call_wall_distance_pct": (
-                        (float(ladder_walls["call_wall_strike"]) - spot_price) / spot_price
-                        if ladder_walls.get("call_wall_strike") is not None else None
+                    "max_pain_evidence": {
+                        key: ladder_pain[key]
+                        for key in ("contract_version", "status", "reason", "coverage")
+                    },
+                    "call_wall_distance_pct": _distance(
+                        ladder_walls.get("call_wall_strike"), spot_price
                     ),
-                    "put_wall_distance_pct": (
-                        (float(ladder_walls["put_wall_strike"]) - spot_price) / spot_price
-                        if ladder_walls.get("put_wall_strike") is not None else None
+                    "put_wall_distance_pct": _distance(
+                        ladder_walls.get("put_wall_strike"), spot_price
                     ),
                     "call_wall_oi": ladder_walls.get("call_wall_oi"),
                     "put_wall_oi": ladder_walls.get("put_wall_oi"),
-                    "call_wall_concentration": _wall_concentration(
-                        ladder_rows, "call", ladder_walls.get("call_wall_oi")
-                    ),
-                    "put_wall_concentration": _wall_concentration(
-                        ladder_rows, "put", ladder_walls.get("put_wall_oi")
-                    ),
+                    "call_wall_concentration": ladder_walls.get("call_wall_concentration"),
+                    "put_wall_concentration": ladder_walls.get("put_wall_concentration"),
                     "total_oi": total_oi,
                     "atm_iv": next(
                         (
@@ -527,21 +583,27 @@ class BtcDerivativesService:
                     "put_call_ratios": ladder_ratios,
                     "protection_cost": protection_cost,
                     "wall_movement": {
-                        "call_wall": movement_summary(same_expiry_history, "call_wall_strike"),
-                        "put_wall": movement_summary(same_expiry_history, "put_wall_strike"),
+                        f"{side}_wall": aggregate_movement(
+                            same_expiry_history,
+                            f"{side}_wall_strike",
+                            current=ladder_walls.get(f"{side}_wall_strike"),
+                            provider=live_snapshot.primary_option_provider,
+                            expiry=ladder_expiry,
+                        )
+                        for side in ("call", "put")
                     },
                     "data_status": (
-                        "ok" if ladder_skew.get("status") == "ok" and total_oi > 0
+                        "ok"
+                        if ladder_skew.get("status") == "ok"
+                        and (total_oi or 0) > 0
+                        and ladder_pain["status"] == "ok"
                         else "partial"
                     ),
                 }
             )
-        ladder_total_oi = sum(float(item.get("total_oi") or 0) for item in maturity_ladder)
+        ladder_total_oi = complete_total(item.get("total_oi") for item in maturity_ladder)
         for item in maturity_ladder:
-            item["term_oi_share"] = (
-                float(item.get("total_oi") or 0) / ladder_total_oi
-                if ladder_total_oi > 0 else None
-            )
+            item["term_oi_share"] = ratio(item.get("total_oi"), ladder_total_oi)
         options_direction = _options_direction(maturity_ladder)
         iv_values = [
             float(value)
@@ -557,9 +619,12 @@ class BtcDerivativesService:
             None,
         )
         iv_state = (
-            "iv_high" if selected_iv is not None and selected_iv >= 0.65
-            else "iv_low" if selected_iv is not None and selected_iv <= 0.40
-            else "iv_neutral" if selected_iv is not None
+            "iv_high"
+            if selected_iv is not None and selected_iv >= 0.65
+            else "iv_low"
+            if selected_iv is not None and selected_iv <= 0.40
+            else "iv_neutral"
+            if selected_iv is not None
             else "data_insufficient"
         )
         volatility_risk = {
@@ -570,13 +635,12 @@ class BtcDerivativesService:
                 "iv_neutral": "隐含波动率处于常态区间",
             }.get(iv_state, "波动率数据不足"),
             "selected_atm_iv": selected_iv,
-            "term_slope": (
-                iv_values[-1] - iv_values[0] if len(iv_values) >= 2 else None
-            ),
+            "term_slope": (iv_values[-1] - iv_values[0] if len(iv_values) >= 2 else None),
             "basis": "标准到期日 ATM IV 与期限斜率",
         }
         target_dte = BUCKET_DTE[maturity_bucket]
-        interpolated_cost: dict[str, Any] = {}
+        interpolated_cost: dict[str, Any] = {"contract_version": PROTECTION_VERSION}
+        interpolation_by_metric = {}
         interpolation_sources: list[dict[str, Any]] = []
         interpolation_status = "data_insufficient"
         for key in (
@@ -586,11 +650,23 @@ class BtcDerivativesService:
         ):
             value, sources, status = _interpolate_metric(maturity_ladder, target_dte, key)
             interpolated_cost[key] = value
-            if len(sources) > len(interpolation_sources):
+            interpolation_by_metric[key] = {
+                "status": status,
+                "sources": [
+                    {
+                        **source,
+                        "provider": term["protection_cost"].get("provider"),
+                        "selection": term["protection_cost"].get("selection", {}),
+                    }
+                    for source in sources
+                    for term in maturity_ladder
+                    if term["expiry"] == source["expiry"]
+                ],
+            }
+            # The compatibility summary describes Put protection, rather than
+            # borrowing Call's interpolation status when Put has only one term.
+            if key == "put_protection_cost_pct":
                 interpolation_sources = sources
-            if status == "interpolated":
-                interpolation_status = status
-            elif interpolation_status == "data_insufficient":
                 interpolation_status = status
         interpolated_cost.update(
             {
@@ -598,60 +674,10 @@ class BtcDerivativesService:
                 "sources": interpolation_sources,
                 "interpolation_status": interpolation_status,
                 "selection_method": "constant_delta",
+                "interpolation_by_metric": interpolation_by_metric,
             }
         )
-        futures_basis = {
-            row.instrument: {
-                "basis_pct": (
-                    row.basis_pct
-                    if row.basis_pct is not None
-                    else _basis_pct(row.mark_price, row.index_price or spot_price)
-                ),
-                "annualized_basis_pct": row.annualized_basis_pct,
-            }
-            for row in futures
-        }
-        for row in futures:
-            basis_pct = futures_basis[row.instrument]["basis_pct"]
-            futures_basis[row.instrument]["annualized_basis_pct"] = (
-                row.annualized_basis_pct
-                if row.annualized_basis_pct is not None
-                else _annualized_basis_pct(basis_pct, row.expiry, as_of=as_of)
-            )
-
-        futures_rows = [
-            {
-                "exchange": row.exchange,
-                "instrument": row.instrument,
-                "timestamp": row.timestamp,
-                "mark_price": row.mark_price,
-                "funding_rate": row.funding_rate,
-                "open_interest_usd": row.open_interest_usd,
-                "oi_change_pct": pct_change(
-                    row.open_interest_usd,
-                    row.open_interest_usd_prev,
-                ),
-                "volume_24h_usd": row.volume_24h_usd,
-                "expiry": row.expiry,
-                "basis_pct": futures_basis[row.instrument]["basis_pct"],
-                "annualized_basis_pct": futures_basis[row.instrument][
-                    "annualized_basis_pct"
-                ],
-            }
-            for row in futures
-        ]
-        basis_points = [
-            {
-                "expiry": row.expiry,
-                "basis_pct": futures_basis[row.instrument]["basis_pct"],
-                "annualized_basis_pct": futures_basis[row.instrument][
-                    "annualized_basis_pct"
-                ],
-            }
-            for row in futures
-            if row.expiry
-            and futures_basis[row.instrument]["basis_pct"] is not None
-        ]
+        futures_rows, basis_points = futures_read_rows(futures, as_of=as_of, spot_price=spot_price)
         atm_points = atm_iv_term_structure(quotes, spot_price)
         smile_points = iv_smile(chain)
         strike_limit = None if strike_range_pct == "all" else float(strike_range_pct) / 100
@@ -665,7 +691,8 @@ class BtcDerivativesService:
             }
             for row, smile in zip(chain, smile_points, strict=False)
             if strike_limit is None
-            or abs(row.strike - spot_price) / spot_price <= strike_limit
+            or spot_price is None
+            or abs(row.strike - spot_price) / spot_price <= Decimal(str(strike_limit))
         ]
         price_history = filter_history_window(
             live_snapshot.price_history,
@@ -684,21 +711,24 @@ class BtcDerivativesService:
             as_of=as_of,
         )
         bucket_history = [
-            item
-            for item in history
-            if item.get("maturity_bucket") in {None, maturity_bucket}
+            item for item in history if item.get("maturity_bucket") in {None, maturity_bucket}
         ]
-        risk_history = _break_legacy_rolls(
-            filter_history_window(
-                bucket_history,
-                resolve_window("hedge_cost", window),
-                as_of=as_of,
-            ),
-            expiry_mode=expiry_mode,
+        risk_history = verified_protection_history(
+            verified_iv_history(
+                _break_legacy_rolls(
+                    filter_history_window(
+                        bucket_history,
+                        resolve_window("hedge_cost", window),
+                        as_of=as_of,
+                    ),
+                    expiry_mode=expiry_mode,
+                ),
+            )
         )
         consolidated = build_consolidated_dashboard_charts(
+            option_currency=price_currency,
             price_history=price_history,
-            futures_rows=futures_rows,
+            futures_rows=current_futures_rows(futures_rows),
             basis_points=basis_points,
             atm_iv_points=atm_points,
             strike_rows=strike_rows,
@@ -710,18 +740,40 @@ class BtcDerivativesService:
             risk_history=risk_history,
         )
         charts = consolidated["charts"]
+        for chart_id, labels in (
+            ("key_levels_history", {"Call Wall", "Put Wall", "Max Pain"}),
+            ("options_risk_premium_history", {"Put/Call OI", "Put/Call Volume"}),
+        ):
+            for dataset in charts[chart_id]["datasets"]:
+                if dataset["label"] in labels:
+                    dataset.setdefault("style", {})["spanGaps"] = False
+        if live_snapshot.primary_option_provider == "okx":
+            chart = charts["strike_surface"]
+            chart["axes"]["y_oi"]["unit"] = "BTC"
+            chart["metadata"]["quantity_currency"] = "BTC"
+            for dataset in chart["datasets"]:
+                if dataset["label"] in {"Call OI", "Put OI"}:
+                    dataset["unit"] = "BTC"
+                    dataset["value_format"] = "raw"
         movement_history = filter_history_window(
             same_expiry_history,
             "30D",
             as_of=as_of,
         )
         wall_movement = {
-            "call_wall": movement_summary(movement_history, "call_wall_strike"),
-            "put_wall": movement_summary(movement_history, "put_wall_strike"),
+            f"{side}_wall": aggregate_movement(
+                movement_history,
+                f"{side}_wall_strike",
+                current=walls.get(f"{side}_wall_strike"),
+                provider=live_snapshot.primary_option_provider,
+                expiry=selected_expiry,
+            )
+            for side in ("call", "put")
         }
-        max_pain_movement = movement_summary(
-            movement_history,
-            "max_pain_strike",
+        max_pain_movement = (
+            observed_pain_movement(movement_history)
+            if pain["status"] == "ok"
+            else "data_insufficient"
         )
         current_timestamp = (
             live_snapshot.data_timestamp
@@ -743,11 +795,26 @@ class BtcDerivativesService:
             spot_price=spot_price,
             previous_spot_price=_finite(previous_key_level.get("spot_price")),
             call_wall=walls.get("call_wall_strike"),
-            previous_call_wall=_finite(previous_key_level.get("call_wall_strike")),
+            previous_call_wall=(
+                _finite(previous_key_level.get("call_wall_strike"))
+                if previous_key_level.get("source_provider")
+                == live_snapshot.primary_option_provider
+                else None
+            ),
             put_wall=walls.get("put_wall_strike"),
-            previous_put_wall=_finite(previous_key_level.get("put_wall_strike")),
+            previous_put_wall=(
+                _finite(previous_key_level.get("put_wall_strike"))
+                if previous_key_level.get("source_provider")
+                == live_snapshot.primary_option_provider
+                else None
+            ),
             max_pain=pain.get("strike"),
-            previous_max_pain=_finite(previous_key_level.get("max_pain_strike")),
+            previous_max_pain=(
+                _finite(previous_key_level.get("max_pain_strike"))
+                if previous_key_level.get("source_provider")
+                == live_snapshot.primary_option_provider
+                else None
+            ),
             data_quality_status=live_snapshot.snapshot_state,
             provider=live_snapshot.primary_option_provider,
             quality=live_snapshot.snapshot_state,
@@ -755,9 +822,7 @@ class BtcDerivativesService:
             rollover=bool(previous_key_level.get("rollover")),
             provider_changed=bool(previous_key_level.get("source_provider_change")),
             comparison_basis=(
-                "previous_utc_day"
-                if previous_key_level
-                else "missing_previous_utc_day"
+                "previous_utc_day" if previous_key_level else "missing_previous_utc_day"
             ),
             comparison_timestamp=comparison_timestamp,
             comparison_is_same_day=comparison_is_same_day,
@@ -776,50 +841,34 @@ class BtcDerivativesService:
             },
         )
         funding_median = metric_summary.get("funding_median")
-        funding_state = (
-            "positive_hot"
-            if funding_median is not None and funding_median >= 0.0003
-            else "negative_hot"
-            if funding_median is not None and funding_median <= -0.0003
-            else "neutral"
-        )
+        funding_state = funding_signal(metric_summary)
         basis_values = [
             row.annualized_basis_pct
-            for row in futures
+            for row in current_futures(futures)
             if row.annualized_basis_pct is not None
         ]
-        basis_state = (
-            "basis_rising"
-            if basis_values and sum(basis_values) / len(basis_values) > 0.08
-            else "neutral"
-        )
-        latest_hedge_cost = interpolated_cost.get("put_protection_cost_pct")
-        hedge_cost_state = (
-            "expensive"
-            if latest_hedge_cost is not None and latest_hedge_cost >= 0.03
-            else "cheap"
-            if latest_hedge_cost is not None and latest_hedge_cost <= 0.015
-            else "neutral"
-        )
-        comparable_costs = [
-            float(value)
-            for item in risk_history
-            if item.get("constant_maturity_interpolated")
-            if (value := _finite(item.get("put_protection_cost_pct"))) is not None
-        ]
-        previous_cost = comparable_costs[-1] if comparable_costs else None
-        seven_day_cost = comparable_costs[-7] if len(comparable_costs) >= 7 else None
-        cost_percentile = (
-            sum(value <= float(latest_hedge_cost) for value in comparable_costs)
-            / len(comparable_costs)
-            if latest_hedge_cost is not None and comparable_costs else None
+        basis_state = basis_input_state(basis_values)
+        raw_hedge_cost = interpolated_cost.get("put_protection_cost_pct")
+        latest_hedge_cost = None if isinstance(raw_hedge_cost, bool) else _finite(raw_hedge_cost)
+        if latest_hedge_cost is not None and latest_hedge_cost < 0:
+            latest_hedge_cost = None
+        hedge_cost_state = "data_insufficient" if latest_hedge_cost is None else "unrated"
+        providers = {
+            item["provider"]
+            for item in interpolation_by_metric["put_protection_cost_pct"]["sources"]
+        }
+        cost_statistics = protection_history_stats(
+            risk_history,
+            latest_hedge_cost if comparable_maturity(interpolated_cost) else None,
+            as_of=live_snapshot.data_timestamp,
+            provider=next(iter(providers)) if len(providers) == 1 else None,
+            bucket=maturity_bucket,
         )
         protection_cost_regime = {
             "state": hedge_cost_state,
             "label": {
-                "expensive": "保护成本偏高",
-                "cheap": "保护成本偏低",
-                "neutral": "保护成本处于常态区间",
+                "unrated": "保护成本已显示，暂不评价贵便宜",
+                "data_insufficient": "保护成本待确认",
             }[hedge_cost_state],
             "current_put_cost_pct": latest_hedge_cost,
             "current_call_cost_pct": interpolated_cost.get("call_protection_cost_pct"),
@@ -830,22 +879,12 @@ class BtcDerivativesService:
                 and interpolated_cost.get("call_protection_cost_pct") is not None
                 else None
             ),
-            "change_1d": (
-                (float(latest_hedge_cost) - previous_cost) / abs(previous_cost)
-                if latest_hedge_cost is not None and previous_cost not in {None, 0}
-                else None
-            ),
-            "change_7d": (
-                (float(latest_hedge_cost) - seven_day_cost) / abs(seven_day_cost)
-                if latest_hedge_cost is not None and seven_day_cost not in {None, 0}
-                else None
-            ),
-            "history_percentile": cost_percentile,
+            **cost_statistics,
             "interpolation_status": interpolation_status,
             "sources": interpolation_sources,
             "direction_effect": "risk_only",
             "primary_reason": (
-                "采用同 Delta、恒定期限成本；绝对水平只影响风险与对冲，不单独决定方向。"
+                "采用同 Delta、恒定期限报价估算；历史比较口径尚未校准，暂不评价贵便宜。"
             ),
         }
         analysis = build_market_state(
@@ -911,6 +950,10 @@ class BtcDerivativesService:
                 "data_points": len(charts[chart_id]["labels"]),
             }
         for chart_id, metadata in chart_windows.items():
+            if chart_id == "leverage_pressure_timeline":
+                charts[chart_id]["metadata"].update(metadata)
+                charts[chart_id]["metadata"]["quality"] = live_snapshot.snapshot_state
+                continue
             option_chart = chart_id in {
                 "strike_surface",
                 "key_levels_history",
@@ -919,11 +962,7 @@ class BtcDerivativesService:
             providers = sorted(
                 {
                     item.provider
-                    for item in (
-                        live_snapshot.options
-                        if option_chart
-                        else live_snapshot.perps
-                    )
+                    for item in (live_snapshot.options if option_chart else live_snapshot.perps)
                 }
             )
             charts[chart_id]["metadata"] = {
@@ -936,13 +975,28 @@ class BtcDerivativesService:
                     else (providers[0] if providers else None)
                 ),
                 "updated_at": (
-                    live_snapshot.data_timestamp.isoformat()
-                    if live_snapshot.data_timestamp
+                    at.isoformat()
+                    if (
+                        at := chart_clock(
+                            chart_id,
+                            charts[chart_id],
+                            options=[
+                                row
+                                for row in live_snapshot.options
+                                if chart_id != "strike_surface" or row.expiry == selected_expiry
+                            ],
+                            perps=current_futures_rows(futures_rows),
+                            history=risk_history,
+                            as_of=live_snapshot.data_timestamp,
+                        )
+                    )
                     else None
                 ),
                 "quality": live_snapshot.snapshot_state,
                 "missing_reason": charts[chart_id].get("empty_reason"),
             }
+        options_wall_signal["max_pain_contract_version"] = MAX_PAIN_VERSION
+        options_wall_signal["option_aggregate_contract_version"] = AGGREGATE_VERSION
         key_level_cards = build_key_level_cards(
             spot_price=spot_price,
             call_wall=walls.get("call_wall_strike"),
@@ -964,13 +1018,16 @@ class BtcDerivativesService:
                     if live_snapshot.data_timestamp
                     else None
                 ),
+                "data_clock_version": live_snapshot.data_clock_version,
                 "source_status": [
-                    item.model_dump(mode="json")
-                    for item in live_snapshot.source_status
+                    item.model_dump(mode="json") for item in live_snapshot.source_status
                 ],
                 "cards": decision_cards(analysis),
                 "futures": {
                     "rows": futures_rows,
+                    "price_oi": price_oi_window.model_dump(mode="json")
+                    if price_oi_window
+                    else None,
                     "metrics": metric_summary,
                     "charts": {
                         key: charts[key]
@@ -982,6 +1039,10 @@ class BtcDerivativesService:
                     },
                 },
                 "options": {
+                    "quantity_currency": "BTC"
+                    if live_snapshot.primary_option_provider == "okx"
+                    else None,
+                    "price_currency": price_currency,
                     "selected_expiry": selected_expiry,
                     "expiries": expiries,
                     "standard_expiries": expiries,
@@ -1047,8 +1108,7 @@ class BtcDerivativesService:
                             "signal_state": funding_state,
                             "value_num": funding_median,
                             "comment": (
-                                "资金费率只反映永续合约拥挤度，"
-                                "用于降级或确认，不单独决定方向。"
+                                "资金费率只反映永续合约拥挤度，用于降级或确认，不单独决定方向。"
                             ),
                         },
                         timeframe="current",
@@ -1090,11 +1150,19 @@ class BtcDerivativesService:
                     ),
                 ],
                 "data_quality": {
+                    "option_quantity": quantity_coverage(live_snapshot.options),
+                    "option_price": price_coverage(live_snapshot.options),
+                    "primary_option_provider": live_snapshot.primary_option_provider,
+                    "option_currency": currency_coverage(live_snapshot.options),
+                    "option_iv": iv_coverage(live_snapshot.options),
+                    "futures_oi": {
+                        "version": metric_summary["oi_contract_version"],
+                        **metric_summary["oi_coverage"],
+                    },
                     "status": live_snapshot.snapshot_state,
                     "mode": live_snapshot.snapshot_state,
                     "providers": [
-                        item.model_dump(mode="json")
-                        for item in live_snapshot.source_status
+                        item.model_dump(mode="json") for item in live_snapshot.source_status
                     ],
                     "missing_fields": live_snapshot.missing_reasons,
                     "stale_snapshots": [],
@@ -1104,7 +1172,8 @@ class BtcDerivativesService:
                         "total_option_count": len(quotes),
                         "provider_delta_ratio": (
                             sum(quote.delta is not None for quote in quotes) / len(quotes)
-                            if quotes else 0
+                            if quotes
+                            else 0
                         ),
                         "effective_delta_source": skew.get("delta_source", "unavailable"),
                     },

@@ -177,6 +177,16 @@ def _wall_basis_envelope() -> LiveSnapshotEnvelope:
                 "put_wall_strike": 50_000,
                 "max_pain_strike": 62_000,
                 "source_provider": "deribit",
+                "option_price_contract_version": "option-price-reference.v1",
+                # This date-selection fixture represents a complete received chain.
+                "source_expiry": expiry,
+                "option_aggregate_contract_version": "received-option-aggregates.v1",
+                "option_aggregate_coverage": {
+                    "open_interest": {
+                        "call": {"status": "complete"},
+                        "put": {"status": "complete"},
+                    }
+                },
             },
             {
                 "timestamp": "2026-07-01T08:30:00+00:00",
@@ -185,6 +195,15 @@ def _wall_basis_envelope() -> LiveSnapshotEnvelope:
                 "put_wall_strike": 50_000,
                 "max_pain_strike": 62_000,
                 "source_provider": "deribit",
+                "option_price_contract_version": "option-price-reference.v1",
+                "source_expiry": expiry,
+                "option_aggregate_contract_version": "received-option-aggregates.v1",
+                "option_aggregate_coverage": {
+                    "open_interest": {
+                        "call": {"status": "complete"},
+                        "put": {"status": "complete"},
+                    }
+                },
             },
         ],
         primary_option_provider="deribit",
@@ -297,6 +316,11 @@ def test_dashboard_endpoint_returns_stable_chart_first_contract() -> None:
     assert data["selection"]["maturity_bucket"] == "60D"
     assert data["chart_layout"]["cards"]["strike_surface"]["span"] == 12
     assert len(data["joint_analysis"]["inference_blocks"]) == 4
+    overview = data["joint_analysis"]["overview"]
+    assert overview["schema_version"] == "btc_derivatives_overview.v1"
+    assert len(overview["axes"]) == 4
+    assert overview["futures_available"] is False  # no comparable OI previous value
+    assert "期货价仓变化待确认" in overview["missing"]
     assert len(data["options"]["key_level_cards"]) == 4
     assert (
         data["options"]["metrics"]["options_wall_signal"]["schema_version"]

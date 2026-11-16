@@ -6,6 +6,7 @@ distinguish from the surrounding wall / metric cells. The fix bumps
 the font one notch larger (16px / 700 weight) and tints it slightly
 darker so the column reads as a primary signal.
 """
+
 from __future__ import annotations
 
 import re

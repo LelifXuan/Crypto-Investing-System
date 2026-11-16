@@ -69,8 +69,7 @@ def _annotation_labels(annotations: list[dict[str, Any]]) -> list[tuple[str, str
     return [
         (annotation["x"], annotation.get("label", ""))
         for annotation in annotations
-        if annotation.get("type") == "verticalLine"
-        and annotation.get("label")
+        if annotation.get("type") == "verticalLine" and annotation.get("label")
     ]
 
 

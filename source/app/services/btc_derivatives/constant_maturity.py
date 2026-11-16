@@ -49,7 +49,8 @@ def select_constant_maturity_expiry(
         "distance": abs(dte - target_dte),
         "interpolation_sources": interpolation_sources,
         "interpolation_status": (
-            "bracketed" if lower is not None and upper is not None and lower != upper
+            "bracketed"
+            if lower is not None and upper is not None and lower != upper
             else "single_source"
         ),
         "status": "ok",

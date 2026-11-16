@@ -40,9 +40,7 @@ def test_market_state_exposes_chinese_display_items_and_four_inference_blocks() 
     visible = str(analysis["display_items"]) + str(analysis["inference_blocks"])
     assert "价格上涨且持仓增加" in visible
     assert "资金费率偏热" in visible
-    key_block = next(
-        item for item in analysis["inference_blocks"] if item["id"] == "key_levels"
-    )
+    key_block = next(item for item in analysis["inference_blocks"] if item["id"] == "key_levels")
     assert "Call Wall 上移" in key_block["basis"]
     assert "Put Wall 稳定" in key_block["basis"]
     assert "Max Pain 上移" in key_block["basis"]
@@ -80,7 +78,7 @@ def test_decision_cards_use_chinese_conclusion_basis_and_implication_only() -> N
     assert "score" not in cards[0]
 
 
-def test_directionless_and_expensive_hedge_can_be_high_confidence() -> None:
+def test_directionless_market_and_unrated_hedge_remain_separate() -> None:
     analysis = _analysis(
         price_oi_state="flat",
         funding_state="neutral",
@@ -96,5 +94,5 @@ def test_directionless_and_expensive_hedge_can_be_high_confidence() -> None:
 
     assert cards[0]["conclusion"] == "杠杆资金暂未形成清晰方向"
     assert cards[0]["confidence"] == "high"
-    assert cards[2]["conclusion"] == "保护成本偏高"
-    assert cards[2]["confidence"] == "high"
+    assert cards[2]["conclusion"] == "保护成本已显示，暂不评价贵便宜"
+    assert cards[2]["confidence"] == "medium"

@@ -1,10 +1,21 @@
 from __future__ import annotations
 
-from statistics import median, pstdev
+from dataclasses import replace
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Sequence
 
+from app.services.btc_derivatives.funding_contract import funding_metrics
+from app.services.btc_derivatives.futures_oi import FUTURES_OI_VERSION, amount, total
 from app.services.btc_derivatives.models import FuturesSnapshot
 from app.services.btc_derivatives.options_metrics import safe_float
+from app.services.btc_derivatives.perpetual_contract import reported_oi_currency
+
+
+def usd_oi(row, field="open_interest_usd"):
+    if reported_oi_currency(row) != "USD":
+        return None
+    return amount(getattr(row, field))
 
 
 def pct_change(current: Any, previous: Any) -> float | None:
@@ -15,21 +26,69 @@ def pct_change(current: Any, previous: Any) -> float | None:
     return (current_value - previous_value) / abs(previous_value)
 
 
-def aggregate_open_interest(rows: Sequence[FuturesSnapshot]) -> float | None:
-    values = [value for row in rows if (value := safe_float(row.open_interest_usd)) is not None]
-    return sum(values) if values else None
+def unique_futures(rows: Sequence[FuturesSnapshot]) -> list[FuturesSnapshot]:
+    """One latest observation per venue/contract, not one per venue.
+
+    Equal-clock conflicting observations are excluded instead of choosing a
+    response-order-dependent OI. A missing timestamp cannot outrank a known one.
+    """
+    groups: dict[tuple[str, str], list[FuturesSnapshot]] = {}
+    for row in rows:
+        key = (row.exchange.strip().casefold(), row.instrument.strip().upper())
+        if not all(key):
+            continue
+        groups.setdefault(key, []).append(row)
+
+    def clock(row):
+        try:
+            parsed = datetime.fromisoformat(row.timestamp.replace("Z", "+00:00"))
+            return (
+                parsed.astimezone(timezone.utc)
+                if parsed.tzinfo
+                else datetime.min.replace(tzinfo=timezone.utc)
+            )
+        except (ValueError, TypeError):
+            return datetime.min.replace(tzinfo=timezone.utc)
+
+    selected = []
+    for key in sorted(groups):
+        group = groups[key]
+        latest = max(clock(row) for row in group)
+        candidates = [row for row in group if clock(row) == latest]
+        canonical = [replace(row, exchange=key[0], instrument=key[1]) for row in candidates]
+        if all(row == canonical[0] for row in canonical):
+            # Preserve the producer's display name, deterministic across aliases.
+            selected.append(min(candidates, key=lambda row: (row.exchange, row.instrument)))
+    return selected
+
+
+def aggregate_open_interest(rows: Sequence[FuturesSnapshot]) -> Decimal | None:
+    return total(
+        [
+            value
+            for row in unique_futures(rows)
+            if "open_interest_usd" not in row.retained_fields
+            if (value := usd_oi(row)) is not None
+        ]
+    )
 
 
 def aggregate_oi_change_pct(rows: Sequence[FuturesSnapshot]) -> float | None:
-    current_values = [
-        value for row in rows if (value := safe_float(row.open_interest_usd)) is not None
-    ]
-    previous_values = [
-        value for row in rows if (value := safe_float(row.open_interest_usd_prev)) is not None
-    ]
-    if not current_values or not previous_values:
+    selected = unique_futures(rows)
+    # Never compare sums assembled from different contract/provider cohorts.
+    # A disappeared venue or a missing previous value is unknown, not a flow.
+    if any("open_interest_usd" in row.retained_fields for row in selected):
         return None
-    return pct_change(sum(current_values), sum(previous_values))
+    if not selected or len(selected) != len(
+        {(r.exchange.strip().casefold(), r.instrument.strip().upper()) for r in rows}
+    ):
+        return None
+    pairs = [(usd_oi(row), usd_oi(row, "open_interest_usd_prev")) for row in selected]
+    if any(current is None or previous is None for current, previous in pairs):
+        return None
+    return pct_change(
+        total([current for current, _ in pairs]), total([previous for _, previous in pairs])
+    )
 
 
 def funding_zscore(current: Any, average: Any, stdev: Any = None) -> float | None:
@@ -104,29 +163,43 @@ def futures_metrics(
     *,
     price_change_pct: float | None,
 ) -> dict[str, Any]:
+    selected = unique_futures(rows)
     oi_change = aggregate_oi_change_pct(rows)
-    funding_values = [value for row in rows if (value := safe_float(row.funding_rate)) is not None]
-    oi_values = {
-        row.exchange: value
-        for row in rows
-        if (value := safe_float(row.open_interest_usd)) is not None
-    }
-    aggregate_oi = sum(oi_values.values()) if oi_values else None
+    provider_values: dict[str, list[Decimal]] = {}
+    for row in selected:
+        if "open_interest_usd" not in row.retained_fields and (value := usd_oi(row)) is not None:
+            provider_values.setdefault(row.exchange.strip().casefold(), []).append(value)
+    oi_values = {provider: total(values) for provider, values in provider_values.items()}
+    aggregate_oi = total(list(oi_values.values()))
+    included = sum(
+        usd_oi(row) is not None and "open_interest_usd" not in row.retained_fields
+        for row in selected
+    )
+    identities = {(row.exchange.strip().casefold(), row.instrument.strip().upper()) for row in rows}
     return {
         "aggregate_oi_usd": aggregate_oi,
         "aggregate_oi_change_pct": oi_change,
-        "average_funding_rate": (
-            sum(funding_values) / len(funding_values) if funding_values else None
-        ),
-        "funding_median": median(funding_values) if funding_values else None,
-        "funding_dispersion": (
-            pstdev(funding_values) if len(funding_values) >= 2 else 0.0
-            if funding_values
-            else None
-        ),
+        "oi_contract_version": FUTURES_OI_VERSION,
+        "oi_coverage": {
+            "status": "unavailable"
+            if not included
+            else "complete"
+            if included == len(identities)
+            else "partial",
+            "input_rows": len(rows),
+            "unique_rows": len(selected),
+            "included_rows": included,
+            "excluded_rows": len(rows) - len(selected),
+            "missing_amount_rows": sum(usd_oi(row) is None for row in selected),
+            "retained_amount_rows": sum(
+                "open_interest_usd" in row.retained_fields for row in selected
+            ),
+            "paired_change_available": oi_change is not None,
+            "amount_currency": "USD",
+        },
+        **funding_metrics(selected),
         "open_interest_distribution": {
-            provider: value / aggregate_oi
-            for provider, value in oi_values.items()
+            provider: float(value / aggregate_oi) for provider, value in oi_values.items()
         }
         if aggregate_oi
         else {},

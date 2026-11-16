@@ -3,6 +3,14 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any, Mapping, Sequence
 
+from app.services.btc_derivatives.funding_contract import comparable_funding, funding_metrics
+from app.services.btc_derivatives.history_read_model import annotate_history_chart, history_rows
+from app.services.btc_derivatives.option_iv import verified_iv_history
+from app.services.btc_derivatives.option_price_contract import verified_price_history
+from app.services.btc_derivatives.option_quantity import verified_quantity_history
+from app.services.btc_derivatives.protection_contract import verified_protection_history
+from app.services.btc_derivatives.skew_contract import verified_skew_history
+
 REQUIRED_CHART_IDS = {
     "leverage_pressure_timeline",
     "exchange_crowding_snapshot",
@@ -84,6 +92,7 @@ CHART_SERIES_STYLE: dict[str, dict[str, dict[str, Any]]] = {
             "pointRadius": 0,
             "tension": 0.15,
             "order": 1,
+            "spanGaps": False,
         },
         "Put/Call OI": {
             "borderWidth": 1.8,
@@ -247,8 +256,7 @@ def _chart(
 ) -> dict[str, Any]:
     labels_list = [str(label) for label in labels]
     has_values = any(
-        any(value is not None for value in dataset.get("data", []))
-        for dataset in datasets
+        any(value is not None for value in dataset.get("data", [])) for dataset in datasets
     )
     return {
         "id": chart_id,
@@ -266,14 +274,9 @@ def _chart(
 
 def _futures_layout(futures_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     labels = [
-        f"{row.get('exchange', '')} {row.get('instrument', '')}".strip()
-        for row in futures_rows
+        f"{row.get('exchange', '')} {row.get('instrument', '')}".strip() for row in futures_rows
     ]
-    average_label_length = (
-        sum(len(label) for label in labels) / len(labels)
-        if labels
-        else 0
-    )
+    average_label_length = sum(len(label) for label in labels) / len(labels) if labels else 0
     if len(labels) >= 4 or average_label_length >= 24:
         return {
             "exchange_crowding_snapshot": {
@@ -304,10 +307,7 @@ def _futures_layout(futures_rows: Sequence[Mapping[str, Any]]) -> dict[str, dict
 def build_chart_layout_payload(
     futures_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    cards = {
-        chart_id: dict(layout)
-        for chart_id, layout in CHART_LAYOUT.items()
-    }
+    cards = {chart_id: dict(layout) for chart_id, layout in CHART_LAYOUT.items()}
     cards.update(_futures_layout(futures_rows))
     return {
         "sections": [
@@ -348,8 +348,19 @@ def build_consolidated_dashboard_charts(
     put_wall: float | None,
     max_pain: float | None,
     risk_history: Sequence[Mapping[str, Any]] | None = None,
+    option_currency: str | None = "USD",
 ) -> dict[str, Any]:
-    risk_points = list(risk_history) if risk_history is not None else list(history)
+    price_history = history_rows(price_history)
+    history = verified_price_history(verified_quantity_history(history))
+    risk_points = verified_skew_history(
+        verified_protection_history(
+            verified_iv_history(
+                verified_price_history(
+                    verified_quantity_history(risk_history if risk_history is not None else history)
+                )
+            )
+        )
+    )
     term_labels = sorted(
         {
             str(point.get("expiry"))
@@ -364,9 +375,7 @@ def build_consolidated_dashboard_charts(
             "expiry": expiry,
             "atm_iv": iv_by_expiry.get(expiry, {}).get("atm_iv"),
             "basis_pct": basis_by_expiry.get(expiry, {}).get("basis_pct"),
-            "annualized_basis_pct": basis_by_expiry.get(expiry, {}).get(
-                "annualized_basis_pct"
-            ),
+            "annualized_basis_pct": basis_by_expiry.get(expiry, {}).get("annualized_basis_pct"),
         }
         for expiry in term_labels
     ]
@@ -398,9 +407,7 @@ def build_consolidated_dashboard_charts(
             style={"borderWidth": 2.2},
         ),
     ]
-    term_datasets = [
-        dataset for dataset in term_datasets if _has_finite(dataset["data"])
-    ]
+    term_datasets = [dataset for dataset in term_datasets if _has_finite(dataset["data"])]
     annotations = [
         {"type": "verticalLine", "x": value, "label": label}
         for label, value in (
@@ -510,7 +517,10 @@ def build_consolidated_dashboard_charts(
                 ),
                 _dataset(
                     "Funding",
-                    _values(futures_rows, "funding_rate"),
+                    [
+                        row.get("funding_rate") if comparable_funding(row) else None
+                        for row in futures_rows
+                    ],
                     "y_rate",
                     "centeredZero",
                     "line",
@@ -590,7 +600,7 @@ def build_consolidated_dashboard_charts(
             "key_levels_history",
             "关键行权价迁移",
             [point.get("timestamp", "") for point in history],
-            {"y_price": _axis("price", "left", "USD", padding_ratio=0.08)},
+            {"y_price": _axis("price", "left", option_currency, padding_ratio=0.08)},
             [
                 _dataset(
                     "Spot",
@@ -629,7 +639,7 @@ def build_consolidated_dashboard_charts(
                     style=CHART_SERIES_STYLE["key_levels_history"]["Max Pain"],
                 ),
             ],
-            metadata={"points": list(history)},
+            metadata={"points": list(history), "quote_currency": option_currency},
             empty_reason="真实关键价位历史仍在积累中。",
         ),
         "options_risk_premium_history": _chart(
@@ -664,9 +674,7 @@ def build_consolidated_dashboard_charts(
                     "ratio",
                     "line",
                     "ratio",
-                    style=CHART_SERIES_STYLE["options_risk_premium_history"][
-                        "Put/Call OI"
-                    ],
+                    style=CHART_SERIES_STYLE["options_risk_premium_history"]["Put/Call OI"],
                 ),
                 _dataset(
                     "Put/Call Volume",
@@ -675,9 +683,7 @@ def build_consolidated_dashboard_charts(
                     "ratio",
                     "line",
                     "ratio",
-                    style=CHART_SERIES_STYLE["options_risk_premium_history"][
-                        "Put/Call Volume"
-                    ],
+                    style=CHART_SERIES_STYLE["options_risk_premium_history"]["Put/Call Volume"],
                 ),
                 _dataset(
                     "Call 保护成本",
@@ -686,9 +692,7 @@ def build_consolidated_dashboard_charts(
                     "percent",
                     "line",
                     "percent",
-                    style=CHART_SERIES_STYLE["options_risk_premium_history"][
-                        "Call 保护成本"
-                    ],
+                    style=CHART_SERIES_STYLE["options_risk_premium_history"]["Call 保护成本"],
                 ),
                 _dataset(
                     "Put 保护成本",
@@ -697,9 +701,7 @@ def build_consolidated_dashboard_charts(
                     "percent",
                     "line",
                     "percent",
-                    style=CHART_SERIES_STYLE["options_risk_premium_history"][
-                        "Put 保护成本"
-                    ],
+                    style=CHART_SERIES_STYLE["options_risk_premium_history"]["Put 保护成本"],
                 ),
                 _dataset(
                     "借记价差成本",
@@ -708,9 +710,7 @@ def build_consolidated_dashboard_charts(
                     "percent",
                     "line",
                     "percent",
-                    style=CHART_SERIES_STYLE["options_risk_premium_history"][
-                        "借记价差成本"
-                    ],
+                    style=CHART_SERIES_STYLE["options_risk_premium_history"]["借记价差成本"],
                 ),
             ],
             chart_type="mixed",
@@ -747,6 +747,10 @@ def build_consolidated_dashboard_charts(
             },
         ),
     }
+    charts["exchange_crowding_snapshot"].setdefault("metadata", {})["funding_comparison"] = (
+        funding_metrics(futures_rows)["funding_comparison"]
+    )
+    annotate_history_chart(charts["leverage_pressure_timeline"], price_history)
     return {
         "charts": charts,
         "chart_layout": build_chart_layout_payload(futures_rows),

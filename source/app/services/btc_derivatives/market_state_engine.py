@@ -3,6 +3,9 @@ from __future__ import annotations
 from math import isfinite
 from typing import Any, Mapping
 
+from app.services.btc_derivatives.context_inputs import context_input_packet, read_context_inputs
+from app.services.btc_derivatives.overview import build_derivatives_overview
+from app.services.btc_derivatives.protection_state import COST_LABELS
 from app.services.range_regime import classify_range
 
 VALID_DATA_STATES = {"ok", "live", "stale", "partial"}
@@ -90,7 +93,7 @@ SIGNAL_TRANSLATIONS: dict[str, dict[str, str]] = {
     "iv_high": {
         "label": "隐含波动率偏高",
         "tone": "expensive_options",
-        "explanation": "直接买入保护的成本偏高，应比较有限风险价差或降低敞口。",
+        "explanation": "隐含波动率变化不能单独证明保护报价贵或便宜。",
     },
     "iv_neutral": {
         "label": "隐含波动率中性",
@@ -121,6 +124,11 @@ SIGNAL_TRANSLATIONS: dict[str, dict[str, str]] = {
         "label": "保护成本偏高",
         "tone": "hedge_cost_warning",
         "explanation": "直接买入保护成本不低，应优先比较借记价差或降低网格敞口。",
+    },
+    "unrated": {
+        "label": "保护成本已显示，暂不评价贵便宜",
+        "tone": "neutral",
+        "explanation": "历史比较口径尚未校准。",
     },
     "data_insufficient": {
         "label": "数据不足",
@@ -174,11 +182,7 @@ def _group(
     confidence: str,
 ) -> dict[str, Any]:
     items = [_display_item(code) for code in signals]
-    basis = [
-        item["label"]
-        for item in items
-        if item["label"] not in {"数据不足", "解释暂不可用"}
-    ]
+    basis = [item["label"] for item in items if item["label"] not in {"数据不足", "解释暂不可用"}]
     return {
         "signals": signals,
         "display_items": items,
@@ -244,7 +248,8 @@ def _axis_tone(axis: Mapping[str, Any]) -> str:
 
 def _key_level_axis_group(axis: Mapping[str, Any]) -> dict[str, Any]:
     evidence = [
-        item for item in axis.get("evidence", [])
+        item
+        for item in axis.get("evidence", [])
         if isinstance(item, Mapping) and item.get("code") in {"call_wall", "put_wall", "max_pain"}
     ]
     items = [
@@ -263,22 +268,16 @@ def _key_level_axis_group(axis: Mapping[str, Any]) -> dict[str, Any]:
                 "explanation": "当前关键价位数据不足，暂不形成方向判断。",
             }
         ]
-    basis = [
-        f"{item['label']} {item['explanation']}"
-        for item in items
-    ]
+    basis = [f"{item['label']} {item['explanation']}" for item in items]
     return {
         "signals": [str(axis.get("overall_signal") or "data_insufficient")],
         "display_items": items,
         "conclusion": str(
-            axis.get("status_label")
-            or axis.get("summary")
-            or "关键价位解释暂不可用"
+            axis.get("status_label") or axis.get("summary") or "关键价位解释暂不可用"
         ),
         "basis": basis,
         "implication": str(
-            axis.get("summary")
-            or "等待 Call Wall、Put Wall 与 Max Pain 的有效迁移证据。"
+            axis.get("summary") or "等待 Call Wall、Put Wall 与 Max Pain 的有效迁移证据。"
         ),
         "tone": _axis_tone(axis),
         "confidence": str(axis.get("confidence") or "low"),
@@ -330,6 +329,9 @@ def build_market_state(
     options_wall_signal: Mapping[str, Any] | None = None,
     options_direction: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # Legacy absolute thresholds were not calibrated to each maturity.
+    if hedge_cost_state in {"cheap", "neutral", "expensive"}:
+        hedge_cost_state = "unrated"
     helps_long: list[str] = []
     hurts_long: list[str] = []
     helps_short: list[str] = []
@@ -387,9 +389,7 @@ def build_market_state(
             if axis_confirmation != "confirmed":
                 conflicts.append("关键价位结构偏空但现价确认不足。")
         elif axis_bias == "mixed":
-            conflicts.extend(
-                str(item) for item in key_levels_axis.get("conflicts", []) if item
-            )
+            conflicts.extend(str(item) for item in key_levels_axis.get("conflicts", []) if item)
     else:
         if wall_movement.get("call_wall") == "rising":
             helps_long.append("call_wall_rising")
@@ -430,9 +430,7 @@ def build_market_state(
     # UI3-STATE-001: 对齐期权分支的 DATA_INSUFFICIENT 守卫——缺失数据不是中性结论。
     if str(price_oi_state or "") not in FUTURES_PRICE_OI_STATES:
         futures_conclusion = "期货杠杆数据不足"
-        futures_implication = str(
-            "价格与持仓变化尚无法可靠计算，不能将缺失数据解释为方向中性。"
-        )
+        futures_implication = str("价格与持仓变化尚无法可靠计算，不能将缺失数据解释为方向中性。")
         futures_tone = "data_insufficient"
     elif price_oi_state == "price_up_oi_up":
         futures_conclusion = "杠杆资金偏多，但多头已有拥挤"
@@ -495,17 +493,15 @@ def build_market_state(
         key_implication = "市场开始为更低价格配置保护，多头仓位需关注下破风险。"
         key_tone = "bearish"
 
-    hedge_conclusion = "保护成本处于可观察区间"
-    hedge_implication = "继续比较单买期权、借记价差与降低网格敞口。"
+    hedge_conclusion = COST_LABELS["unrated"]
+    hedge_implication = "历史比较口径尚未校准，当前报价仅供估算。"
     hedge_tone = "neutral"
-    if hedge_cost_state == "expensive" or iv_state == "iv_high":
-        hedge_conclusion = "保护成本偏高"
-        hedge_implication = "单腿买权成本不低，优先比较借记价差或直接降低网格敞口。"
-        hedge_tone = "warning"
-    elif hedge_cost_state == "cheap":
-        hedge_conclusion = "保护成本偏低"
-        hedge_implication = "可优先比较有限风险保护，但仍需检查流动性与价差。"
-        hedge_tone = "supportive"
+    if hedge_cost_state != "unrated":
+        # Missing protection premiums cannot become a normal-cost assessment,
+        # even when independent ATM volatility is available.
+        hedge_conclusion = "保护成本待确认"
+        hedge_implication = ""
+        hedge_tone = "data_insufficient"
 
     futures_signals = [price_oi_state, funding_state, basis_state]
     options_signals = [iv_state, skew_state]
@@ -518,7 +514,7 @@ def build_market_state(
             max_pain_movement,
         ]
     )
-    hedge_signals = [hedge_cost_state if hedge_cost_state != "neutral" else iv_state]
+    hedge_signals = [hedge_cost_state]
     evidence_groups = {
         "futures": _group(
             futures_signals,
@@ -554,22 +550,35 @@ def build_market_state(
             confidence=_confidence_for_signals(
                 data_quality_status,
                 hedge_signals,
-                decisive=hedge_cost_state in {"expensive", "cheap"} or iv_state == "iv_high",
+                decisive=hedge_tone in {"warning", "supportive"},
             ),
         ),
     }
     inference_blocks = _inference_blocks(evidence_groups)
-    display_items = [
-        item
-        for group in evidence_groups.values()
-        for item in group["display_items"]
-    ]
+    cost_group = evidence_groups["hedge_cost"]
+    cost_group["cost_state"] = hedge_cost_state
+    if hedge_cost_state == "unrated":
+        cost_group["display_items"] = [
+            {"label": hedge_conclusion, "tone": "neutral", "explanation": ""}
+        ]
+        cost_group["basis"] = [hedge_conclusion]
+        inference_blocks = _inference_blocks(evidence_groups)
+    display_items = [item for group in evidence_groups.values() for item in group["display_items"]]
     range_classification = classify_range(
         regime=state,
         composite_score=score,
         data_status=data_quality_status,
     )
-    return {
+    analysis = {
+        "context_inputs": context_input_packet(
+            price_oi_state=price_oi_state,
+            funding_state=funding_state,
+            iv_state=iv_state,
+            skew_state=skew_state,
+            basis_state=basis_state,
+            hedge_cost_state=hedge_cost_state,
+            data_quality_status=data_quality_status,
+        ),
         "market_state": state,
         "confidence": _overall_confidence(evidence_groups),
         "score": score,
@@ -612,6 +621,44 @@ def build_market_state(
         "direct_command": "none; evidence layer only",
         "warnings": warnings,
     }
+    analysis["overview"] = build_derivatives_overview(
+        analysis,
+        snapshot_state=data_quality_status,
+    )
+    return analysis
+
+
+def withdraw_protection_evidence(analysis: Mapping[str, Any]) -> dict[str, Any]:
+    """Read projection: withdraw cost claims while retaining independent axes."""
+    result = dict(analysis)
+    packet = read_context_inputs(analysis)
+    if packet:
+        result["context_inputs"] = {**packet, "hedge_cost_state": "data_insufficient"}
+    group = _group(
+        ["data_insufficient"],
+        conclusion="保护成本待确认",
+        implication="",
+        tone="data_insufficient",
+        confidence="low",
+    )
+    groups = {**dict(analysis.get("evidence_groups") or {}), "hedge_cost": group}
+    group["cost_state"] = "data_insufficient"
+    result["evidence_groups"] = groups
+    block = {
+        "id": "hedge_cost",
+        "title": "保护成本",
+        **{key: group[key] for key in ("conclusion", "basis", "implication", "tone", "confidence")},
+    }
+    blocks = list(analysis.get("inference_blocks") or [])
+    result["inference_blocks"] = [item for item in blocks if item.get("id") != "hedge_cost"] + [
+        block
+    ]
+    result["display_items"] = [
+        item for value in groups.values() for item in value.get("display_items", [])
+    ]
+    result["confidence"] = _overall_confidence(groups)
+    result["overview"] = build_derivatives_overview(result, snapshot_state="stale")
+    return result
 
 
 def decision_cards(analysis: Mapping[str, Any]) -> list[dict[str, Any]]:

@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.btc_contract_oi import ContractOiComparison
+from app.schemas.btc_option_quantity import OptionQuantity
+from app.schemas.btc_price_oi import PerpPriceOiWindow
+
 
 class ChartDataset(BaseModel):
     label: str
+    display_label: str | None = Field(
+        default=None, description="Presentation label; label remains the stable series identity"
+    )
     data: list[float | None] = Field(default_factory=list)
+    observed_at: list[str | None] = Field(
+        default_factory=list,
+        description="Per-point UTC clocks; absent for statistics and unknown times",
+    )
     axis_profile: str = "generic"
     chart_type: str | None = None
     y_axis_id: str = "y"
@@ -141,56 +154,160 @@ class FuturesRow(BaseModel):
     exchange: str
     instrument: str
     timestamp: str
-    mark_price: float | None = None
+    normalization_version: str | None = None
+    input_contract_version: str | None = None
+    oi_currency: str | None = Field(
+        default=None, description="OI notional currency; independent of price quote currency"
+    )
+    quote_currency: str | None = Field(
+        default=None, description="Native quote currency; no FX conversion"
+    )
+    open_interest_quote: Decimal | None = Field(
+        default=None, description="Paired quote notional; decimal string, separate from USD"
+    )
+    volume_24h_quote: Decimal | None = Field(
+        default=None, description="Native quote turnover; decimal string, separate from USD"
+    )
+    native_open_interest: Decimal | None = None
+    native_oi_unit: Literal["USD", "BTC", "contracts"] | None = None
+    mark_price: Decimal | None = Field(
+        default=None, description="Native quote price; legacy default USD; decimal string"
+    )
+    index_price: Decimal | None = Field(
+        default=None, description="Verified same-product index reference; decimal string"
+    )
     funding_rate: float | None = None
-    open_interest_usd: float | None = None
+    funding_period_minutes: int | None = Field(
+        default=None,
+        ge=1,
+        le=1440,
+        description="Native rate period; not the payment cadence of continuous funding",
+    )
+    funding_rate_kind: Literal["unknown", "current_period", "next_period", "accumulated"] = (
+        "unknown"
+    )
+    funding_settlement_at: datetime | None = None
+    funding_contract_version: str | None = None
+    open_interest_usd: Decimal | None = Field(
+        default=None, description="USD notional; decimal string in JSON"
+    )
     oi_change_pct: float | None = None
-    volume_24h_usd: float | None = None
+    oi_comparison: ContractOiComparison | None = None
+    volume_24h_usd: Decimal | None = None
     expiry: str | None = None
     basis_pct: float | None = None
     annualized_basis_pct: float | None = None
+    field_timestamps: dict[str, datetime] = Field(default_factory=dict)
+    field_sources: dict[str, str] = Field(default_factory=dict)
+    field_clock_basis: dict[str, Literal["source", "received"]] = Field(default_factory=dict)
+    retained_fields: dict[str, datetime] = Field(default_factory=dict)
 
 
 class OptionSide(BaseModel):
-    bid: float | None = None
-    ask: float | None = None
-    mark: float | None = None
-    mid: float | None = None
+    quantity: OptionQuantity | None = None
+    bid: Decimal | None = None
+    ask: Decimal | None = None
+    mark: Decimal | None = None
+    mid: Decimal | None = None
+    native_bid: Decimal | None = None
+    native_ask: Decimal | None = None
+    native_mark: Decimal | None = None
+    premium_currency: str | None = None
+    price_currency: str | None = None
+    observed_at: datetime | None = None
+    index_price: Decimal | None = None
+    price_reference_at: datetime | None = None
     spread_pct: float | None = None
     iv: float | None = None
     delta: float | None = None
-    open_interest: float | None = None
-    volume_24h: float | None = None
+    open_interest: Decimal | None = None
+    volume_24h: Decimal | None = None
     liquidity: str = "poor"
 
 
 class OptionChainRow(BaseModel):
     expiry: str
-    strike: float
+    strike: Decimal
     call: OptionSide | None = None
     put: OptionSide | None = None
 
 
 class FuturesSection(BaseModel):
     rows: list[FuturesRow] = Field(default_factory=list)
+    price_oi: PerpPriceOiWindow | None = Field(
+        default=None,
+        description="Named USDT perpetual's exact 24h price/native-OI pair, not aggregate USD OI",
+    )
     metrics: dict[str, Any] = Field(default_factory=dict)
     charts: dict[str, ChartPayload] = Field(default_factory=dict)
 
 
 class OptionsSection(BaseModel):
+    quantity_currency: str | None = None
+    price_currency: str | None = None
     selected_expiry: str | None = None
     expiries: list[str] = Field(default_factory=list)
     standard_expiries: list[str] = Field(default_factory=list)
     maturity_ladder: list[dict[str, Any]] = Field(default_factory=list)
     chain: list[OptionChainRow] = Field(default_factory=list)
-    metrics: dict[str, Any] = Field(default_factory=dict)
-    walls: dict[str, Any] = Field(default_factory=dict)
-    max_pain: dict[str, Any] = Field(default_factory=dict)
+    metrics: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "skew_25d uses same-expiry-25d.v1: one expiry/provider, bounded signed "
+            "delta anchors and their provenance; put_call_skew=put-call, risk_reversal=call-put. "
+            "protection_cost uses bounded-option-protection.v1 with listed leg/Delta/premium "
+            "provenance and per-metric maturity interpolation. put_call_ratios uses "
+            "received-option-aggregates.v1: per-side, metric-specific complete received "
+            "chain totals; absent/missing/conflicting inputs never form a ratio"
+        ),
+    )
+    walls: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "received-option-aggregates.v1: per-side OI peak/concentration only with "
+            "complete received-chain OI for that side; independent quote rows retained"
+        ),
+    )
+    max_pain: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "observed-option-oi-payout.v1: exact payout on a single provider/expiry's "
+            "received option chain; any missing/conflicting OI prevents a price. "
+            "Coverage describes received contracts, not a verified full listing catalogue"
+        ),
+    )
     key_level_cards: list[KeyLevelCard] = Field(default_factory=list)
     charts: dict[str, ChartPayload] = Field(default_factory=dict)
 
 
 class DataQuality(BaseModel):
+    option_quantity: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "okx-btc-option-quantity.v1 native contracts, BTC units "
+            "and independent original UTC clocks"
+        ),
+    )
+    option_price: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "option-price-reference.v1 exact cash inputs, index conversion "
+            "and independent valuation forward"
+        ),
+    )
+    primary_option_provider: str | None = None
+    option_currency: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "bybit-native-currency.v1 native quote currency coverage; "
+            "no USD parity or FX conversion"
+        ),
+    )
+    option_iv: dict[str, Any] = Field(
+        default_factory=dict,
+        description="option-iv-unit.v1 source-unit verification and IV coverage, not confidence",
+    )
+    futures_oi: dict[str, Any] = Field(default_factory=dict)
     status: str = "data_insufficient"
     mode: str = "data_insufficient"
     providers: list[dict[str, Any]] = Field(default_factory=list)
@@ -207,6 +324,7 @@ class BtcDerivativesDashboardResponse(BaseModel):
     underlying: str = "BTC"
     snapshot_state: Literal["live", "stale", "data_insufficient"] = "data_insufficient"
     data_timestamp: str | None = None
+    data_clock_version: str | None = None
     source_status: list[dict[str, Any]] = Field(default_factory=list)
     cards: list[DecisionCard] = Field(default_factory=list)
     futures: FuturesSection = Field(default_factory=FuturesSection)
@@ -214,7 +332,21 @@ class BtcDerivativesDashboardResponse(BaseModel):
     chart_layout: ChartLayout = Field(default_factory=ChartLayout)
     selection: DashboardSelection = Field(default_factory=DashboardSelection)
     maturity_selection: dict[str, Any] = Field(default_factory=dict)
-    joint_analysis: dict[str, Any] = Field(default_factory=dict)
+    joint_analysis: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Existing evidence axes plus overview (btc_derivatives_overview.v1): "
+            "direction, label, headline, coverage, missing, cautions, "
+            "futures_available, options_available, option_direction, axes and conditions. "
+            "hedge_cost evidence includes cost_state (unrated or data_insufficient), "
+            "independent of IV and unrelated source availability. "
+            "context_inputs (btc-derivatives-context-inputs.v1) publishes named "
+            "price_oi_state, funding_state, iv_state, skew_state, basis_state, "
+            "hedge_cost_state and data_quality_status for downstream research. "
+            "Missing legacy packets are not inferred from display labels or prose. "
+            "A directional evidence summary, not an execution command or probability."
+        ),
+    )
     hedge_context: dict[str, Any] = Field(default_factory=dict)
     data_quality: DataQuality = Field(default_factory=DataQuality)
     indicator_judgements: list[dict[str, Any]] = Field(default_factory=list)

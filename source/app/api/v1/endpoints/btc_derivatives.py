@@ -20,16 +20,10 @@ router = APIRouter(prefix="/btc-derivatives", tags=["btc-derivatives"])
 @router.get("/dashboard", response_model=BtcDerivativesDashboardResponse)
 async def get_dashboard(
     expiry: str | None = Query(default=None),
-    expiry_mode: Literal["fixed", "constant_maturity"] = Query(
-        default="constant_maturity"
-    ),
+    expiry_mode: Literal["fixed", "constant_maturity"] = Query(default="constant_maturity"),
     maturity_bucket: Literal["30D", "60D", "90D"] = Query(default="60D"),
-    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(
-        default=None
-    ),
-    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(
-        default="30"
-    ),
+    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(default=None),
+    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(default="30"),
 ) -> BtcDerivativesDashboardResponse:
     return await btc_derivatives_live_service.dashboard(
         expiry=expiry,
@@ -47,16 +41,10 @@ async def get_dashboard(
 async def refresh_dashboard(
     response: Response,
     expiry: str | None = Query(default=None),
-    expiry_mode: Literal["fixed", "constant_maturity"] = Query(
-        default="constant_maturity"
-    ),
+    expiry_mode: Literal["fixed", "constant_maturity"] = Query(default="constant_maturity"),
     maturity_bucket: Literal["30D", "60D", "90D"] = Query(default="60D"),
-    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(
-        default=None
-    ),
-    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(
-        default="30"
-    ),
+    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(default=None),
+    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(default="30"),
     wait: bool = Query(default=False),
 ) -> BtcDerivativesDashboardResponse | RefreshReceipt:
     if wait:
@@ -91,16 +79,10 @@ async def probe_sources() -> SourceProbeResponse:
 @router.get("/live/snapshot", response_model=BtcDerivativesDashboardResponse)
 async def get_live_snapshot(
     expiry: str | None = Query(default=None),
-    expiry_mode: Literal["fixed", "constant_maturity"] = Query(
-        default="constant_maturity"
-    ),
+    expiry_mode: Literal["fixed", "constant_maturity"] = Query(default="constant_maturity"),
     maturity_bucket: Literal["30D", "60D", "90D"] = Query(default="60D"),
-    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(
-        default=None
-    ),
-    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(
-        default="30"
-    ),
+    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(default=None),
+    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(default="30"),
 ) -> BtcDerivativesDashboardResponse:
     return await btc_derivatives_live_service.dashboard(
         expiry=expiry,
@@ -118,16 +100,10 @@ async def get_live_snapshot(
 async def refresh_live_snapshot(
     response: Response,
     expiry: str | None = Query(default=None),
-    expiry_mode: Literal["fixed", "constant_maturity"] = Query(
-        default="constant_maturity"
-    ),
+    expiry_mode: Literal["fixed", "constant_maturity"] = Query(default="constant_maturity"),
     maturity_bucket: Literal["30D", "60D", "90D"] = Query(default="60D"),
-    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(
-        default=None
-    ),
-    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(
-        default="30"
-    ),
+    window: Literal["7D", "30D", "90D", "180D", "365D"] | None = Query(default=None),
+    strike_range_pct: Literal["10", "20", "30", "50", "all"] = Query(default="30"),
     wait: bool = Query(default=False),
 ) -> BtcDerivativesDashboardResponse | RefreshReceipt:
     if wait:

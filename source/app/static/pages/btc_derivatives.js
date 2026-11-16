@@ -1,4 +1,8 @@
+import { renderContractTables } from "../ui/futuresTable.js";
+import { renderFuturesEvidence, mountFuturesEvidence, futuresVenueLabel } from "../ui/futuresEvidence.js";
 import { api } from "../core/api.js";
+import { HISTORY_WINDOWS, chartViewKey, historyCoverage, historyRangeLabel, historyWindowState, projectBtcChart } from "./btcChartScope.js";
+import { hasHistoryContract, historyAsOf, historyChartOptions } from "./btcHistory.js";
 import {
   escapeHtml,
   formatDateTime,
@@ -11,6 +15,7 @@ import {
 } from "../core/dom.js";
 import {
   barDataset,
+  destroyChart,
   destroyChartsForPage,
   formatChartValue,
   getSeriesColor,
@@ -21,19 +26,10 @@ import {
 } from "../ui/charts.js";
 import { renderGovernanceLedger } from "../ui/governanceLedger.js";
 import { rangeStateLabel } from "../core/rangeState.js";
-import { snapshotFreshnessDetail } from "../core/freshness.js";
+import { formatSnapshotTime, snapshotFreshnessDetail } from "../core/freshness.js";
 import { mountPageGuide } from "../ui/pageGuideFab.js";
 import { mountDropdown } from "../ui/dropdown.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
-import { createWorkbenchState } from "../core/workbenchState.js?v=operator-core-1";
-import { mountWorkbenchUrlState } from "../core/workbenchUrlState.js";
-import { mountInspector } from "../ui/inspector.js?v=operator-core-1";
-import {
-  animateStateChange,
-  animateValueChange,
-  markWorkbenchRelations,
-} from "../ui/semanticMotion.js?v=operator-core-1";
-
 // 2026-08-27 §13.2 #4 cleanup: chart series colors now resolve through
 //   getSeriesColor(label) → ui/charts.js → --series-* tokens in
 //   editorial.css. The previous 43-entry CHART_COLORS map lived only in
@@ -48,7 +44,6 @@ const FALLBACK_PALETTE_LABELS = [
 ];
 const FALLBACK_CHART_IDS = [
   "leverage_pressure_timeline",
-  "term_structure",
   "strike_surface",
   "key_levels_history",
   "options_risk_premium_history",
@@ -70,110 +65,20 @@ let pageEpoch = 0;
 let pageMounted = false;
 let dashboard = null;
 let autoRefreshAttempted = false;
+let snapshotRecoveryRequired = false;
+let snapshotRecoveryAttempts = 0;
+let loadingRequest = null;
+let dashboardScopeKey = "";
 let initialDashboardRevealPlayed = false;
 let pageGuideFab = null;
-let hedgePlan = null;
-let isHedgePlannerCollapsed = true;
 let isAuditGroupCollapsed = true;
-let workbenchState = null;
-let workbenchUrl = null;
-let inspector = null;
+let futuresDetailsOpen = false;
 let interactionController = null;
-let workbenchUnsubscribe = null;
 let chartResizeObserver = null;
-let previousWorkbenchValues = new Map();
-const inspectionRegistry = new Map();
-
-const DATASET_INSPECTION_MAP = Object.freeze({
-  "Funding Z": { key: "funding", title: "资金费率", impact: "反映永续合约拥挤与杠杆持仓成本。" },
-  Funding: { key: "funding", title: "资金费率", impact: "反映永续合约拥挤与杠杆持仓成本。" },
-  Basis: { key: "basis", title: "期现基差", impact: "反映期货溢价、需求和持仓成本。" },
-  "年化 Basis": { key: "basis", title: "年化基差", impact: "反映期限结构与期货需求。" },
-  "聚合 OI": { key: "open-interest", title: "聚合持仓 OI", impact: "反映杠杆资金规模与拥挤程度。" },
-  "25D Skew": { key: "skew", title: "25D Skew", impact: "反映看跌与看涨保护需求的相对强弱。" },
-  "Call Wall": { key: "call-wall", title: "Call Wall", impact: "作为上方关键行权价证据。" },
-  "Put Wall": { key: "put-wall", title: "Put Wall", impact: "作为下方关键行权价证据。" },
-  "Call 保护成本": { key: "protection-cost", title: "Call 保护成本", impact: "影响上行保护与对冲成本。" },
-  "Put 保护成本": { key: "protection-cost", title: "Put 保护成本", impact: "影响下行保护与对冲成本。" },
-  "借记价差成本": { key: "protection-cost", title: "借记价差成本", impact: "影响有限风险保护方案的预算边界。" },
-});
-
-function latestFinite(values) {
-  for (let index = (values || []).length - 1; index >= 0; index -= 1) {
-    const value = Number(values[index]);
-    if (Number.isFinite(value)) return value;
-  }
-  return null;
-}
-
-function normalizedTone(value) {
-  const key = String(value || "").toLowerCase();
-  if (["bullish", "long", "positive", "up"].includes(key)) return "bullish";
-  if (["bearish", "short", "negative", "down"].includes(key)) return "bearish";
-  return "neutral";
-}
-
-function btcSourceRows() {
-  return (dashboard?.source_status || dashboard?.data_quality?.providers || []).map((source) => {
-    const connectivity = sourceConnectivity(source.status);
-    return {
-      name: source.venue || source.provider || source.name || "数据源",
-      status: connectivity === "ok" ? "live" : connectivity === "degraded" ? "degraded" : "unavailable",
-      updatedAt: source.updated_at || source.timestamp || null,
-    };
-  });
-}
-
-function btcSourcesForProviders(providers = []) {
-  const rows = btcSourceRows();
-  if (!providers.length) return rows;
-  return providers.map((provider) => {
-    const providerId = (value) => {
-      const key = String(value || "").toLowerCase();
-      return ({ binance: "binance_futures", "binance futures": "binance_futures" })[key] || key;
-    };
-    const key = providerId(provider);
-    const matched = rows.find((row) => providerId(row.name) === key);
-    return matched || { name: String(provider), status: "unavailable", updatedAt: null };
-  });
-}
-
-function inspectionAttrs(item) {
-  if (!item?.id) return "";
-  inspectionRegistry.set(item.id, item);
-  return `data-workbench-id="${escapeHtml(item.id)}" data-workbench-selectable tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.title)} 的上下文"`;
-}
-
-function datasetInspection(chartId, chartPayload, dataset) {
-  const mapping = DATASET_INSPECTION_MAP[dataset?.label];
-  if (!mapping) return null;
-  const currentValue = latestFinite(dataset.data);
-  const id = `btc:metric:${mapping.key}`;
-  const providers = chartPayload?.metadata?.providers || [];
-  const item = {
-    id,
-    type: "derivatives-metric",
-    title: mapping.title,
-    current: currentValue === null ? null : {
-      label: dataset.label,
-      value: number(currentValue, Math.abs(currentValue) < 1 ? 4 : 2),
-      unit: dataset.unit || "",
-    },
-    interpretation: chartInsight(chartId),
-    evidence: Number(chartPayload?.metadata?.data_points || dataset.data?.length || 0) > 0 ? [{
-      id: `${id}:series`,
-      label: chartPayload?.title || chartId,
-      value: `${chartPayload?.metadata?.data_points || dataset.data?.length || 0} 个数据点`,
-      relatedIds: [`btc:chart:${chartId}`],
-    }] : [],
-    impacts: [{ label: "研究影响", summary: mapping.impact }],
-    sources: btcSourcesForProviders(providers),
-    updatedAt: dashboard?.data_timestamp || dashboard?.generated_at || null,
-    relatedIds: [`btc:chart:${chartId}`, `btc:evidence:${mapping.key}`],
-  };
-  inspectionRegistry.set(id, item);
-  return item;
-}
+let dropdownInstances = [];
+let renderRevision = 0;
+const canvasSignatures = new WeakMap();
+const chartWindows = { ...HISTORY_WINDOWS };
 
 const RISK_CHART_VIEWS = Object.freeze({
   sentiment: {
@@ -201,7 +106,7 @@ const RISK_SNAPSHOT_POINT_LIMIT = 3;
 // every AUTO_REFRESH_MS so the chart catches up without manual
 // clicks. Manual "刷新" still uses refresh=true (job+force); this
 // loop is read-only and aborts cleanly on unmount/pause.
-const AUTO_REFRESH_MS = 1_800_000;
+const AUTO_REFRESH_MS = 60000;
 let autoRefreshTimer = null;
 let filters = {
   window: "",
@@ -212,6 +117,7 @@ let filters = {
 };
 
 const WINDOW_LABELS = {
+  "all": "全部记录",
   "": "各图默认窗口",
   "30D": "短期 30D",
   "90D": "中期 90D",
@@ -220,14 +126,26 @@ const WINDOW_LABELS = {
 };
 
 function number(value, digits = 2) {
-  return value === null || value === undefined
+  return value === null || value === undefined || value === ""
     ? "—"
     : formatNumber(Number(value), digits);
 }
 
 function percent(value, digits = 2) {
+  if (value === null || value === undefined || value === "") return "—";
   const numeric = Number(value);
-  return Number.isFinite(numeric) ? `${formatNumber(numeric * 100, digits)}%` : "—";
+  // Funding can be much smaller than 0.01%; the shared price formatter caps
+  // precision at two decimals, so it must not format these percentage rates.
+  return Number.isFinite(numeric)
+    ? `${(numeric * 100).toLocaleString("en-US", { maximumFractionDigits: Math.max(0, Math.min(digits, 8)) })}%`
+    : "—";
+}
+
+function finiteOptionalNumber(value) {
+  if (value === null || value === undefined || typeof value === "boolean"
+    || (typeof value === "string" && value.trim() === "")) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
 }
 
 function displayState(value) {
@@ -252,17 +170,35 @@ function money(value) {
   return Number.isFinite(numeric) ? `$${formatNumber(numeric, 0)}` : "—";
 }
 
+function optionMoney(value) {
+  const currency = dashboard?.options?.price_currency;
+  if (currency === undefined || currency === "USD") return money(value);
+  if (value === null || value === undefined || value === "") return "—";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return "—";
+  return `${formatNumber(numeric, 0)}${currency ? ` ${escapeHtml(currency)}` : ""}`;
+}
+
+function hasUsableDashboard(value) {
+  if (!value || value.snapshot_state === "data_insufficient") return false;
+  const readable = value.futures?.rows?.some((row) => ["mark_price", "open_interest_usd", "open_interest_quote", "native_open_interest", "funding_rate"].some((field) => {
+    const raw = row[field];
+    if (raw === null || raw === undefined || typeof raw === "boolean" || String(raw).trim() === "") return false;
+    const number = Number(raw);
+    return Number.isFinite(number) && (field === "funding_rate" || (field === "mark_price" ? number > 0 : number >= 0));
+  }));
+  return readable || Boolean(priceOiReadings(value)) || Object.values({...value.futures?.charts, ...value.options?.charts})
+    .some((chart) => chart?.status === "ok");
+}
+
 function dashboardQuery() {
-  return { ...filters };
+  // Read a bounded published history once; windows and strike zoom are local
+  // display projections, not new snapshot identities or source refresh jobs.
+  return { ...filters, window: "365D", strikeRangePct: "all" };
 }
 
 function allCharts() {
-  // 2026-07-23: filter out the legacy per-venue cross-section chart id
-  // because it is no longer rendered as a <canvas>; it is replaced by
-  // renderFuturesTable() + the standalone aggregate_oi_90d chart. The
-  // payload still exists in the API response (for any non-page consumer
-  // such as test_btc_derivatives_chart_consolidation.py) but the page
-  // does not iterate it as a canvas chart any more.
+  // The futures comparison owns its DOM/SVG; only historical/options canvases use this queue.
   const knownCharts = new Set(FALLBACK_CHART_IDS);
   const merged = {
     ...(dashboard?.futures?.charts || {}),
@@ -281,7 +217,7 @@ function syncFiltersFromDashboard() {
   // visible control and derive the selected expiry from the effective snapshot.
   const expiryMode = "fixed";
   filters = {
-    window: selection.window || "",
+    window: "365D",
     expiryMode,
     maturityBucket: selection.maturity_bucket || "60D",
     selectedExpiry: selection.selected_expiry
@@ -289,7 +225,7 @@ function syncFiltersFromDashboard() {
       || dashboard?.maturity_selection?.expiry
       || expiries[0]
       || "",
-    strikeRangePct: selection.strike_range_pct || "30",
+    strikeRangePct: filters.strikeRangePct,
   };
 }
 
@@ -303,25 +239,34 @@ function confidenceChip(value) {
   return `<span class="btc-confidence-chip" data-tone="${tone}">${escapeHtml(label)}</span>`;
 }
 
+function protectionCostText() {
+  const regime = dashboard?.options?.metrics?.protection_cost_regime || {};
+  const value = regime.current_put_cost_pct;
+  if (value === null || value === undefined || value === "" || !Number.isFinite(Number(value)) || Number(value) < 0) {
+    return "保护报价待更新";
+  }
+  // During a filter refresh, `filters` can already name the next bucket while
+  // the visible dashboard still contains the previous snapshot.
+  const bucket = dashboard?.selection?.maturity_bucket || "当前期限";
+  return `${bucket} Put 保护报价估算 ${percent(value)}；历史比较口径尚未校准，暂不评价贵便宜`;
+}
+
 function heroMarketVerdict() {
   if (!dashboard) {
     // UI3-PERF-001: warming copy must state what is being prepared and that
     // the wait is bounded — silence reads as "the page is broken".
-    return "正在读取衍生品快照：等待期货、期权与保护成本三组证据；首次构建通常需要数秒，完成后自动展示。";
+    return "正在读取期货、期权与保护成本数据。";
   }
   const blocks = dashboard?.joint_analysis?.inference_blocks || [];
   const block = (id) => blocks.find((item) => item.id === id) || {};
   const futures = block("futures");
   const options = block("options");
-  const hedge = block("hedge_cost");
   const state = dashboard?.snapshot_state || dashboard?.data_quality?.mode;
   if (state === "data_insufficient") {
-    return "数据不足，暂不能形成可靠多空判定；先等待真实期货、期权链与保护成本快照。";
+    return "衍生品数据不足，等待更新。";
   }
   const main = futures.conclusion || options.conclusion || "多空暂不明朗";
-  const second = hedge.conclusion && hedge.conclusion !== "保护成本尚待观察"
-    ? `，${hedge.conclusion}`
-    : "";
+  const second = `，${protectionCostText()}`;
   return `${main}${second}。`;
 }
 
@@ -336,12 +281,87 @@ function renderHero({ banner = "", freshness = "" } = {}) {
       <div class="btc-hero-actions">
         <span>${escapeHtml(displayState(dashboard?.snapshot_state || dashboard?.data_quality?.mode))}</span>
         <div class="btc-refresh-stack">
-          <button class="primary-button compact" id="btc-refresh" type="button">刷新衍生品快照</button>
+
           ${freshness ? `<small class="btc-refresh-freshness">${escapeHtml(freshness)}</small>` : ""}
         </div>
       </div>
     </section>
     ${banner}
+  `;
+}
+
+function priceOiReadings(value = dashboard) {
+  const pair = value?.futures?.price_oi;
+  if (!pair || pair.formula_version !== "perp-price-oi-24h.v1" || pair.instrument !== "BTCUSDT"
+    || pair.product !== "USDT_PERPETUAL" || pair.oi_unit !== "BTC" || pair.price_currency !== "USDT"
+    || pair.decision_use !== "descriptive_named_contract_only"
+    || !["bybit", "binance_futures"].includes(pair.provider) || !["ready", "stale"].includes(pair.availability)
+    || Date.parse(pair.end_at) - Date.parse(pair.start_at) !== 24 * 3600000
+    || !(Date.parse(pair.end_at) <= Date.parse(value.data_timestamp))
+    || [pair.price_change_pct, pair.oi_change_pct].some((v) => v === null || v === undefined || v === "" || typeof v === "boolean" || !Number.isFinite(Number(v)))) return "";
+  const clock = (v) => new Date(v).toISOString().slice(0,16).replace("T", " ");
+  const signed = (v) => `${Number(v) > 0 ? "+" : ""}${percent(v)}`;
+  return `<div class="btc-price-oi-readings" data-price-oi-provider="${pair.provider}">
+    <small>${pair.availability === "stale" || value.snapshot_state === "stale" || value.cache_state === "stale" ? "上次读数 · " : ""}${escapeHtml(futuresVenueLabel(pair.provider))} · BTCUSDT 永续 · 24h</small>
+    <dl><div><dt>标记价</dt><dd>${signed(pair.price_change_pct)}</dd></div><div><dt>持仓量</dt><dd>${signed(pair.oi_change_pct)}</dd></div></dl>
+    <small>${clock(pair.start_at)} 至 ${clock(pair.end_at)} UTC</small>
+  </div>`;
+}
+
+function renderDirectionalOverview() {
+  const overview = dashboard?.joint_analysis?.overview || {};
+  const directions = new Set(["bullish", "bearish", "mixed", "neutral"]);
+  const direction = directions.has(overview.direction) ? overview.direction : "unknown";
+  const directionLabel = {bullish:"偏多",bearish:"偏空",mixed:"多空分歧",neutral:"多空均衡",unknown:"方向待确认"}[direction];
+  const state = dashboard?.snapshot_state || "data_insufficient";
+  const stale = state === "stale" || dashboard?.cache_state === "stale";
+  const timestamp = dashboard?.data_timestamp;
+  const parsedAt = timestamp ? Date.parse(timestamp) : NaN;
+  const clock = Number.isFinite(parsedAt)
+    ? new Date(parsedAt).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC")
+    : "快照时间待更新";
+  const source = dashboard?.options?.charts?.strike_surface?.metadata?.primary_provider;
+  const skew = dashboard?.options?.metrics?.skew_25d || {};
+  const deltaSource = dashboard?.data_quality?.greeks_coverage?.effective_delta_source || skew.delta_source;
+  const deltaNote = ["model_estimate", "mixed"].includes(deltaSource) ? "Delta 估算" : "";
+  const fallbackAxes = [
+    ["futures", "期货 / 永续"], ["options", "期权方向"],
+    ["key_levels", "关键价位"], ["hedge_cost", "波动与保护"],
+  ].map(([id, title]) => ({ id, title, conclusion: "数据待确认", available: false }));
+  const axes = Array.isArray(overview.axes) && overview.axes.length ? overview.axes : fallbackAxes;
+  const optionsOnly = axes.find((a)=>a.id === "options")?.available && !axes.find((a)=>a.id === "futures")?.available && !axes.find((a)=>a.id === "key_levels")?.available;
+  const visibleDirection = optionsOnly && ["bullish","bearish"].includes(direction) ? `期权${directionLabel}` : directionLabel;
+  const cautions = overview.cautions || [];
+  const conditions = overview.coverage !== "unavailable" && overview.schema_version
+    ? overview.conditions || [] : [];
+  const termStates = dashboard?.joint_analysis?.options_direction?.term_states || {};
+  const bands = Object.keys(termStates).map(maturityBandLabel).join(" / ");
+  return `
+    <section class="card btc-direction-overview" aria-labelledby="btc-direction-title" data-direction="${direction}" data-coverage="${escapeHtml(overview.coverage || "unavailable")}">
+      <header class="btc-direction-header">
+        <div class="btc-direction-main">
+          <div class="btc-direction-verdict">
+            <h2 id="btc-direction-title">${escapeHtml(visibleDirection)}</h2>
+          </div>
+          <p class="btc-direction-scope">期货 / 永续 · 标准到期日期权${bands ? `（${escapeHtml(bands)}）` : ""}${source ? ` · ${escapeHtml(source)}` : ""}${deltaNote ? ` · ${escapeHtml(deltaNote)}` : ""}</p>
+        </div>
+        <div class="btc-direction-actions">
+
+          <small>${stale ? "旧快照 · " : ""}${escapeHtml(clock)}</small>
+        </div>
+      </header>
+      <div class="btc-direction-axes">
+        ${axes.map((axis) => {
+          const readings = axis.id === "futures" ? priceOiReadings() : "";
+          const conclusion = axis.id === "hedge_cost" && axis.available ? protectionCostText() : axis.conclusion;
+          return `<article class="btc-direction-axis" data-axis="${escapeHtml(axis.id)}" data-available="${Boolean(axis.available)}">
+            <h3>${escapeHtml(axis.title)}</h3>${readings || `<p>${escapeHtml(conclusion)}</p>`}
+          </article>`;
+        }).join("")}
+      </div>
+      ${cautions.length ? `<div class="btc-direction-notes">${cautions.map((text) => `<span><b>留意</b>${escapeHtml(text)}</span>`).join("")}</div>` : ""}
+      ${conditions.length ? `<div class="btc-direction-conditions">${conditions.map((item) => `<p><b>${escapeHtml(item.label)}</b><span>${escapeHtml(item.text)}</span></p>`).join("")}</div>` : ""}
+    </section>
   `;
 }
 
@@ -353,187 +373,136 @@ function selectOptions(values, selected, labeler = (value) => value) {
   `).join("");
 }
 
-function renderChartToolbar() {
-  const expiries = dashboard?.options?.standard_expiries || dashboard?.options?.expiries || [];
-  const maturity = dashboard?.maturity_selection || {};
-  const sourceText = (maturity.interpolation_sources || [])
-    .map((item) => `${item.expiry}（DTE ${item.dte}）`).join(" / ");
-return `
-    <form class="card btc-chart-toolbar" id="btc-chart-controls">
-      <label>
-        <span>时间窗口</span>
-        <button class="dropdown"
-                data-dropdown-id="btc-window"
-                data-dropdown-size="compact"
-                data-btc-field="window"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false">
-          <span class="dropdown-icon" data-slot="icon" hidden></span>
-          <span class="dropdown-label">${escapeHtml(WINDOW_LABELS[filters.window] || "各图默认窗口")}</span>
-          <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        </button>
-        <input type="hidden" name="window" value="${escapeHtml(filters.window)}" data-btc-hidden="window" />
-      </label>
-      <label>
-        <span>到期模式</span>
-        <div class="dropdown btc-locked-control" aria-label="到期模式：固定到期日">
-          <span class="dropdown-label">固定到期日</span>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.25 7V5.5a2.75 2.75 0 0 1 5.5 0V7m-6.5 0h7.5v6h-7.5z" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </div>
-        <input type="hidden" name="expiry_mode" value="fixed" data-btc-hidden="expiry_mode" />
-      </label>
-      <label>
-        <span>期限桶</span>
-        <button class="dropdown"
-                data-dropdown-id="btc-maturity-bucket"
-                data-dropdown-size="compact"
-                data-btc-field="maturity_bucket"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false">
-          <span class="dropdown-icon" data-slot="icon" hidden></span>
-          <span class="dropdown-label">${escapeHtml(filters.maturityBucket)}</span>
-          <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        </button>
-        <input type="hidden" name="maturity_bucket" value="${escapeHtml(filters.maturityBucket)}" data-btc-hidden="maturity_bucket" />
-      </label>
-      <label>
-        <span>${filters.expiryMode === "fixed" ? "标准到期日" : "恒定期限来源"}</span>
-        <button class="dropdown"
-                data-dropdown-id="btc-selected-expiry"
-                data-dropdown-size="compact"
-                data-btc-field="selected_expiry"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false"
-                ${filters.expiryMode === "fixed" ? "" : "disabled"}>
-          <span class="dropdown-icon" data-slot="icon" hidden></span>
-          <span class="dropdown-label">${escapeHtml(filters.selectedExpiry || "未选")}</span>
-          <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        </button>
-        <input type="hidden" name="selected_expiry" value="${escapeHtml(filters.selectedExpiry)}" data-btc-hidden="selected_expiry" />
-        ${filters.expiryMode === "constant_maturity"
-          ? `<small class="btc-expiry-source">${escapeHtml(sourceText || "等待标准到期日数据")}</small>`
-          : ""}
-      </label>
-      <label>
-        <span>行权价范围</span>
-        <button class="dropdown"
-                data-dropdown-id="btc-strike-range"
-                data-dropdown-size="compact"
-                data-btc-field="strike_range_pct"
-                type="button"
-                aria-haspopup="listbox"
-                aria-expanded="false">
-          <span class="dropdown-icon" data-slot="icon" hidden></span>
-          <span class="dropdown-label">${escapeHtml(filters.strikeRangePct === "all" ? "全部" : "±" + filters.strikeRangePct + "%")}</span>
-          <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-        </button>
-        <input type="hidden" name="strike_range_pct" value="${escapeHtml(filters.strikeRangePct)}" data-btc-hidden="strike_range_pct" />
-      </label>
-    </form>
-  `;
+function scopeControl(id, label, value, text, data = "") {
+  return `<label class="btc-scope-control"><span>${escapeHtml(label)}</span>
+    <button class="dropdown" data-dropdown-id="${id}" data-dropdown-size="compact"
+      ${data} type="button" aria-label="${escapeHtml(label)}" aria-haspopup="listbox" aria-expanded="false">
+      <span class="dropdown-label">${escapeHtml(text || value || "暂无可用到期日")}</span>
+      <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></span>
+    </button></label>`;
 }
 
-function mountBtcChartDropdowns() {
-  const fieldConfigs = [
-    {
-      id: "btc-window",
-      field: "window",
-      filterKey: "window",
-      values: ["", "30D", "90D", "180D", "365D"],
-      label: (v) => WINDOW_LABELS[v] || "各图默认窗口",
-      placeholder: "各图默认窗口",
-    },
-    {
-      id: "btc-maturity-bucket",
-      field: "maturity_bucket",
-      filterKey: "maturityBucket",
-      values: ["30D", "60D", "90D"],
-      label: (v) => v,
-      placeholder: "60D",
-    },
-    {
-      id: "btc-selected-expiry",
-      field: "selected_expiry",
-      filterKey: "selectedExpiry",
-      values: Array.from(new Set([
-        filters.selectedExpiry,
-        ...(dashboard?.options?.standard_expiries || dashboard?.options?.expiries || []),
-      ].filter(Boolean))),
-      label: (v) => v,
-      placeholder: "暂无可用到期日",
-    },
-    {
-      id: "btc-strike-range",
-      field: "strike_range_pct",
-      filterKey: "strikeRangePct",
-      values: ["10", "20", "30", "50", "all"],
-      label: (v) => (v === "all" ? "全部" : `±${v}%`),
-      placeholder: "±30%",
-    },
-  ];
-  fieldConfigs.forEach((cfg) => {
-    const root = document.querySelector(`.dropdown[data-dropdown-id="${cfg.id}"]`);
-    if (!root) return;
-    mountDropdown(root, {
-      items: cfg.values.map((v) => ({ value: String(v), label: cfg.label(v) })),
-      value: String(filters[cfg.filterKey] ?? ""),
-      placeholder: cfg.placeholder,
-      onChange: (v) => {
-        const hidden = document.querySelector(`input[data-btc-hidden="${cfg.field}"]`);
-        if (hidden) hidden.value = v;
-        // re-use existing form-change handler
-        const form = document.getElementById("btc-chart-controls");
-        if (form) updateFiltersFromControls(form);
-        // 筛选变更目标快照与内存快照不同，禁用 SWR 立即重绘，
-        // 避免表单被旧筛选值短暂弹回。
-        loadDashboard({ swr: false }).catch(handleLoadError);
-      },
-    });
+function chartScopeControls(chartId, riskView) {
+  const key = chartViewKey(chartId, riskView);
+  if (chartId === "strike_surface") return scopeControl("btc-strike-range", "行权价范围",
+    filters.strikeRangePct, filters.strikeRangePct === "all" ? "全部" : `±${filters.strikeRangePct}%`);
+  if (!(key in HISTORY_WINDOWS)) return "";
+  const scope = chartHistoryScope(key);
+  if (scope.values.length < 2) return "";
+  const id = chartId === "leverage_pressure_timeline" ? "btc-window" : `btc-window-${key}`;
+  return scopeControl(id, "历史窗口", chartWindows[key], WINDOW_LABELS[chartWindows[key]],
+    `data-btc-chart-window="${key}"`);
+}
+
+function scopedChartSource(chartId, riskView) {
+  const chart = allCharts()[chartId];
+  return riskView && chart ? { ...chart,
+    datasets: (chart.datasets || []).filter((series) => datasetVisibleInRiskView(series.label, riskView)),
+  } : chart;
+}
+
+function chartHistoryScope(key) {
+  const view = Object.keys(RISK_CHART_VIEWS).find((name) => key === `options_risk_premium_history-${name}`);
+  const chart = scopedChartSource(view ? "options_risk_premium_history" : key, view);
+  return historyWindowState(chart, {
+    selected: chartWindows[key], asOf: historyAsOf(chart, dashboard?.data_timestamp || dashboard?.generated_at),
   });
 }
 
-function mountBtcHedgeDropdowns() {
-  const hedgeConfigs = [
-    {
-      id: "btc-hedge-portfolio-type",
-      field: "portfolio_type",
-      values: ["short_grid", "long_grid", "spot_only", "neutral_grid"],
-      labels: { short_grid: "空网格", long_grid: "多网格", spot_only: "现货", neutral_grid: "中性网格" },
-      default: "short_grid",
-    },
-    {
-      id: "btc-hedge-preferred-expiry",
-      field: "preferred_expiry_bucket",
-      values: ["30D", "60D", "90D"],
-      labels: { "30D": "30D", "60D": "60D", "90D": "90D" },
-      default: "60D",
-    },
-    {
-      id: "btc-hedge-allow-debit-spread",
-      field: "allow_debit_spread",
-      values: ["true", "false"],
-      labels: { "true": "允许", "false": "不使用" },
-      default: "true",
-    },
+function optionsScopeControls() {
+  const expiry = dashboard?.selection?.selected_expiry || dashboard?.selection?.effective_expiry
+    || dashboard?.maturity_selection?.expiry || "";
+  const date = Date.parse(expiry), clock = Date.parse(dashboard?.data_timestamp);
+  const days = Number.isFinite(date) && Number.isFinite(clock)
+    ? Math.max(0, Math.ceil((date - clock) / 86400000)) : null;
+  return `<div class="btc-options-controls">${scopeControl("btc-selected-expiry", "标准到期日",
+    filters.selectedExpiry, filters.selectedExpiry)}
+    <span class="btc-options-context">${expiry ? `当前图表 ${escapeHtml(expiry)}${days !== null ? ` · 剩余 ${days} 天` : ""}` : ""}</span>
+    <span id="btc-options-status" role="status" aria-live="polite" hidden></span></div>`;
+}
+
+function projectedChart(chartId, riskView = null) {
+  const key = chartViewKey(chartId, riskView);
+  if (key in HISTORY_WINDOWS) chartWindows[key] = chartHistoryScope(key).selected;
+  const chart = scopedChartSource(chartId, riskView);
+  return projectBtcChart(chart, {
+    window: chartWindows[key], asOf: historyAsOf(chart, dashboard?.data_timestamp || dashboard?.generated_at),
+    ...(chartId === "strike_surface" ? {
+      strikeRangePct: filters.strikeRangePct, spotPrice: dashboard?.hedge_context?.spot_price,
+    } : {}),
+  });
+}
+
+function chartSignature(chartId, riskView) {
+  return JSON.stringify([projectedChart(chartId, riskView),
+    chartId === "key_levels_history" ? dashboard?.options?.maturity_ladder : null]);
+}
+
+function mountBtcChartDropdowns() {
+  dropdownInstances.forEach((dropdown) => dropdown.destroy());
+  dropdownInstances = [];
+  const configs = [
+    { id: "btc-maturity-bucket", key: "maturityBucket", values: ["30D", "60D", "90D"] },
+    { id: "btc-selected-expiry", key: "selectedExpiry", values: [...new Set([
+      filters.selectedExpiry, ...(dashboard?.options?.standard_expiries || dashboard?.options?.expiries || []),
+    ].filter(Boolean))] },
+    { id: "btc-strike-range", key: "strikeRangePct", values: ["10", "20", "30", "50", "all"],
+      label: (v) => v === "all" ? "全部" : `±${v}%`, local: true },
+    ...[...document.querySelectorAll("[data-btc-chart-window]")].map((root) => ({
+      id: root.dataset.dropdownId, chartKey: root.dataset.btcChartWindow,
+      values: chartHistoryScope(root.dataset.btcChartWindow).values,
+      label: (v) => WINDOW_LABELS[v], local: true,
+    })),
   ];
-  hedgeConfigs.forEach((cfg) => {
-    const root = document.querySelector(`.dropdown[data-dropdown-id="${cfg.id}"]`);
+  configs.forEach((cfg) => {
+    const root = document.querySelector(`[data-dropdown-id="${cfg.id}"]`);
     if (!root) return;
-    mountDropdown(root, {
-      items: cfg.values.map((v) => ({ value: v, label: cfg.labels[v] })),
-      value: cfg.default,
-      placeholder: "请选择",
-      onChange: (v) => {
-        const hidden = document.querySelector(`input[data-btc-hedge-hidden="${cfg.field}"]`);
-        if (hidden) hidden.value = v;
-        if (cfg.field === "portfolio_type") {
-          updateHedgeFormForPortfolioType(v);
+    dropdownInstances.push(mountDropdown(root, {
+      items: cfg.values.map((v) => ({ value: v, label: cfg.label?.(v) || v })),
+      value: cfg.chartKey ? chartWindows[cfg.chartKey] : filters[cfg.key],
+      onChange: (value) => {
+        if (cfg.chartKey) chartWindows[cfg.chartKey] = value;
+        else filters[cfg.key] = value;
+        if (cfg.local) {
+          const view = Object.keys(RISK_CHART_VIEWS).find((name) =>
+            cfg.chartKey === `options_risk_premium_history-${name}`) || null;
+          renderLocalChart(view ? "options_risk_premium_history" : cfg.chartKey || "strike_surface", view, cfg.id);
+          return;
         }
+        const status = document.getElementById("btc-options-status");
+        if (status) { status.hidden = false; status.textContent = `正在读取 ${value}，保留当前图表`; }
+        document.querySelector('[data-chart-section="options"]')?.setAttribute("aria-busy", "true");
+        loadDashboard({ swr: false, filterChange: true }).catch((error) => {
+          if (error?.name === "AbortError") return;
+          void renderCurrentDashboard({ optionStatus: "筛选未更新，已保留原到期日与图表" });
+        });
       },
-    });
+    }));
+  });
+}
+
+function renderLocalChart(chartId, riskView, controlId) {
+  const selector = `[data-chart-id="${chartId}"]${riskView ? `[data-risk-chart-view="${riskView}"]` : ""}`;
+  const oldCard = document.querySelector(selector);
+  if (!oldCard) return;
+  const control = oldCard.querySelector(`[data-dropdown-id="${controlId}"]`);
+  const top = control?.getBoundingClientRect().top, scrollTop = window.scrollY;
+  const span = Number(oldCard.className.match(/btc-card-span-(\d+)/)?.[1]) || 12;
+  const density = oldCard.className.match(/btc-chart-density-(\S+)/)?.[1] || "standard";
+  const template = document.createElement("template");
+  template.innerHTML = chartCard(chartId, { span, density }, riskView);
+  dropdownInstances.forEach((dropdown) => dropdown.destroy());
+  dropdownInstances = [];
+  destroyChart(`btc-derivatives-${chartViewKey(chartId, riskView)}`);
+  const nextCard = template.content.firstElementChild;
+  oldCard.replaceWith(nextCard);
+  mountBtcChartDropdowns();
+  const nextControl = nextCard.querySelector(`[data-dropdown-id="${controlId}"]`);
+  nextControl?.focus({ preventScroll: true });
+  window.scrollTo({ top: scrollTop + (top != null && nextControl ? nextControl.getBoundingClientRect().top - top : 0), behavior: "instant" });
+  const epoch = pageEpoch;
+  scheduleChartBuild(() => {
+    if (pageMounted && epoch === pageEpoch && nextCard.isConnected) renderSingleChart(chartId, riskView);
   });
 }
 
@@ -542,7 +511,11 @@ function renderDecisionCards() {
   const block = (id) => blocks.find((item) => item.id === id) || {};
   const apiCards = dashboard?.cards || [];
   const cards = apiCards.length
-    ? apiCards.map((card) => ({ ...card, _inspectionAvailable: true }))
+    ? apiCards.map((card) => {
+        const context = card.id === "market_state" && block("futures").tone === "data_insufficient"
+          ? block("futures") : card;
+        return { ...card, implication: displayImplication(context) };
+      })
     : [
         {
           id: "market_state",
@@ -551,8 +524,7 @@ function renderDecisionCards() {
           confidence: block("futures").confidence || dashboard?.joint_analysis?.confidence || "low",
           conclusion: block("futures").conclusion || "当前数据不足以形成清晰判断",
           basis: block("futures").basis || [],
-          implication: block("futures").implication || "等待更多有效数据。",
-          _inspectionAvailable: Boolean(block("futures").conclusion),
+          implication: displayImplication(block("futures")),
         },
         {
           id: "primary_risk",
@@ -561,8 +533,7 @@ function renderDecisionCards() {
           confidence: block("options").confidence || dashboard?.joint_analysis?.confidence || "low",
           conclusion: block("options").conclusion || "当前风险方向尚不清晰",
           basis: [...(block("options").basis || []), ...(block("key_levels").basis || [])],
-          implication: [block("options").implication, block("key_levels").implication].filter(Boolean).join(" ") || "等待更多有效数据。",
-          _inspectionAvailable: Boolean(block("options").conclusion || block("key_levels").conclusion),
+          implication: [displayImplication(block("options")), displayImplication(block("key_levels"))].filter(Boolean).join(" "),
         },
         {
           id: "strategy_implication",
@@ -571,35 +542,14 @@ function renderDecisionCards() {
           confidence: block("hedge_cost").confidence || dashboard?.joint_analysis?.confidence || "low",
           conclusion: block("hedge_cost").conclusion || "保护成本尚待观察",
           basis: block("hedge_cost").basis || [],
-          implication: block("hedge_cost").implication || "等待更多有效数据。",
-          _inspectionAvailable: Boolean(block("hedge_cost").conclusion),
+          implication: displayImplication(block("hedge_cost")),
         },
       ];
   return `
     <section class="btc-decision-grid" aria-label="衍生品结论">
       ${cards.map((card) => {
-        const inspection = {
-          id: `btc:decision:${card.id}`,
-          type: "derivatives-decision",
-          title: card.label,
-          current: { label: "当前判断", value: card.conclusion || card.summary, marketTone: normalizedTone(card.state) },
-          interpretation: card.implication || "等待更多有效数据。",
-          evidence: (card.basis || []).slice(0, 5).map((basis, index) => ({
-            id: `btc:decision:${card.id}:basis:${index}`,
-            label: "依据",
-            value: basis,
-          })),
-          impacts: [{ label: "衍生品结论", summary: card.implication || "等待更多有效数据。", marketTone: normalizedTone(card.state) }],
-          sources: btcSourceRows(),
-          updatedAt: dashboard?.data_timestamp || dashboard?.generated_at || null,
-          relatedIds: card.id === "market_state"
-            ? ["btc:metric:funding", "btc:metric:basis", "btc:metric:open-interest"]
-            : card.id === "primary_risk"
-              ? ["btc:metric:skew", "btc:metric:call-wall", "btc:metric:put-wall"]
-              : ["btc:metric:protection-cost"],
-        };
         return `
-        <article class="card btc-decision-card" data-card-id="${escapeHtml(card.id)}" data-state="${escapeHtml(card.state)}" ${card._inspectionAvailable ? inspectionAttrs(inspection) : ""}>
+        <article class="card btc-decision-card" data-card-id="${escapeHtml(card.id)}" data-state="${escapeHtml(card.state)}">
           <div class="btc-card-kicker">
             <span>${knowledgeTooltip(DECISION_CARD_TERM[card.id] || card.id, "tone-neutral", escapeHtml(card.label))}</span>
             <b>${escapeHtml(confidenceLabel(card.confidence))}</b>
@@ -622,6 +572,13 @@ function inferenceBlock(id) {
   return (dashboard?.joint_analysis?.inference_blocks || []).find((block) => block.id === id) || {};
 }
 
+function displayImplication(block) {
+  // Availability stays visible through its concise state label. Internal
+  // missing-data reasoning remains in the API rather than the page/drawer.
+  if (block?.tone === "data_insufficient" || block?.state === "data_insufficient") return "";
+  return block?.implication || "";
+}
+
 function chartInsight(chartId, riskView = null) {
   const map = {
     leverage_pressure_timeline: "杠杆方向",
@@ -634,17 +591,22 @@ function chartInsight(chartId, riskView = null) {
 
 function chartCard(chartId, layout = {}, riskView = null) {
   if (chartId === "options_risk_premium_history" && !riskView) {
-    return Object.keys(RISK_CHART_VIEWS)
-      .map((view) => chartCard(chartId, { ...layout, span: 6 }, view))
-      .join("");
+    return `<section class="btc-risk-group" aria-label="目标期限分析">
+      <header class="btc-risk-group-head"><h3>期限分析</h3>${scopeControl("btc-maturity-bucket", "目标期限",
+        filters.maturityBucket, filters.maturityBucket)}</header>
+      <div class="btc-dashboard-grid">${Object.keys(RISK_CHART_VIEWS)
+        .map((view) => chartCard(chartId, { ...layout, span: 6 }, view)).join("")}</div></section>`;
   }
-  const chart = allCharts()[chartId] || {};
-  const hasData = chart.status === "ok" && Number(chart.metadata?.data_points || 0) > 0;
+  const chart = projectedChart(chartId, riskView) || {};
+  const historical = chartViewKey(chartId, riskView) in HISTORY_WINDOWS;
+  const coverage = historical ? historyCoverage(chart, historyAsOf(chart, dashboard?.data_timestamp || dashboard?.generated_at)) : null;
+  const dataPoints = coverage ? coverage.points : Number(chart.metadata?.data_points || 0);
+  const hasData = chart.status === "ok" && dataPoints > 0;
   const span = Number(layout.span) || 12;
   const density = layout.density || "standard";
   const metadata = chart.metadata || {};
-  const sourceLabel = (metadata.providers || []).join(" / ");
-  const windowLabel = metadata.actual_window === "current"
+  const sourceLabel = metadata.source_caption || (metadata.providers || []).join(" / ");
+  const windowLabel = historical ? historyRangeLabel(coverage) : metadata.actual_window === "current"
     ? "当前横截面"
     : metadata.actual_window || "";
   const riskConfig = RISK_CHART_VIEWS[riskView];
@@ -656,27 +618,27 @@ function chartCard(chartId, layout = {}, riskView = null) {
     ? renderRiskSnapshotStrip(chartId, chart, riskView, pointCount)
     : "";
   return `
-    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${snapshotStrip ? " is-snapshot" : ""}${hasData ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}" data-workbench-id="btc:chart:${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
+    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${snapshotStrip ? " is-snapshot" : ""}${hasData ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
       <div class="btc-chart-head">
         <div>
-          <p class="eyebrow">图表</p>
           <h2>${escapeHtml(title)}</h2>
-          ${windowLabel ? `<small>${escapeHtml(windowLabel)} · ${number(metadata.data_points, 0)} 个数据点${sourceLabel ? ` · 来源 ${escapeHtml(sourceLabel)}` : ""}</small>` : ""}
+          ${windowLabel ? `<small>${escapeHtml(windowLabel)} · ${number(dataPoints, 0)} 个数据点${sourceLabel ? ` · 来源 ${escapeHtml(sourceLabel)}` : ""}</small>` : ""}
         </div>
         <div class="btc-chart-head-actions">
-          <p class="btc-chart-insight">${escapeHtml(hasData ? chartInsight(chartId, riskView) : "数据不足")}</p>
+          ${chartScopeControls(chartId, riskView)}
+          ${hasData ? "" : '<p class="btc-chart-insight">数据不足</p>'}
         </div>
       </div>
       ${snapshotStrip || `
       <div class="chart-wrap btc-chart-wrap">
-        ${hasData ? `<canvas id="btc-chart-${escapeHtml(chartId)}${escapeHtml(canvasSuffix)}" aria-label="${escapeHtml(title)}" tabindex="0"></canvas>` : `<div class="btc-chart-empty">${escapeHtml(chart.empty_reason || "暂无数据")}</div>`}
+        ${hasData ? `<canvas id="btc-chart-${escapeHtml(chartId)}${escapeHtml(canvasSuffix)}" aria-label="${escapeHtml(title)}" role="img"></canvas>` : `<div class="btc-chart-empty">${escapeHtml(chart.empty_reason || "暂无数据")}</div>`}
       </div>`}
     </article>
   `;
 }
 
 // UI3-DEN-002: 快照点降格视图。保持与图表完全同源的数据（labels × datasets），
-// 每行一个指标并保留 workbench 检查入口；点数超阈值后 chartCard 自动改回画布。
+// 每行一个指标，保留原有单位；点数超阈值后 chartCard 自动改回画布。
 function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
   const labels = chart.labels || [];
   const datasets = (chart.datasets || [])
@@ -684,7 +646,6 @@ function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
   if (!datasets.length) return "";
   const head = labels.map((label) => `<th>${escapeHtml(String(label))}</th>`).join("");
   const rows = datasets.map((dataset) => {
-    const inspection = datasetInspection(chartId, chart, dataset);
     const cells = labels.map((_, index) => {
       const value = dataset.data?.[index];
       const shown = value === null || value === undefined
@@ -693,7 +654,7 @@ function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
       return `<td>${escapeHtml(String(shown))}</td>`;
     }).join("");
     return `
-      <tr ${inspection ? inspectionAttrs(inspection) : ""}>
+      <tr>
         <td><strong>${escapeHtml(dataset.label)}</strong></td>
         ${cells}
       </tr>
@@ -707,7 +668,7 @@ function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
           <tbody>${rows}</tbody>
         </table>
       </div>
-      <p class="btc-risk-snapshot-note">当前快照仅 ${escapeHtml(String(pointCount))} 个数据点，以指标表呈现；积累历史后自动升格为时序图。</p>
+      <p class="btc-risk-snapshot-note">历史样本 ${escapeHtml(String(pointCount))} 个。</p>
     </div>
   `;
 }
@@ -715,6 +676,7 @@ function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
 function fallbackSections() {
   return [
     { id: "summary", title: "总览", charts: ["leverage_pressure_timeline"] },
+    { id: "futures", title: "期货 / 永续", charts: ["term_structure"] },
     {
       id: "options",
       title: "期权结构",
@@ -729,7 +691,7 @@ function fallbackSections() {
 
 function sectionInterpretation(sectionId) {
   if (sectionId === "summary") {
-    return inferenceBlock("futures").implication || "当前杠杆层尚未提供明确增量。";
+    return displayImplication(inferenceBlock("futures"));
   }
   if (sectionId === "options") {
     const options = inferenceBlock("options").conclusion;
@@ -737,41 +699,6 @@ function sectionInterpretation(sectionId) {
     return [options, levels].filter(Boolean).join("；") || "观察期权情绪、关键价位与保护成本。";
   }
   return "";
-}
-
-// 2026-07-23: the previous cross-section chart (one bar per venue
-// overlaid with line series for funding/basis) was broken on render:
-// mixed-axis confusion between venue names and date strings because
-// formatXAxisTick parsed labels as dates. It is now replaced by:
-//   1. renderFuturesTable()  — a per-venue HTML table (see further below).
-//   2. renderAggregateOiChart() — a standalone 90D single-series line
-//      chart sourced from the existing leverage_pressure_timeline payload
-//      (the 聚合 OI dataset). The dataset is already in the API response,
-//      so no backend changes were needed.
-function renderAggregateOiChart(d) {
-  const source = d?.futures?.charts?.leverage_pressure_timeline;
-  if (!source) return "";
-  const labels = Array.isArray(source.labels) ? source.labels : [];
-  const oiSeries = (source.datasets || []).find((item) => item.label === "聚合 OI");
-  if (!oiSeries || !Array.isArray(oiSeries.data) || !labels.length) return "";
-  const metadata = source.metadata || {};
-  const windowLabel = metadata.actual_window || "90D";
-  const sourceLabel = (metadata.providers || []).join(" / ");
-  const canvasId = "btc-chart-aggregate_oi_90d";
-  return `
-    <article class="card btc-chart-card btc-aggregate-oi-card">
-      <header class="btc-card-head">
-        <div>
-          <p class="eyebrow">AGGREGATE OI · ${escapeHtml(String(windowLabel))}</p>
-          <h3>聚合持仓 OI</h3>
-        </div>
-        <p>来源 ${escapeHtml(sourceLabel || "—")}</p>
-      </header>
-      <div class="btc-chart-canvas-wrap">
-        <canvas id="${canvasId}" role="img" aria-label="聚合持仓 OI 历史图"></canvas>
-      </div>
-    </article>
-  `;
 }
 
 function renderSummarySection() {
@@ -789,14 +716,9 @@ function renderSummarySection() {
     <section class="btc-chart-section" data-chart-section="summary">
       <div class="btc-section-heading">
         <div>
-          <p class="eyebrow">${escapeHtml(summary.id)}</p>
           <h2>${escapeHtml(summary.title)}</h2>
         </div>
-        <p>${escapeHtml(sectionInterpretation(summary.id))}</p>
-        <div class="btc-refresh-stack">
-          <button class="secondary compact" id="btc-open-summary-evidence" type="button">查看证据与来源</button>
-          <button class="primary-button compact" id="btc-refresh" type="button">刷新衍生品快照</button>
-        </div>
+        ${sectionInterpretation(summary.id) ? `<p>${escapeHtml(sectionInterpretation(summary.id))}</p>` : ""}
       </div>
       <div class="btc-dashboard-grid">
         ${chartParts}
@@ -810,14 +732,12 @@ function renderChartSections() {
   const cards = dashboard?.chart_layout?.cards || {};
   const knownCharts = new Set(FALLBACK_CHART_IDS);
   return sections.map((section) => {
-    const auxParts = (section.auxRenderers || []).map((key) => {
-      if (key === "crowding_table") return renderFuturesTable();
-      if (key === "aggregate_oi_90d") return renderAggregateOiChart(dashboard);
-      return "";
-    }).join("");
+    const auxParts = section.id === "futures"
+      ? `${renderFuturesEvidence(dashboard?.futures?.rows || [], dashboard?.data_timestamp)}${renderFuturesTable()}`
+      : "";
     const chartOrder = section.id === "options"
       ? ["key_levels_history", "strike_surface", "options_risk_premium_history"]
-      : (section.charts || []);
+      : section.id === "futures" ? [] : (section.charts || []);
     const chartParts = chartOrder
       .filter((chartId) => knownCharts.has(chartId) && allCharts()[chartId])
       .map((chartId) => {
@@ -831,41 +751,24 @@ function renderChartSections() {
     <section class="btc-chart-section" data-chart-section="${escapeHtml(section.id)}">
       <div class="btc-section-heading">
         <div>
-          <p class="eyebrow">${escapeHtml(section.id)}</p>
           <h2>${escapeHtml(section.title)}</h2>
         </div>
-        <p>${escapeHtml(sectionInterpretation(section.id))}</p>
+        ${section.id === "options" ? optionsScopeControls() : sectionInterpretation(section.id) ? `<p>${escapeHtml(sectionInterpretation(section.id))}</p>` : ""}
       </div>
       ${auxParts}
       <div class="btc-dashboard-grid">
         ${chartParts}
       </div>
+      ${section.id === "options" ? renderMaturityLadder() : ""}
     </section>
   `;
   }).join("");
 }
 
 function renderFuturesTable() {
-  const rows = dashboard?.futures?.rows || [];
-  return `
-    <div class="btc-table-wrap">
-      <table class="btc-table">
-        <thead><tr><th>交易所 / 合约</th><th>标记价</th><th>OI</th><th>OI 变化</th><th>Funding</th><th>Basis</th></tr></thead>
-        <tbody>
-          ${rows.map((row) => `
-            <tr>
-              <td><strong>${escapeHtml(row.exchange)}</strong><small>${escapeHtml(row.instrument)}</small></td>
-              <td>${money(row.mark_price)}</td>
-              <td>${money(row.open_interest_usd)}</td>
-              <td>${percent(row.oi_change_pct)}</td>
-              <td>${percent(row.funding_rate, 4)}</td>
-              <td>${percent(row.basis_pct)}</td>
-            </tr>
-          `).join("") || '<tr><td colspan="6">期货数据不足</td></tr>'}
-        </tbody>
-      </table>
-    </div>
-  `;
+  return renderContractTables(dashboard?.futures?.rows || [], {
+    open: futuresDetailsOpen, money, percent, venueLabel: futuresVenueLabel,
+  });
 }
 
 function renderOptionChain() {
@@ -880,7 +783,7 @@ function renderOptionChain() {
               <td>${number(row.call?.open_interest, 0)}</td>
               <td>${percent(row.call?.iv)}</td>
               <td>${number(row.call?.delta, 2)}</td>
-              <td><strong>${money(row.strike)}</strong></td>
+              <td><strong>${optionMoney(row.strike)}</strong></td>
               <td>${number(row.put?.delta, 2)}</td>
               <td>${percent(row.put?.iv)}</td>
               <td>${number(row.put?.open_interest, 0)}</td>
@@ -907,7 +810,7 @@ function optionDirectionLabel(value) {
     DOWNSIDE_PROTECTION: "下行保护",
     BALANCED: "方向平衡",
     TERM_DIVERGENCE: "期限分化",
-    DATA_INSUFFICIENT: "数据不足",
+    DATA_INSUFFICIENT: "待确认",
   }[value] || "状态待确认";
 }
 
@@ -915,109 +818,30 @@ function maturityBandLabel(value) {
   return { near_term: "近月", medium_term: "中期", far_term: "远月" }[value] || "期限待确认";
 }
 
-function wallQualityLabel(value) {
-  return {
-    high: "高可信",
-    medium: "中等可信",
-    low: "低可信",
-    data_insufficient: "数据不足",
-  }[String(value || "").toLowerCase()] || "数据不足";
-}
-
 function renderMaturityWall(row, side) {
   const prefix = side === "call" ? "call_wall" : "put_wall";
-  const rawPrefix = side === "call" ? "raw_call" : "raw_put";
   const value = row[prefix];
-  const candidate = row[`${prefix}_candidate`];
-  const raw = row[`${rawPrefix}_max_oi_strike`];
-  const strength = row[`${prefix}_strength`];
-  const quality = wallQualityLabel(row[`${prefix}_quality`]);
-  const reason = row[`${prefix}_reason`] || "尚未形成可审计的有效墙结论。";
-  // Prefer trade_meaning from interpretation layer over raw reason
-  const interpretation = dashboard?.options?.interpretation;
-  const wallEntry = interpretation?.wall_matrix?.find(function(w) {
-    return w.expiry === row.expiry && w.side === side.toUpperCase();
-  });
-  const tradeMeaning = wallEntry?.trade_meaning || "";
-  const tradingInstruction = wallEntry?.trading_instruction || "";
-  const title = tradeMeaning ? (tradeMeaning + (tradingInstruction ? "\n" + tradingInstruction : "")) : reason;
-  if (value !== null && value !== undefined) {
-    return `
-      <div class="btc-wall-cell is-effective" title="${escapeHtml(title)}">
-        <b>${money(value)}</b>
-        <small>${escapeHtml(quality)} · 强度 ${number(strength, 0)}/100</small>
-        <small>单点 ${percent(row[`${prefix}_concentration`])} · 集群 ${percent(row[`${prefix}_cluster_concentration`])}</small>
-      </div>
-    `;
+  if (value === null || value === undefined) {
+    return '<div class="btc-wall-cell is-insufficient"><b>—</b></div>';
   }
-  return `
-    <div class="btc-wall-cell is-insufficient" title="${escapeHtml(title)}">
-      <b>未形成有效墙</b>
-      <small>${tradeMeaning ? escapeHtml(tradeMeaning) : (escapeHtml(quality) + (candidate !== null && candidate !== undefined ? ' · 候选 ' + money(candidate) : ''))}</small>
-      <small>原始最大 OI：${raw !== null && raw !== undefined ? money(raw) : "—"}</small>
-    </div>
-  `;
-}
-
-function renderWallInterpretation() {
-  const interp = dashboard?.options?.interpretation;
-  if (!interp) return "";
-  const syn = interp.synthesis || {};
-  const narr = interp.narrative || {};
-  const wallRoles = {
-    RESISTANCE: "压力区", SUPPORT: "支撑区", PINNING_MAGNET: "到期钉住",
-    BREAKOUT_TRIGGER: "突破触发", PROTECTION_ZONE: "保护区", TARGET_ZONE: "目标区",
-    OBSERVATION_CLUSTER: "观察区", NONE: "无"
-  };
-  const matrix = interp.wall_matrix || [];
-  if (!matrix.length) return "";
-  return `
-    <section class="card btc-interpretation">
-      <div class="btc-section-heading">
-        <div>
-          <p class="eyebrow">WALL INTERPRETATION</p>
-          <h2>期权墙解释</h2>
-        </div>
-        <p>${escapeHtml(narr.headline || syn.summary || "")}</p>
-      </div>
-      <div class="btc-interp-grid">
-        ${matrix.map(function(w) {
-          return `
-            <div class="btc-interp-card" data-status="${w.status || ''}" data-role="${w.role || ''}">
-              <div class="btc-interp-header">
-                <span class="btc-interp-horizon">${escapeHtml(w.horizon || '—')}</span>
-                <span class="btc-interp-side ${(w.side||'').toLowerCase()}">${w.side === 'CALL' ? 'Call' : 'Put'}</span>
-                <span class="btc-interp-role">${wallRoles[w.role] || w.role || '—'}</span>
-              </div>
-              ${w.strike != null ? '<div class="btc-interp-strike">' + money(w.strike) + '</div>' : '<div class="btc-interp-strike">—</div>'}
-              <div class="btc-interp-meaning">${escapeHtml(w.trade_meaning || '')}</div>
-              <div class="btc-interp-instruction">${escapeHtml(w.trading_instruction || '')}</div>
-              <div class="btc-interp-meta">
-                <span>置信 ${escapeHtml(w.confidence || '—')}</span>
-                <span>评分 ${w.quality_score != null ? w.quality_score : '—'}</span>
-              </div>
-            </div>
-          `;
-        }).join("")}
-      </div>
-      ${syn.trading_instruction ? '<p class="btc-interp-synopsis">' + escapeHtml(syn.trading_instruction) + '</p>' : ''}
-    </section>
-  `;
+  const share = row[`${prefix}_concentration`];
+  return `<div class="btc-wall-cell is-effective">
+    <b>${optionMoney(value)}</b>
+    ${share !== null && share !== undefined ? `<small>OI ${percent(share)}</small>` : ""}
+  </div>`;
 }
 
 function renderMaturityLadder() {
   const rows = dashboard?.options?.maturity_ladder || [];
   const direction = dashboard?.options?.metrics?.options_direction || {};
-  const protection = dashboard?.options?.metrics?.protection_cost_regime || {};
   if (!rows.length) return "";
   return `
     <section class="card btc-maturity-ladder">
       <div class="btc-section-heading">
         <div>
-          <p class="eyebrow">STANDARD EXPIRIES</p>
           <h2>标准到期日期限矩阵</h2>
         </div>
-        <p>${escapeHtml(direction.label || "期权方向数据不足")} · ${escapeHtml(protection.label || "保护成本待评估")}</p>
+        <p>${escapeHtml(direction.label || "期权方向数据不足")} · ${escapeHtml(protectionCostText())}</p>
       </div>
       <p class="btc-maturity-summary">${escapeHtml(direction.primary_reason || "按标准月度与季度到期日比较近远期限，不跨到期日直接累加持仓。")}</p>
       ${(direction.term_conflicts || []).length
@@ -1027,66 +851,39 @@ function renderMaturityLadder() {
         <table class="btc-table btc-maturity-table">
           <thead><tr>
             <th>期限</th><th>到期日</th><th>DTE</th><th>方向需求</th>
-            <th>有效 Put Wall</th><th>Max Pain</th><th>有效 Call Wall</th>
+            <th>Put OI 峰值</th><th>Max Pain</th><th>Call OI 峰值</th>
             <th>25D RR</th><th>ATM IV</th><th>Put保护成本</th><th>数据</th>
           </tr></thead>
           <tbody>${rows.map((row) => {
             const skew = row.skew_25d || {};
+            const skewValue = skew.status === "ok" ? finiteOptionalNumber(skew.put_call_skew) : null;
+            const riskReversal = skew.status === "ok" ? finiteOptionalNumber(skew.risk_reversal) : null;
+            const deltaLabel = {
+              mixed: "含估算Delta", model_estimate: "模型Delta", provider: "交易所Delta",
+            }[skew.delta_source] || "Delta 来源待确认";
             const cost = row.protection_cost || {};
-            const directionState = skew.status !== "ok"
+            const putLeg = cost.selection?.put;
+            const putLiquidity = cost.put_liquidity_status || cost.liquidity_status;
+            const costTitle = putLeg ? `${cost.provider} · ${row.expiry} · Put ${optionMoney(putLeg.strike)} · Δ ${number(putLeg.delta, 4)} · ${putLeg.delta_source === "provider" ? "交易所Delta" : "模型Delta"} · ${putLeg.price_source === "mid" ? "中间价估值" : "标记价估值"}` : "";
+            const directionState = skewValue === null
               ? "DATA_INSUFFICIENT"
-              : Number(skew.put_call_skew) >= 0.03
+              : skewValue >= 0.03
               ? "DOWNSIDE_PROTECTION"
-              : Number(skew.put_call_skew) <= -0.03
+              : skewValue <= -0.03
               ? "UPSIDE_DEMAND"
               : "BALANCED";
-            const id = `btc:expiry:${row.expiry}`;
-            const maturityFacts = [
-              row.put_wall !== null && row.put_wall !== undefined
-                ? { id: `${id}:put-wall`, label: "Put Wall", value: money(row.put_wall), relatedIds: ["btc:metric:put-wall"] }
-                : null,
-              row.max_pain !== null && row.max_pain !== undefined
-                ? { id: `${id}:max-pain`, label: "Max Pain", value: money(row.max_pain) }
-                : null,
-              row.call_wall !== null && row.call_wall !== undefined
-                ? { id: `${id}:call-wall`, label: "Call Wall", value: money(row.call_wall), relatedIds: ["btc:metric:call-wall"] }
-                : null,
-              skew.status === "ok" && skew.put_call_skew !== null && skew.put_call_skew !== undefined
-                ? { id: `${id}:skew`, label: "25D RR", value: percent(skew.put_call_skew), relatedIds: ["btc:metric:skew"] }
-                : null,
-            ].filter(Boolean);
-            const expiryContext = [
-              row.dte !== null && row.dte !== undefined ? `DTE ${number(row.dte, 0)}` : "",
-              row.term_oi_share !== null && row.term_oi_share !== undefined ? `期限 OI ${percent(row.term_oi_share)}` : "",
-            ].filter(Boolean).join("；");
-            const inspection = {
-              id,
-              type: "standard-expiry",
-              title: `${maturityBandLabel(row.maturity_band)} · ${row.expiry}`,
-              current: skew.status === "ok"
-                ? { label: "方向需求", value: optionDirectionLabel(directionState), marketTone: directionState === "UPSIDE_DEMAND" ? "bullish" : directionState === "DOWNSIDE_PROTECTION" ? "bearish" : "neutral" }
-                : null,
-              interpretation: expiryContext,
-              evidence: maturityFacts,
-              impacts: cost.put_protection_cost_pct === null || cost.put_protection_cost_pct === undefined
-                ? []
-                : [{ label: "保护成本", summary: `${percent(cost.put_protection_cost_pct)}；${cost.liquidity_status === "usable" ? "流动性可用" : "流动性降级"}。` }],
-              sources: btcSourceRows(),
-              updatedAt: dashboard?.data_timestamp || dashboard?.generated_at || null,
-              relatedIds: ["btc:metric:skew", "btc:metric:put-wall", "btc:metric:call-wall", "btc:metric:protection-cost"],
-            };
-            return `<tr ${inspectionAttrs(inspection)}>
+            return `<tr>
               <td><b>${escapeHtml(maturityBandLabel(row.maturity_band))}</b><small>${row.cycle === "QUARTERLY" ? "季度" : "月度"}</small></td>
               <td>${escapeHtml(row.expiry)}</td>
               <td>${number(row.dte, 0)}</td>
               <td><span class="btc-term-state" data-state="${escapeHtml(directionState)}">${escapeHtml(optionDirectionLabel(directionState))}</span></td>
               <td>${renderMaturityWall(row, "put")}</td>
-              <td class="btc-max-pain">${money(row.max_pain)}</td>
+              <td class="btc-max-pain">${optionMoney(row.max_pain)}</td>
               <td>${renderMaturityWall(row, "call")}</td>
-              <td>${skew.status === "ok" ? percent(skew.put_call_skew) : "数据不足"}<small>${escapeHtml(skew.delta_source === "model_estimate" ? "模型Delta" : skew.delta_source === "provider" ? "交易所Delta" : "Delta缺失")}</small></td>
+              <td>${riskReversal === null ? "—" : percent(riskReversal)}${riskReversal === null ? "" : `<small>${escapeHtml(deltaLabel)}</small>`}</td>
               <td>${percent(row.atm_iv)}</td>
-              <td>${percent(cost.put_protection_cost_pct)}<small>${escapeHtml(cost.liquidity_status === "usable" ? "流动性可用" : "流动性降级")}</small></td>
-              <td>${escapeHtml(row.data_status === "ok" ? "可用" : "部分可用")}<small>期限 OI ${percent(row.term_oi_share)}</small></td>
+              <td${costTitle ? ` title="${escapeHtml(costTitle)}"` : ""}>${percent(cost.put_protection_cost_pct)}${cost.put_protection_cost_pct != null && ["usable", "degraded"].includes(putLiquidity) ? `<small>${escapeHtml(putLiquidity === "usable" ? "流动性可用" : "流动性降级")}</small>` : ""}</td>
+              <td>${escapeHtml(row.data_status === "ok" ? "可用" : "部分可用")}${row.term_oi_share == null ? "" : `<small>期限 OI ${percent(row.term_oi_share)}</small>`}</td>
             </tr>`;
           }).join("")}</tbody>
         </table>
@@ -1102,7 +899,7 @@ function renderMaturityKeyLevelsSnapshot() {
   const rows = dashboard?.options?.maturity_ladder || [];
   if (!rows.length) return "";
   const spot = dashboard?.hedge_context?.spot_price;
-  const fmt = (v) => (v === null || v === undefined ? "—" : money(v));
+  const fmt = (v) => (v === null || v === undefined ? "—" : optionMoney(v));
   const items = rows.map((row) => {
     const label = `${row.maturity_band === "near_term" ? "近月" : row.maturity_band === "medium_term" ? "中期" : "远月"} · ${row.expiry}`;
     return `
@@ -1120,112 +917,13 @@ function renderMaturityKeyLevelsSnapshot() {
     <article class="card btc-maturity-snapshot-card">
       <div class="btc-section-heading">
         <div>
-          <p class="eyebrow">期限结构快照</p>
           <h2>关键价位 · 各到期日</h2>
         </div>
-        <p>现价 ${spot ? money(spot) : "—"} · 每个到期日的 Call Wall / Max Pain / Put Wall</p>
+        <p>现价 ${spot ? optionMoney(spot) : "—"} · 每个到期日的 Call Wall / Max Pain / Put Wall</p>
       </div>
       <ul class="mkl-snapshot-list">${items}</ul>
     </article>
   `;
-}
-
-function renderHedgePlanner() {
-  const context = dashboard?.hedge_context || {};
-  return `
-    <section class="btc-bottom-group btc-protection-group${isHedgePlannerCollapsed ? " is-collapsed" : ""}">
-      <div class="btc-section-heading">
-        <div><p class="eyebrow">LIMITED RISK PROTECTION</p><h2>网格与现货保护规划</h2></div>
-        <p>根据当前 IV、关键价位与保护成本，比较有限风险保护和降低敞口。</p>
-        ${renderDisclosureToggle({
-          controls: "btc-protection-body",
-          expanded: !isHedgePlannerCollapsed,
-          expandLabel: "展开规划",
-          collapseLabel: "收起规划",
-          className: "btc-protection-toggle",
-        })}
-      </div>
-      <div id="btc-protection-body" class="btc-bottom-group-body btc-hedge-layout" ${isHedgePlannerCollapsed ? "hidden" : ""}>
-        <form class="card btc-hedge-form" id="btc-hedge-form">
-          <fieldset class="btc-hedge-section">
-            <legend>标的</legend>
-            <label><span>组合类型</span>
-              <button class="dropdown"
-                      data-dropdown-id="btc-hedge-portfolio-type"
-                      data-dropdown-size="default"
-                      data-btc-hedge-field="portfolio_type"
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded="false">
-                <span class="dropdown-icon" data-slot="icon" hidden></span>
-                <span class="dropdown-label">空网格</span>
-                <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-              <input type="hidden" name="portfolio_type" value="short_grid" data-btc-hedge-hidden="portfolio_type" />
-            </label>
-            <label><span>现价 USD</span><input name="spot_price" type="number" min="1" step="any" value="${escapeHtml(String(context.spot_price || 61200))}" required></label>
-          </fieldset>
-          <fieldset class="btc-hedge-section" data-hedge-grid-fieldset>
-            <legend>网格区间</legend>
-            <label><span>网格下沿</span><input name="grid_lower" type="number" min="1" value="45000"></label>
-            <label><span>网格上沿</span><input name="grid_upper" type="number" min="1" value="62000"></label>
-          </fieldset>
-          <fieldset class="btc-hedge-section">
-            <legend>风控参数</legend>
-            <label><span>净名义金额 USD</span><input name="net_notional_usd" type="number" min="0" value="5000"></label>
-            <label><span>保护预算 USD</span><input name="hedge_budget_usd" type="number" min="0" value="150"></label>
-            <label><span>到期期限</span>
-              <button class="dropdown"
-                      data-dropdown-id="btc-hedge-preferred-expiry"
-                      data-dropdown-size="default"
-                      data-btc-hedge-field="preferred_expiry_bucket"
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded="false">
-                <span class="dropdown-icon" data-slot="icon" hidden></span>
-                <span class="dropdown-label">60D</span>
-                <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-              <input type="hidden" name="preferred_expiry_bucket" value="60D" data-btc-hedge-hidden="preferred_expiry_bucket" />
-            </label>
-            <label><span>有限风险价差</span>
-              <button class="dropdown"
-                      data-dropdown-id="btc-hedge-allow-debit-spread"
-                      data-dropdown-size="default"
-                      data-btc-hedge-field="allow_debit_spread"
-                      type="button"
-                      aria-haspopup="listbox"
-                      aria-expanded="false">
-                <span class="dropdown-icon" data-slot="icon" hidden></span>
-                <span class="dropdown-label">允许</span>
-                <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-              </button>
-              <input type="hidden" name="allow_debit_spread" value="true" data-btc-hedge-hidden="allow_debit_spread" />
-            </label>
-          </fieldset>
-          <div class="btc-hedge-actions">
-            <button class="button" type="submit">
-              <span>生成保护方案</span>
-              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8 H12 M9 5 L12 8 L9 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            </button>
-            <p class="btc-hedge-hint" data-hedge-hint>系统会比较买入保护、借记价差与降低敞口，只输出有限风险动作，不执行下单。</p>
-          </div>
-        </form>
-        ${renderHedgePlan()}
-      </div>
-    </section>
-  `;
-}
-
-function setHedgePlannerCollapsed(collapsed) {
-  isHedgePlannerCollapsed = Boolean(collapsed);
-  const group = document.querySelector(".btc-protection-group");
-  const button = group?.querySelector(".btc-protection-toggle");
-  const body = group?.querySelector("#btc-protection-body");
-
-  group?.classList.toggle("is-collapsed", isHedgePlannerCollapsed);
-  setDisclosureState(button, !isHedgePlannerCollapsed);
-  if (body) body.hidden = isHedgePlannerCollapsed;
 }
 
 function setAuditGroupCollapsed(collapsed) {
@@ -1250,13 +948,13 @@ function renderAuditGroup() {
       </header>
       <h3>${escapeHtml(block.conclusion || "当前数据不足以形成清晰判断")}</h3>
       <p class="btc-evidence-basis"><strong>依据</strong>${escapeHtml((block.basis || []).join("；") || "暂无有效依据")}</p>
-      <p><strong>影响</strong>${escapeHtml(block.implication || "等待更多有效数据。")}</p>
+      ${displayImplication(block) ? `<p><strong>影响</strong>${escapeHtml(displayImplication(block))}</p>` : ""}
     </article>
   `).join("");
   return `
     <section class="btc-bottom-group btc-audit-group${isAuditGroupCollapsed ? " is-collapsed" : ""}">
       <div class="btc-section-heading">
-        <div><p class="eyebrow">EVIDENCE & AUDIT</p><h2>指标状态 · 多空证据</h2></div>
+        <div><h2>指标状态 · 多空证据</h2></div>
         ${renderDisclosureToggle({
           controls: "btc-audit-body",
           expanded: !isAuditGroupCollapsed,
@@ -1272,32 +970,6 @@ function renderAuditGroup() {
         ${(analysis.conflicts || []).map((item) => `<p class="btc-warning">${escapeHtml(item)}</p>`).join("")}
       </div>
     </section>
-  `;
-}
-
-function renderHedgePlan() {
-  if (!hedgePlan) {
-    return `
-      <article class="card btc-hedge-result btc-hedge-result--empty">
-        <p class="eyebrow">方案</p>
-        <h3>填写现货或网格敞口</h3>
-        <p>提交表单后系统会比较买入保护、借记价差与降低网格敞口，只输出有限风险动作，不执行下单。</p>
-      </article>
-    `;
-  }
-  return `
-    <article class="card btc-hedge-result">
-      <p class="eyebrow">方案</p>
-      <h3>${escapeHtml(hedgePlan.label)}</h3>
-      <p>${escapeHtml(hedgePlan.explanation)}</p>
-      <div class="btc-plan-metrics">
-        <span>建议动作 <b>${escapeHtml(hedgePlan.label)}</b></span>
-        <span>保护区 <b>${escapeHtml(hedgePlan.protection_zone || "—")}</b></span>
-        <span>预计成本 <b>${money(hedgePlan.estimated_premium_usd)}</b></span>
-        <span>预算 <b>${hedgePlan.budget_ok === null ? "未判断" : hedgePlan.budget_ok ? "范围内" : "超预算"}</b></span>
-      </div>
-      ${(hedgePlan.warnings || []).map((item) => `<p class="btc-warning">${escapeHtml(item)}</p>`).join("")}
-    </article>
   `;
 }
 
@@ -1327,7 +999,7 @@ function governanceProviderItem(label, entry, { snapshot = false } = {}) {
   return {
     label,
     value: entry?.value || "未配置",
-    detail: entry?.detail || "—",
+    detail: entry?.detail ?? "—",
     state,
     slot: snapshot ? "snapshot" : undefined,
   };
@@ -1378,12 +1050,12 @@ function renderGovernanceGroup() {
       : endpointSuccess > 0
         ? "degraded"
         : "missing";
-  const snapshotAt = dashboard?.data_timestamp || dashboard?.generated_at;
+  const snapshotAt = dashboard?.data_timestamp;
   const snapReady = snapshotState === "live" || snapshotState === "healthy" || snapshotState === "ok";
   const snapshotItem = governanceProviderItem("快照时间", {
-    value: snapshotAt ? formatDateTime(snapshotAt) : "等待快照",
+    value: snapshotAt ? formatSnapshotTime(snapshotAt) : "时间待确认",
     // UI3-COPY-002: 新旧程度统一走 core/freshness.js 的 TTL→措辞映射。
-    detail: snapshotAt ? snapshotFreshnessDetail(snapshotAt) : "尚未生成有效快照",
+    detail: snapshotAt ? snapshotFreshnessDetail(snapshotAt) : "",
     state: snapshotAt ? (snapReady ? "fresh" : "degraded") : "missing",
   }, { snapshot: true });
 
@@ -1408,128 +1080,51 @@ function renderGovernanceGroup() {
 }
 
 function renderPageShell(banner = "", freshness = "") {
-  inspectionRegistry.clear();
-  // Register every chart identity before selection reconciliation, not lazily
-  // on hover: refresh and URL recovery must resolve the current dataset too.
-  for (const [chartId, chart] of Object.entries(allCharts())) {
-    for (const dataset of chart?.datasets || []) {
-      const mapping = DATASET_INSPECTION_MAP[dataset.label];
-      if (mapping && !inspectionRegistry.has(`btc:metric:${mapping.key}`)) datasetInspection(chartId, chart, dataset);
-    }
-  }
   return `
     <div class="btc-derivatives-page">
       <div class="workbench-page-layout btc-workbench-layout">
         <div class="workbench-primary btc-workbench-primary">
+          ${banner}
+          ${freshness ? `<p class="btc-operation-status workbench-recovery-note" role="status">${escapeHtml(freshness)}</p>` : ""}
+          ${renderDirectionalOverview()}
           <div class="btc-layout-row btc-layout-row--overview btc-workbench-overview">
             <div class="btc-workbench-chart">${renderSummarySection()}</div>
           </div>
-          ${renderChartToolbar()}
-          ${renderMaturityLadder()}
-          ${renderWallInterpretation()}
           <div class="btc-layout-row btc-layout-row--charts">
             ${renderChartSections()}
           </div>
-          <div class="btc-layout-row btc-layout-row--protection">
-            <div class="btc-layout-main">${renderHedgePlanner()}</div>
-          </div>
           ${renderAuditGroup()}
-          ${renderGovernanceGroup()}
+          <details class="btc-governance-disclosure"><summary>数据来源与核验详情</summary>${renderGovernanceGroup()}</details>
         </div>
-        <aside class="workbench-inspector" id="btc-workbench-inspector" hidden></aside>
       </div>
     </div>
   `;
 }
 
-function firstChartInspection(chartId) {
-  const chart = allCharts()[chartId];
-  const dataset = (chart?.datasets || []).find((item) => DATASET_INSPECTION_MAP[item.label]);
-  return dataset ? datasetInspection(chartId, chart, dataset) : null;
+function clearRetiredInspection() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("inspect")) return;
+  url.searchParams.delete("inspect");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+// The page has no metric inspector. Keep only responsive chart observation and
+// clean retired deep links without discarding unrelated query/hash/history state.
 function mountBtcWorkbench(root) {
   if (!root) return;
-  if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "btc-derivatives" });
-  inspector?.destroy();
   chartResizeObserver?.disconnect();
   interactionController?.abort();
-  workbenchUnsubscribe?.();
   interactionController = new AbortController();
   const { signal } = interactionController;
-  inspector = mountInspector(root.querySelector("#btc-workbench-inspector"), {
-    state: workbenchState,
-    returnFocus: () => root.querySelector("#btc-refresh"),
-  });
+  mountFuturesEvidence(root, dashboard?.futures?.rows || [], dashboard?.data_timestamp, signal);
+  clearRetiredInspection();
+  const path = window.location.pathname;
+  window.addEventListener("popstate", () => {
+    if (window.location.pathname === path) clearRetiredInspection();
+  }, { signal });
   chartResizeObserver = observeChartsForPage(
-    root.querySelector(".btc-workbench-primary"),
-    "btc-derivatives-",
-    { signal },
+    root.querySelector(".btc-workbench-primary"), "btc-derivatives-", { signal },
   );
-  const selectable = (target) => target instanceof Element ? target.closest("[data-workbench-selectable]") : null;
-  const commit = (element) => {
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.select(item, { trigger: element });
-  };
-  root.addEventListener("pointerover", (event) => {
-    const element = selectable(event.target);
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.preview(item);
-  }, { signal });
-  root.addEventListener("pointerout", (event) => {
-    const element = selectable(event.target);
-    if (element && !element.contains(event.relatedTarget)) workbenchState.clearPreview();
-  }, { signal });
-  root.addEventListener("focusin", (event) => {
-    const element = selectable(event.target);
-    const item = element && inspectionRegistry.get(element.dataset.workbenchId);
-    if (item) workbenchState.preview(item);
-  }, { signal });
-  root.addEventListener("focusout", (event) => {
-    const element = selectable(event.target);
-    if (element && !element.contains(event.relatedTarget)) workbenchState.clearPreview();
-  }, { signal });
-  root.addEventListener("click", (event) => commit(selectable(event.target)), { signal });
-  root.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    const element = selectable(event.target);
-    if (element) {
-      event.preventDefault();
-      commit(element);
-      return;
-    }
-    if (event.target instanceof HTMLCanvasElement) {
-      const chartId = event.target.closest("[data-chart-id]")?.dataset.chartId;
-      const item = firstChartInspection(chartId);
-      if (item) {
-        event.preventDefault();
-        workbenchState.select(item, { trigger: event.target });
-      }
-    }
-  }, { signal });
-  workbenchUnsubscribe = workbenchState.subscribe((snapshot) => {
-    markWorkbenchRelations(root, snapshot);
-  });
-  inspectionRegistry.forEach((item, id) => {
-    const next = { value: item.current?.value, state: item.current?.marketTone };
-    const previous = previousWorkbenchValues.get(id);
-    const element = root.querySelector(`[data-workbench-id="${CSS.escape(id)}"]`);
-    if (previous && element) {
-      animateValueChange(element, previous.value, next.value, { signal });
-      animateStateChange(element, previous.state, next.state, { signal });
-    }
-    previousWorkbenchValues.set(id, next);
-  });
-  const selectedId = workbenchState.getSnapshot().selection?.id;
-  if (selectedId) {
-    const nextSelection = inspectionRegistry.get(selectedId);
-    const nextTrigger = root.querySelector(`[data-workbench-id="${CSS.escape(selectedId)}"]`);
-    if (nextSelection) workbenchState.select(nextSelection, { trigger: nextTrigger });
-    else {
-      workbenchState.clearSelection({ restoreFocus: false });
-      (root.querySelector("#btc-refresh") || root).focus?.({ preventScroll: true });
-    }
-  }
 }
 
 function datasetVisibleInRiskView(label, riskView) {
@@ -1542,6 +1137,25 @@ function axesForRiskView(axes, riskView) {
   return Object.fromEntries(
     Object.entries(axes || {}).filter(([axisId]) => allowed.has(axisId)),
   );
+}
+
+function percentageChartAxes(axes) {
+  // IV contains fractional rates, just like the percent datasets.
+  // Keep domains/data in source units; only project their visible tick labels.
+  return Object.fromEntries(Object.entries(axes).map(([id, spec]) => [
+    id,
+    spec.unit === "iv" && !spec.value_format
+      ? { ...spec, value_format: "percent" }
+      : spec,
+  ]));
+}
+
+function percentageTooltipLabel(context) {
+  if (context.dataset.valueFormat !== "percent") {
+    return window.Chart.defaults.plugins.tooltip.callbacks.label.call(this, context);
+  }
+  const label = context.dataset.label;
+  return `${label ? `${label}: ` : ""}${formatChartValue(context.parsed.y, "percent")}`;
 }
 
 function annotationsForRiskView(annotations, riskView) {
@@ -1618,52 +1232,6 @@ function finiteSeriesPointCount(values) {
   }, 0);
 }
 
-// 2026-07-23: single-series line chart for the 聚合 OI 90D view.
-// Sourced from dashboard.futures.charts.leverage_pressure_timeline, but
-// rendered separately because allCharts() does not include this derived
-// chart (it would conflict with the 3-dataset time-series chart on the
-// summary section).
-function renderAggregateOiSingleChart() {
-  const source = dashboard?.futures?.charts?.leverage_pressure_timeline;
-  if (!source) return;
-  const labels = Array.isArray(source.labels) ? source.labels : [];
-  const oiSeries = (source.datasets || []).find((item) => item.label === "聚合 OI");
-  if (!oiSeries || !Array.isArray(oiSeries.data) || !labels.length) return;
-  const canvas = document.getElementById("btc-chart-aggregate_oi_90d");
-  if (!canvas) return;
-  const color = getSeriesColor("聚合 OI");
-  const dataset = lineDataset(
-    "聚合 OI",
-    oiSeries.data,
-    color,
-    {
-      yAxisID: "y_oi",
-      valueFormat: oiSeries.value_format || "compact_usd",
-      unit: oiSeries.unit || "USD",
-      fill: true,
-      tension: 0.18,
-    },
-  );
-  renderChart(
-    "btc-derivatives-aggregate_oi_90d",
-    canvas,
-    {
-      type: "line",
-      axes: {
-        y_oi: {
-          profile: "volume",
-          position: "left",
-          unit: "USD",
-          padding_ratio: 0.08,
-        },
-      },
-      annotations: [],
-      data: { labels, datasets: [dataset] },
-      options: {},
-    },
-  );
-}
-
 // 2026-07-27: build the standard-expiry anchor list that the wall-
 // migration chart uses to overlay per-row markers on the same canvas.
 // Each row of maturity_ladder becomes one anchor with a vertical
@@ -1712,21 +1280,18 @@ function labelsAreIsoToUtc(text) {
   return `${y}-${m}-${d}T00:00:00Z`;
 }
 
-function chartInspectionFromElements(chartId, chartPayload, elements, chartInstance) {
-  const first = elements?.[0];
-  if (!first || !chartInstance) return null;
-  const renderedDataset = chartInstance.data?.datasets?.[first.datasetIndex];
-  return datasetInspection(chartId, chartPayload, renderedDataset);
-}
-
 function renderSingleChart(chartId, riskView = null) {
-  const chart = allCharts()[chartId];
+  const chart = projectedChart(chartId, riskView);
   if (!chart || chart.status !== "ok" || Number(chart.metadata?.data_points || 0) <= 0) return;
   const canvas = document.getElementById(`btc-chart-${chartId}${riskView ? `-${riskView}` : ""}`);
   if (!canvas) return;
-  const expanded = expandFundingZeroCrossings(chart.labels || [], chart.datasets || []);
+  const nativeHistory = hasHistoryContract(chart);
+  const expanded = nativeHistory
+    ? { labels: chart.labels || [], datasets: chart.datasets || [] }
+    : expandFundingZeroCrossings(chart.labels || [], chart.datasets || []);
   const datasets = expanded.datasets
     .filter((dataset) => datasetVisibleInRiskView(dataset.label, riskView))
+    .filter((dataset) => !nativeHistory || finiteSeriesPointCount(dataset.data) > 0)
     .flatMap((dataset, index) => {
     const color = getSeriesColor(
       dataset.label,
@@ -1736,6 +1301,8 @@ function renderSingleChart(chartId, riskView = null) {
       yAxisID: dataset.y_axis_id || "y",
       valueFormat: dataset.value_format,
       unit: dataset.unit,
+      observedAt: dataset.observed_at,
+      ...(nativeHistory ? { spanGaps: false } : {}),
       ...(dataset.style || {}),
     };
     if (dataset.chart_type !== "bar" && finiteSeriesPointCount(dataset.data) === 1) {
@@ -1743,10 +1310,11 @@ function renderSingleChart(chartId, riskView = null) {
       extra.pointHoverRadius = Math.max(Number(extra.pointHoverRadius) || 0, 6);
       extra.pointHitRadius = Math.max(Number(extra.pointHitRadius) || 0, 18);
     }
+    const label = dataset.display_label || dataset.label;
     const rendered = dataset.chart_type === "bar"
-      ? barDataset(dataset.label, dataset.data, color, extra)
-      : lineDataset(dataset.label, dataset.data, color, extra);
-    if (dataset.label !== "Funding Z") return [rendered];
+      ? barDataset(label, dataset.data, color, extra)
+      : lineDataset(label, dataset.data, color, extra);
+    if (nativeHistory || dataset.label !== "Funding Z") return [rendered];
     const split = splitFundingZSeries(dataset.data);
     const positive = lineDataset(dataset.label, split.positive, color, {
       ...extra,
@@ -1773,26 +1341,30 @@ function renderSingleChart(chartId, riskView = null) {
   const legendFilter = (item, data) =>
     !data.datasets[item.datasetIndex]?.fundingZLegendDuplicate;
   const annotations = annotationsForRiskView(chart.annotations, riskView);
+  let axes = percentageChartAxes(axesForRiskView(chart.axes, riskView));
+  if (nativeHistory) {
+    const active = new Set(datasets.map((dataset) => dataset.yAxisID));
+    axes = Object.fromEntries(Object.entries(axes).filter(([id]) => active.has(id)));
+    if (axes.y_oi && !axes.y_funding) axes.y_oi = { ...axes.y_oi, display_ticks: true };
+  }
+  const historyOptions = historyChartOptions(chart, expanded.labels, axes);
   renderChart(`btc-derivatives-${chartId}${riskView ? `-${riskView}` : ""}`, canvas, {
     type: chart.type === "mixed" ? "line" : chart.type,
-    axes: axesForRiskView(chart.axes, riskView),
+    axes,
     annotations,
     data: { labels: expanded.labels, datasets },
     expiryAnchors: chartId === "key_levels_history" ? buildMaturityExpiryAnchors(expanded.labels) : [],
     options: {
-      onHover(_event, elements, chartInstance) {
-        const item = chartInspectionFromElements(chartId, chart, elements, chartInstance);
-        if (item) workbenchState?.preview(item);
-        else workbenchState?.clearPreview();
+      scales: {
+        ...historyOptions.scales,
+        ...(chart.metadata?.quantity_currency === "BTC" && axes.y_oi
+          ? { y_oi: { title: { display: true, text: "BTC" } } } : {}),
+        ...(expanded.labels.length === 1
+          ? { x: { ...historyOptions.scales?.x, offset: true } } : {}),
       },
-      onClick(_event, elements, chartInstance) {
-        const item = chartInspectionFromElements(chartId, chart, elements, chartInstance);
-        if (item) workbenchState?.select(item, { trigger: canvas });
-      },
-      scales: expanded.labels.length === 1
-        ? { x: { offset: true } }
-        : {},
       plugins: {
+        tooltip: { callbacks: { label: percentageTooltipLabel } },
+        ...historyOptions.plugins,
         legend: {
           labels: {
             filter: legendFilter,
@@ -1834,27 +1406,20 @@ function renderSingleChart(chartId, riskView = null) {
       },
     },
   });
+  canvasSignatures.set(canvas, chartSignature(chartId, riskView));
 }
 
 function renderCharts() {
-  // PERF-R3: 每个图表实例的构建入队（每帧最多一个），避免多图同步创建
-  // 形成 1.6s 级长任务。页面重渲染前 destroyChartsForPage 会清空队列。
-  const tasks = [];
-  Object.keys(allCharts()).forEach((chartId) => {
-    if (chartId === "options_risk_premium_history") {
-      Object.keys(RISK_CHART_VIEWS).forEach((view) => tasks.push(() => renderSingleChart(chartId, view)));
-      return;
-    }
-    tasks.push(() => renderSingleChart(chartId));
+  const revision = renderRevision, epoch = pageEpoch;
+  document.querySelectorAll(".btc-chart-card canvas").forEach((canvas) => {
+    const card = canvas.closest("[data-chart-id]");
+    const id = card.dataset.chartId, view = card.dataset.riskChartView || null;
+    if (canvasSignatures.get(canvas) === chartSignature(id, view)) return;
+    scheduleChartBuild(() => {
+      if (!pageMounted || epoch !== pageEpoch || revision !== renderRevision || !canvas.isConnected) return;
+      renderSingleChart(id, view);
+    });
   });
-  // 2026-07-23: the new aggregate_oi_90d chart is derived from
-  // leverage_pressure_timeline (single dataset) and not in allCharts();
-  // render it explicitly so it picks up the canvas we emitted in
-  // renderAggregateOiChart().
-  if (document.getElementById("btc-chart-aggregate_oi_90d")) {
-    tasks.push(() => renderAggregateOiSingleChart());
-  }
-  tasks.forEach((task) => scheduleChartBuild(task));
 }
 
 function revealInitialDashboard() {
@@ -1905,99 +1470,16 @@ function renderWarmingShell(banner = "") {
   `;
 }
 
-function updateFiltersFromControls(form) {
-  workbenchUrl?.clearContext();
-  const values = new FormData(form);
-  filters = {
-    window: String(values.get("window") || ""),
-    expiryMode: String(values.get("expiry_mode") || "fixed"),
-    maturityBucket: String(values.get("maturity_bucket") || "60D"),
-    selectedExpiry: String(values.get("expiry_mode") || "fixed") === "fixed"
-      ? String(values.get("selected_expiry") || "")
-      : "",
-    strikeRangePct: String(values.get("strike_range_pct") || "30"),
-  };
-}
-
-function updateHedgeFormForPortfolioType(portfolioType) {
-  const gridFieldset = document.querySelector("[data-hedge-grid-fieldset]");
-  const hintEl = document.querySelector("[data-hedge-hint]");
-  const isSpot = portfolioType === "spot_only";
-  const isNeutral = portfolioType === "neutral_grid";
-  const hideGrid = isSpot || isNeutral;
-  if (gridFieldset) {
-    gridFieldset.style.display = hideGrid ? "none" : "";
-  }
-  if (hintEl) {
-    if (isSpot) {
-      hintEl.textContent = "系统会比较买入 Put 保护与降低现货敞口，只输出有限风险动作，不执行下单。";
-    } else if (isNeutral) {
-      hintEl.textContent = "中性网格暂不增加方向保护，继续监控衍生品证据与网格距离。";
-    } else {
-      hintEl.textContent = "系统会比较买入保护、借记价差与降低网格敞口，只输出有限风险动作，不执行下单。";
-    }
-  }
-}
 
 function bindEvents() {
-  document.getElementById("btc-open-summary-evidence")?.addEventListener("click", (event) => {
-    const item = firstChartInspection("leverage_pressure_timeline");
-    if (item) workbenchState?.select(item, { trigger: event.currentTarget });
-  });
-  document.getElementById("btc-refresh")?.addEventListener("click", () => {
-    loadDashboard({ refresh: true }).catch(handleLoadError);
-  });
-  document.getElementById("btc-chart-controls")?.addEventListener("change", (event) => {
-    updateFiltersFromControls(event.currentTarget);
-    // 筛选变更：目标快照与内存快照不同，禁用 SWR 立即重绘（同上）。
-    loadDashboard({ swr: false }).catch(handleLoadError);
-  });
+  document.querySelector("[data-futures-details]")?.addEventListener("toggle", (event) => {
+    futuresDetailsOpen = event.currentTarget.open;
+  }, { signal: interactionController?.signal });
   mountBtcChartDropdowns();
-  document.querySelector(".btc-protection-toggle")?.addEventListener("click", () => {
-    setHedgePlannerCollapsed(!isHedgePlannerCollapsed);
-  });
   document.querySelector(".btc-audit-toggle")?.addEventListener("click", () => {
     setAuditGroupCollapsed(!isAuditGroupCollapsed);
-  });
-  document.getElementById("btc-hedge-form")?.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const valueOrNull = (name) => {
-      const value = Number(form.get(name));
-      return Number.isFinite(value) && value > 0 ? value : null;
-    };
-    const payload = {
-      portfolio_type: form.get("portfolio_type"),
-      underlying: "BTC",
-      spot_price: valueOrNull("spot_price"),
-      grid_lower: valueOrNull("grid_lower"),
-      grid_upper: valueOrNull("grid_upper"),
-      net_notional_usd: Number(form.get("net_notional_usd") || 0),
-      hedge_budget_usd: Number(form.get("hedge_budget_usd") || 0),
-      preferred_expiry_bucket: form.get("preferred_expiry_bucket"),
-      allow_debit_spread: form.get("allow_debit_spread") === "true",
-      iv_state: dashboard?.hedge_context?.iv_state,
-      liquidity_state: dashboard?.hedge_context?.liquidity_state,
-    };
-    const epoch = pageEpoch;
-    try {
-      const nextPlan = await api.planBtcDerivativeHedge(payload);
-      if (!pageMounted || epoch !== pageEpoch) return;
-      hedgePlan = nextPlan;
-      setRoot(renderPageShell(statusBanner("有限风险保护方案已更新", "neutral")), { pageTransition: true });
-      mountBtcWorkbench(document.getElementById("page-root"));
-      bindEvents();
-      renderCharts();
-      // Re-initialize hedge form visibility
-      const hf = document.getElementById("btc-hedge-form");
-      if (hf) {
-        const pts = hf.querySelector("input[name=\"portfolio_type\"]");
-        if (pts) updateHedgeFormForPortfolioType(pts.value);
-      }
-    } catch (error) {
-      if (pageMounted && epoch === pageEpoch) showError(error);
-    }
-  });
+  }, { signal: interactionController?.signal });
+
 }
 
 function handleLoadError(error) {
@@ -2035,7 +1517,7 @@ async function waitForRefreshJob(receipt, signal) {
 function showError(error) {
   console.warn("btc derivatives page request failed", error);
   const existing = document.querySelector(".btc-workbench-layout");
-  if (dashboard && existing) {
+  if (hasUsableDashboard(dashboard) && existing) {
     let notice = existing.querySelector(".btc-operation-status");
     if (!notice) {
       notice = document.createElement("p");
@@ -2044,45 +1526,91 @@ function showError(error) {
       existing.querySelector(".btc-workbench-primary")?.prepend(notice);
     }
     notice.textContent = "更新未完成，已保留上一份可用衍生品快照。";
-    workbenchUrl?.dataReady();
     return;
   }
-  setRoot(renderPageShell(statusBanner("衍生品数据读取失败，请稍后重试", "error")), { pageTransition: true });
+  setRoot(renderPageShell(statusBanner("衍生品数据暂不可读，系统将自动重读", "error")), { pageTransition: true });
   mountBtcWorkbench(document.getElementById("page-root"));
   bindEvents();
   renderCharts();
-  workbenchUrl?.dataReady();
 }
 
 // 2026-10-11（加载归因批）：把"快照 → 整页 DOM + 图表"的渲染尾部抽成独立
 // 函数，供两条路径复用：SWR 切页立即重绘（后台再拉新数据），以及数据落地
 // 后的正式渲染。原实现里这段只在 fetch 之后执行，切页时先空白等待。
-async function renderCurrentDashboard({ banner = "", freshness = "" } = {}) {
-  syncFiltersFromDashboard();
-  destroyChartsForPage("btc-derivatives-");
-  setRoot(renderPageShell(banner, freshness), { pageTransition: true });
+async function renderCurrentDashboard({ banner = "", freshness = "", optionStatus = "", sync = true, anchorId = null } = {}) {
+  if (!pageMounted) return;
+  const epoch = pageEpoch, revision = ++renderRevision;
+  if (sync) syncFiltersFromDashboard();
   const pageRoot = document.getElementById("page-root");
-  mountBtcWorkbench(pageRoot);
-  await hydrateKnowledgeTooltips(pageRoot);
-  // 卸载竞态：hydrate 期间页面可能已被切走，DOM 已不在文档中。
-  if (!pageRoot.isConnected) return;
-  bindEvents();
-  renderCharts();
-  workbenchUrl?.dataReady();
-  // Initialize hedge form visibility based on current portfolio_type
-  const hedgeForm = document.getElementById("btc-hedge-form");
-  if (hedgeForm) {
-    const ptHidden = hedgeForm.querySelector("input[name=\"portfolio_type\"]");
-    if (ptHidden) updateHedgeFormForPortfolioType(ptHidden.value);
+  const previous = pageRoot.querySelector(".btc-workbench-layout");
+  const focusId = anchorId || document.activeElement?.dataset?.dropdownId;
+  const anchor = focusId ? pageRoot.querySelector(`[data-dropdown-id="${focusId}"]`) : null;
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  const scrollTop = window.scrollY;
+  const oldMaturity = pageRoot.querySelector(".btc-maturity-table-wrap");
+  const maturityScroll = oldMaturity ? { top: oldMaturity.scrollTop, left: oldMaturity.scrollLeft } : null;
+  const contractScroll = [...pageRoot.querySelectorAll("[data-futures-product]")].map((group) => {
+    const table = group.querySelector(".btc-table-wrap");
+    return { product: group.dataset.futuresProduct, top: table.scrollTop, left: table.scrollLeft };
+  });
+  const governanceOpen = pageRoot.querySelector(".btc-governance-disclosure")?.open;
+  const detailFocus = ["[data-futures-details] > summary", ".btc-governance-disclosure > summary", ".btc-audit-toggle"]
+    .find((selector) => document.activeElement?.matches(selector));
+  if (previous) {
+    dropdownInstances.forEach((dropdown) => dropdown.destroy());
+    dropdownInstances = [];
+    const template = document.createElement("template");
+    template.innerHTML = renderPageShell(banner, freshness);
+    // Moving an unchanged canvas preserves Chart identity and legend state.
+    // Destroy only charts whose published input or local display scope changed.
+    for (const oldCanvas of pageRoot.querySelectorAll(".btc-chart-card canvas")) {
+      const card = oldCanvas.closest("[data-chart-id]");
+      const id = card.dataset.chartId, view = card.dataset.riskChartView || null;
+      const nextCanvas = template.content.querySelector(`#${oldCanvas.id}`);
+      if (nextCanvas && canvasSignatures.get(oldCanvas) === chartSignature(id, view)) {
+        nextCanvas.replaceWith(oldCanvas);
+      } else destroyChart(`btc-derivatives-${chartViewKey(id, view)}`);
+    }
+    pageRoot.replaceChildren(template.content);
+  } else {
+    destroyChartsForPage("btc-derivatives-");
+    setRoot(renderPageShell(banner, freshness), { pageTransition: true });
   }
-  mountBtcHedgeDropdowns();
+  mountBtcWorkbench(pageRoot);
+  bindEvents();
+  for (const position of contractScroll) {
+    const table = pageRoot.querySelector(`[data-futures-product="${position.product}"] .btc-table-wrap`);
+    if (table) { table.scrollTop = position.top; table.scrollLeft = position.left; }
+  }
+  const maturity = pageRoot.querySelector(".btc-maturity-table-wrap");
+  if (maturity && maturityScroll) {
+    maturity.scrollTop = maturityScroll.top;
+    maturity.scrollLeft = maturityScroll.left;
+  }
+  if (previous) pageRoot.querySelector(".btc-governance-disclosure").open = Boolean(governanceOpen);
+  if (detailFocus) pageRoot.querySelector(detailFocus)?.focus({ preventScroll: true });
+  const status = document.getElementById("btc-options-status");
+  if (status && optionStatus) { status.hidden = false; status.textContent = optionStatus; }
+  renderCharts();
+  if (previous) {
+    const nextFocus = focusId ? pageRoot.querySelector(`[data-dropdown-id="${focusId}"]`) : null;
+    nextFocus?.focus({ preventScroll: true });
+    const delta = anchorTop != null && nextFocus ? nextFocus.getBoundingClientRect().top - anchorTop : 0;
+    window.scrollTo({ top: scrollTop + delta, behavior: "instant" });
+  }
+  await hydrateKnowledgeTooltips(pageRoot);
+  if (!pageMounted || epoch !== pageEpoch || revision !== renderRevision) return;
   revealInitialDashboard();
 }
 
-async function loadDashboard({ refresh = false, swr = true } = {}) {
+async function loadDashboard({ refresh = false, swr = true, filterChange = false } = {}) {
   requestController?.abort();
   const controller = new AbortController();
   requestController = controller;
+  loadingRequest = controller;
+  document.getElementById("page-root")?.setAttribute("data-btc-fetch-state", "reading");
+  const requestedScope = JSON.stringify(dashboardQuery());
+  try {
   const ensureCurrent = () => {
     if (controller.signal.aborted || requestController !== controller) throw new DOMException("Page request superseded", "AbortError");
   };
@@ -2093,12 +1621,13 @@ async function loadDashboard({ refresh = false, swr = true } = {}) {
   // 无整页图表重建的感知卡顿），随后仍在下面拉取最新快照；只有快照
   // 真的变化时才做第二次 teardown/重建。筛选项变更（swr=false）跳过。
   const staleWhileRevalidate = Boolean(dashboard) && !refresh && swr;
-  if (staleWhileRevalidate) {
+  if (staleWhileRevalidate && !document.querySelector(".btc-workbench-layout")) {
     await renderCurrentDashboard({});
     ensureCurrent();
   }
   let nextDashboard = dashboard;
   if (refresh) {
+    autoRefreshAttempted = true;
     const receipt = await api.refreshBtcDerivativesDashboard(
       dashboardQuery(),
       { signal: controller.signal },
@@ -2111,15 +1640,17 @@ async function loadDashboard({ refresh = false, swr = true } = {}) {
   } else {
     nextDashboard = await api.getBtcDerivativesDashboard(
       dashboardQuery(),
-      { signal: controller.signal },
+      { signal: controller.signal, force: true },
     );
     ensureCurrent();
     // Auto-fetch when initial read returns data_insufficient (matches analysis.js
     // pattern for the technical indicator page). Only attempt once per page load
-    // to avoid loops; subsequent user clicks on the refresh button still work.
-    if (nextDashboard?.snapshot_state === "data_insufficient" && !autoRefreshAttempted) {
+    // to avoid loops; later reads remain bounded and follow the published state.
+    if (!filterChange && nextDashboard?.snapshot_state === "data_insufficient" && !autoRefreshAttempted && !hasUsableDashboard(dashboard)) {
       autoRefreshAttempted = true;
-      setRoot(renderWarmingShell(statusBanner("首次加载自动拉取衍生品实时数据", "info")), { pageTransition: true });
+      if (!hasUsableDashboard(dashboard)) {
+        setRoot(renderWarmingShell(statusBanner("首次加载自动拉取衍生品实时数据", "info")), { pageTransition: true });
+      }
       try {
         const receipt = await api.refreshBtcDerivativesDashboard(
           dashboardQuery(),
@@ -2138,35 +1669,67 @@ async function loadDashboard({ refresh = false, swr = true } = {}) {
     }
   }
   ensureCurrent();
-  // SWR 命中：拉回的快照与内存快照同一份（generated_at 相同）→ 刚才的
-  // 立即重绘已对齐当前数据，跳过第二次整页 teardown/重建。
+  snapshotRecoveryRequired = !hasUsableDashboard(nextDashboard);
+  if (!snapshotRecoveryRequired) snapshotRecoveryAttempts = 0;
+  // A failed requested filter must not relabel or erase the published old view.
+  if (filterChange && snapshotRecoveryRequired && hasUsableDashboard(dashboard)) {
+    snapshotRecoveryRequired = false;
+    await renderCurrentDashboard({ optionStatus: "筛选未更新，已保留原到期日与图表" });
+    ensureCurrent();
+    return;
+  }
+  // An unavailable update cannot erase a same-filter last-known-good display.
+  if (snapshotRecoveryRequired && hasUsableDashboard(dashboard) && dashboardScopeKey === requestedScope) {
+    await renderCurrentDashboard({ freshness: "本次尚未获得可用更新，保留上次衍生品快照；正在重读已发布数据。" });
+    ensureCurrent();
+    return;
+  }
+  // 同一发布时间且返回内容相同才跳过重绘；读取投影可能因旧值到期而变化。
   const unchanged = staleWhileRevalidate
+    && dashboardScopeKey === requestedScope
     && nextDashboard
     && dashboard
     && nextDashboard.generated_at
-    && nextDashboard.generated_at === dashboard.generated_at;
+    && nextDashboard.generated_at === dashboard.generated_at
+    // Read-time retention expiry and field recovery can change a read view
+    // without creating a new publication. Compare the actual returned content.
+    && JSON.stringify(nextDashboard) === JSON.stringify(dashboard);
   if (unchanged) {
     dashboard = nextDashboard;
-    workbenchUrl?.dataReady();
+    document.querySelector(".btc-operation-status")?.remove();
     return;
   }
   dashboard = nextDashboard;
-  await renderCurrentDashboard({ freshness: refresh ? "衍生品快照已刷新" : "" });
+  await renderCurrentDashboard({ freshness: snapshotRecoveryRequired
+    ? "当前尚无可用快照，将自动重读；可展开数据源状态查看原因。"
+    : refresh ? "衍生品快照已刷新" : "" });
+  ensureCurrent();
+  dashboardScopeKey = JSON.stringify(dashboardQuery());
+  } catch (error) {
+    if (error?.name !== "AbortError" && !filterChange) snapshotRecoveryRequired = true;
+    throw error;
+  } finally {
+    if (loadingRequest === controller) {
+      loadingRequest = null;
+      if (pageMounted) document.getElementById("page-root")?.setAttribute("data-btc-fetch-state", "idle");
+      if (pageMounted) { clearAutoRefresh(); scheduleAutoRefresh(); }
+    }
+  }
 }
 
 export async function renderBtcDerivatives({ commands } = {}) {
-  if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "btc-derivatives" });
-  workbenchUrl = mountWorkbenchUrlState(workbenchState, inspectionRegistry, { fallbackId: "btc-refresh" });
+  clearRetiredInspection();
   pageEpoch += 1;
   pageMounted = true;
-  commands?.register({ id: "btc:refresh", label: "刷新当前 BTC 衍生品", run: () => loadDashboard({ refresh: true }) });
+  const lifecycle = new AbortController();
+  window.addEventListener("online", () => { clearAutoRefresh(); scheduleAutoRefresh(0); }, {signal:lifecycle.signal});
+
   commands?.register({ id: "btc:focus-window", label: "聚焦 BTC 时间窗口", enabled: () => Boolean(document.querySelector('[data-dropdown-id="btc-window"]')), run: () => document.querySelector('[data-dropdown-id="btc-window"]')?.focus() });
   commands?.register({ id: "btc:focus-maturity", label: "聚焦标准到期日期限矩阵", enabled: () => Boolean(document.querySelector(".btc-maturity-table-wrap")), run: () => document.querySelector(".btc-maturity-table-wrap")?.focus() });
-  commands?.register({ id: "btc:close-inspector", label: "关闭当前 Inspector", enabled: () => Boolean(workbenchState?.getSnapshot().selection), run: () => workbenchState.clearSelection() });
   autoRefreshAttempted = false;
   initialDashboardRevealPlayed = false;
-  isHedgePlannerCollapsed = true;
   isAuditGroupCollapsed = true;
+  futuresDetailsOpen = false;
   if (!pageGuideFab) {
     pageGuideFab = mountPageGuide("btc-derivatives");
   }
@@ -2177,7 +1740,9 @@ export async function renderBtcDerivatives({ commands } = {}) {
   return {
     ready,
     unmount() {
+      lifecycle.abort();
       pageMounted = false;
+      document.getElementById("page-root")?.removeAttribute("data-btc-fetch-state");
       pageEpoch += 1;
       clearAutoRefresh();
       if (pageGuideFab) {
@@ -2185,20 +1750,12 @@ export async function renderBtcDerivatives({ commands } = {}) {
         pageGuideFab = null;
       }
       requestController?.abort();
+      dropdownInstances.forEach((dropdown) => dropdown.destroy());
+      dropdownInstances = [];
       interactionController?.abort();
       interactionController = null;
-      workbenchUnsubscribe?.();
-      workbenchUnsubscribe = null;
       chartResizeObserver?.disconnect();
       chartResizeObserver = null;
-      inspector?.destroy();
-      inspector = null;
-      workbenchUrl?.destroy();
-      workbenchUrl = null;
-      workbenchState?.destroy();
-      workbenchState = null;
-      inspectionRegistry.clear();
-      previousWorkbenchValues.clear();
       destroyChartsForPage("btc-derivatives-");
     },
     pause() {
@@ -2217,23 +1774,28 @@ function clearAutoRefresh() {
   }
 }
 
-function scheduleAutoRefresh() {
+function scheduleAutoRefresh(immediateDelay = null) {
   if (autoRefreshTimer || !pageMounted) return;
   const epoch = pageEpoch;
+  const recovering = snapshotRecoveryRequired || !hasUsableDashboard(dashboard);
+  // Recovery only re-reads published snapshots; it never repeats live POSTs.
+  const delay = immediateDelay ?? (recovering ? Math.min(60000, 5000 * 2 ** Math.min(snapshotRecoveryAttempts, 4)) : AUTO_REFRESH_MS);
   autoRefreshTimer = setTimeout(async () => {
     autoRefreshTimer = null;
-    if (typeof document !== "undefined" && document.hidden) {
+    if (loadingRequest || (typeof document !== "undefined" && document.hidden)) {
       scheduleAutoRefresh();
       return;
     }
     try {
+      if (recovering) snapshotRecoveryAttempts += 1;
       await loadDashboard();
     } catch (error) {
       if (error?.name !== "AbortError") {
+        if (pageMounted && epoch === pageEpoch) showError(error);
         console.warn("btc-derivatives:auto-refresh", error);
       }
     } finally {
       if (pageMounted && epoch === pageEpoch) scheduleAutoRefresh();
     }
-  }, AUTO_REFRESH_MS);
+  }, delay);
 }

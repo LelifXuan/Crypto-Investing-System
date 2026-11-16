@@ -3,11 +3,13 @@ merger emits `*_resumed_after_gap` flags on the first non-null row
 after a ≥3-day null run, and that the leverage_pressure_timeline
 chart builder attaches a '数据接续' vertical-line annotation when any
 field hits the threshold."""
+
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
 # 1. _merge_price_history flags resume rows
 # ---------------------------------------------------------------------------
+
 
 def _resolve_price_history_callable():
     """Build a LiveCollector instance with a no-op cache so we can call
@@ -75,18 +77,44 @@ def test_merge_price_history_does_not_flag_short_gaps() -> None:
 # 2. Chart builder turns the flag into a vertical-line annotation
 # ---------------------------------------------------------------------------
 
+
 def test_leverage_pressure_timeline_attaches_resume_annotation() -> None:
     from app.services.btc_derivatives.chart_builder import (
         build_consolidated_dashboard_charts,
     )
 
     price_history = [
-        {"timestamp": "2026-06-19", "spot_price": 65000.0, "aggregate_oi_usd": 6.1e9, "funding_zscore": 0.1},
-        {"timestamp": "2026-06-20", "spot_price": None, "aggregate_oi_usd": None, "funding_zscore": None},
-        {"timestamp": "2026-06-21", "spot_price": None, "aggregate_oi_usd": None, "funding_zscore": None},
-        {"timestamp": "2026-06-22", "spot_price": None, "aggregate_oi_usd": None, "funding_zscore": None},
-        {"timestamp": "2026-06-23", "spot_price": 64500.0, "aggregate_oi_usd": 6.3e9, "funding_zscore": 0.2,
-         "aggregate_oi_usd_resumed_after_gap": True},
+        {
+            "timestamp": "2026-06-19",
+            "spot_price": 65000.0,
+            "aggregate_oi_usd": 6.1e9,
+            "funding_zscore": 0.1,
+        },
+        {
+            "timestamp": "2026-06-20",
+            "spot_price": None,
+            "aggregate_oi_usd": None,
+            "funding_zscore": None,
+        },
+        {
+            "timestamp": "2026-06-21",
+            "spot_price": None,
+            "aggregate_oi_usd": None,
+            "funding_zscore": None,
+        },
+        {
+            "timestamp": "2026-06-22",
+            "spot_price": None,
+            "aggregate_oi_usd": None,
+            "funding_zscore": None,
+        },
+        {
+            "timestamp": "2026-06-23",
+            "spot_price": 64500.0,
+            "aggregate_oi_usd": 6.3e9,
+            "funding_zscore": 0.2,
+            "aggregate_oi_usd_resumed_after_gap": True,
+        },
     ]
     result = build_consolidated_dashboard_charts(
         price_history=price_history,
@@ -102,16 +130,11 @@ def test_leverage_pressure_timeline_attaches_resume_annotation() -> None:
     )
     chart = result["charts"]["leverage_pressure_timeline"]
     annotations = chart.get("annotations") or []
-    resume_markers = [
-        note for note in annotations
-        if note.get("label") == "数据接续"
-    ]
+    resume_markers = [note for note in annotations if note.get("label") == "数据接续"]
     assert len(resume_markers) == 1, (
         f"expected exactly one resume marker, got {len(resume_markers)}: {resume_markers!r}"
     )
-    assert resume_markers[0]["x"] == "2026-06-23", (
-        "the marker x must equal the resume timestamp"
-    )
+    assert resume_markers[0]["x"] == "2026-06-23", "the marker x must equal the resume timestamp"
 
 
 def test_leverage_pressure_timeline_no_annotation_when_no_resume() -> None:
@@ -120,7 +143,12 @@ def test_leverage_pressure_timeline_no_annotation_when_no_resume() -> None:
     )
 
     price_history = [
-        {"timestamp": f"2026-06-{d}", "spot_price": 65000.0 + d, "aggregate_oi_usd": 6.1e9 + d, "funding_zscore": 0.1}
+        {
+            "timestamp": f"2026-06-{d}",
+            "spot_price": 65000.0 + d,
+            "aggregate_oi_usd": 6.1e9 + d,
+            "funding_zscore": 0.1,
+        }
         for d in range(15, 25)
     ]
     result = build_consolidated_dashboard_charts(
@@ -137,10 +165,5 @@ def test_leverage_pressure_timeline_no_annotation_when_no_resume() -> None:
     )
     chart = result["charts"]["leverage_pressure_timeline"]
     annotations = chart.get("annotations") or []
-    resume_markers = [
-        note for note in annotations
-        if note.get("label") == "数据接续"
-    ]
-    assert resume_markers == [], (
-        "no resume markers should be emitted when all rows are non-null"
-    )
+    resume_markers = [note for note in annotations if note.get("label") == "数据接续"]
+    assert resume_markers == [], "no resume markers should be emitted when all rows are non-null"

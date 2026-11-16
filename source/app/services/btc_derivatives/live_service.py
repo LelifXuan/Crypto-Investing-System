@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from app.core.config import settings
 from app.core.db import db_manager
 from app.repositories.market_repository import MarketRepository
 from app.schemas.btc_derivatives import BtcDerivativesDashboardResponse
@@ -13,11 +14,62 @@ from app.schemas.btc_derivatives_sources import (
     SourceProbeResponse,
 )
 from app.schemas.refresh import RefreshReceipt
+from app.services.btc_derivatives.cached_basis_projection import (
+    LEGACY_BASIS_REASON,
+    project_cached_basis,
+)
+from app.services.btc_derivatives.cached_clock_projection import (
+    LEGACY_CLOCK_REASON,
+    project_cached_clock,
+)
+from app.services.btc_derivatives.cached_cost_state import project_cached_cost_state
+from app.services.btc_derivatives.cached_funding_projection import project_cached_funding
+from app.services.btc_derivatives.cached_iv_projection import project_cached_iv
+from app.services.btc_derivatives.cached_max_pain import project_cached_max_pain
+from app.services.btc_derivatives.cached_oi_projection import (
+    LEGACY_OI_REASON,
+    project_cached_oi,
+)
+from app.services.btc_derivatives.cached_option_aggregates import project_cached_option_aggregates
+from app.services.btc_derivatives.cached_option_currency import project_cached_option_currency
+from app.services.btc_derivatives.cached_option_price import project_cached_option_price
+from app.services.btc_derivatives.cached_option_quantity import project_cached_option_quantity
+from app.services.btc_derivatives.cached_protection_projection import project_cached_protection
+from app.services.btc_derivatives.cached_quote_projection import (
+    LEGACY_QUOTE_REASON,
+    project_cached_quote,
+)
+from app.services.btc_derivatives.cached_skew_projection import project_cached_skew
 from app.services.btc_derivatives.chart_builder import (
     build_consolidated_dashboard_charts,
 )
+from app.services.btc_derivatives.context_inputs import basis_input_state, context_input_packet
+from app.services.btc_derivatives.funding_contract import funding_signal
+from app.services.btc_derivatives.futures_metrics import futures_metrics
+from app.services.btc_derivatives.futures_read_model import (
+    current_futures,
+    current_futures_rows,
+    futures_read_rows,
+    futures_snapshots,
+)
+from app.services.btc_derivatives.history_read_model import project_cached_history
+from app.services.btc_derivatives.option_iv import LEGACY_IV_REASON, iv_coverage
+from app.services.btc_derivatives.option_price_contract import (
+    LEGACY_OPTION_PRICE_REASON,
+    price_coverage,
+)
+from app.services.btc_derivatives.option_quantity import LEGACY_QUANTITY_REASON, quantity_coverage
+from app.services.btc_derivatives.overview import build_derivatives_overview
+from app.services.btc_derivatives.price_oi_pairing import select_price_oi_window
+from app.services.btc_derivatives.protection_contract import comparable_maturity, missing_protection
 from app.services.btc_derivatives.service import BtcDerivativesService
+from app.services.btc_derivatives.snapshot_clock import chart_clock, clock, option_clock
+from app.services.btc_derivatives.sources.bybit_catalog import (
+    CURRENCY_REFRESH_REASON,
+    currency_coverage,
+)
 from app.services.btc_derivatives.sources.collector import LiveCollector
+from app.services.btc_derivatives.sources.perpetual_retention import expire_retained_fields
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
     btc_derivatives_dashboard_cache_key,
@@ -65,55 +117,6 @@ def _merge_key_level_history(
     )
 
 
-def _protection_costs(
-    envelope: LiveSnapshotEnvelope,
-    expiry: str | None,
-    spot_price: float | None,
-) -> dict[str, float | str | None]:
-    if not expiry or not spot_price:
-        return {
-            "call_protection_cost_pct": None,
-            "put_protection_cost_pct": None,
-            "debit_spread_cost_pct": None,
-            "selection_method": None,
-        }
-    chain = [
-        item
-        for item in envelope.options
-        if item.expiry == expiry and item.mid is not None and item.mid > 0
-    ]
-
-    def choose(option_type: str, target_delta: float, otm_pct: float):
-        side = [item for item in chain if item.option_type == option_type]
-        with_delta = [item for item in side if item.delta is not None]
-        if with_delta:
-            return min(
-                with_delta,
-                key=lambda item: abs(abs(item.delta or 0) - target_delta),
-            ), "delta"
-        target_strike = spot_price * (1 + otm_pct if option_type == "call" else 1 - otm_pct)
-        return (
-            min(side, key=lambda item: abs(item.strike - target_strike)) if side else None
-        ), "otm_estimate"
-
-    long_call, call_method = choose("call", 0.25, 0.05)
-    long_put, put_method = choose("put", 0.25, 0.05)
-    short_call, spread_method = choose("call", 0.10, 0.15)
-    debit = (
-        max((long_call.mid or 0) - (short_call.mid or 0), 0)
-        if long_call and short_call and short_call.strike > long_call.strike
-        else None
-    )
-    return {
-        "call_protection_cost_pct": ((long_call.mid or 0) / spot_price if long_call else None),
-        "put_protection_cost_pct": ((long_put.mid or 0) / spot_price if long_put else None),
-        "debit_spread_cost_pct": debit / spot_price if debit is not None else None,
-        "selection_method": (
-            "delta" if {call_method, put_method, spread_method} == {"delta"} else "otm_estimate"
-        ),
-    }
-
-
 def _empty_dashboard(
     envelope: LiveSnapshotEnvelope,
     *,
@@ -122,31 +125,21 @@ def _empty_dashboard(
     window: str | None,
     strike_range_pct: str,
 ) -> BtcDerivativesDashboardResponse:
-    futures_rows = [
-        {
-            "exchange": item.provider,
-            "instrument": item.instrument,
-            "timestamp": (item.provider_timestamp or item.collected_at).isoformat(),
-            "mark_price": item.mark_price,
-            "funding_rate": item.funding_rate,
-            "open_interest_usd": item.open_interest_usd,
-            "volume_24h_usd": item.volume_24h_usd,
-            "expiry": item.expiry,
-            "basis_pct": item.basis_pct,
-            "annualized_basis_pct": item.annualized_basis_pct,
-        }
-        for item in envelope.perps
-    ]
+    futures = futures_snapshots(envelope.perps)
+    as_of = (envelope.data_timestamp or datetime.now(timezone.utc)).date()
+    futures_rows, basis_points = futures_read_rows(futures, as_of=as_of)
     spot_values = [
         item.index_price or item.mark_price
-        for item in envelope.perps
-        if item.index_price is not None or item.mark_price is not None
+        for item in current_futures(futures)
+        if (item.index_price is not None or item.mark_price is not None)
+        and item.quote_currency in {None, "USD"}
+        and item.exchange != "binance_futures"
     ]
     spot_price = sorted(spot_values)[len(spot_values) // 2] if spot_values else None
     consolidated = build_consolidated_dashboard_charts(
         price_history=envelope.price_history,
-        futures_rows=futures_rows,
-        basis_points=[],
+        futures_rows=current_futures_rows(futures_rows),
+        basis_points=basis_points,
         atm_iv_points=[],
         strike_rows=[],
         history=[],
@@ -159,7 +152,7 @@ def _empty_dashboard(
     reason = (
         "真实期权主链当前不可用；期货与永续数据仍按可用公开源展示"
         if envelope.perps
-        else "真实公开数据源当前不可用，且没有 15 分钟内的真实缓存"
+        else "暂无可展示的衍生品快照；请查看数据源状态与刷新任务。"
     )
     futures_chart_ids = {
         "leverage_pressure_timeline",
@@ -169,6 +162,9 @@ def _empty_dashboard(
     for chart_id, chart in charts.items():
         if chart["status"] != "ok":
             chart["empty_reason"] = reason
+        if chart_id == "leverage_pressure_timeline":
+            chart["metadata"].update(quality=envelope.snapshot_state)
+            continue
         providers = sorted(
             {
                 item.provider
@@ -180,7 +176,18 @@ def _empty_dashboard(
             "providers": providers,
             "primary_provider": providers[0] if providers else None,
             "updated_at": (
-                envelope.data_timestamp.isoformat() if envelope.data_timestamp else None
+                at.isoformat()
+                if (
+                    at := chart_clock(
+                        chart_id,
+                        chart,
+                        options=envelope.options,
+                        perps=current_futures_rows(futures_rows),
+                        history=envelope.key_level_history,
+                        as_of=envelope.data_timestamp,
+                    )
+                )
+                else None
             ),
             "quality": envelope.snapshot_state,
             "missing_reason": reason if chart["status"] != "ok" else None,
@@ -188,6 +195,7 @@ def _empty_dashboard(
     snapshot_state = (
         envelope.snapshot_state if (envelope.options or envelope.perps) else "data_insufficient"
     )
+    metrics = futures_metrics(futures, price_change_pct=None)
     return BtcDerivativesDashboardResponse.model_validate(
         {
             "generated_at": _iso_now(),
@@ -195,11 +203,15 @@ def _empty_dashboard(
             "data_timestamp": (
                 envelope.data_timestamp.isoformat() if envelope.data_timestamp else None
             ),
+            "data_clock_version": envelope.data_clock_version,
             "source_status": [item.model_dump(mode="json") for item in envelope.source_status],
             "cards": [],
             "futures": {
                 "rows": futures_rows,
-                "metrics": {},
+                "price_oi": select_price_oi_window(
+                    envelope.price_oi_windows, as_of=envelope.data_timestamp
+                ),
+                "metrics": metrics,
                 "charts": {
                     key: charts[key]
                     for key in (
@@ -239,6 +251,22 @@ def _empty_dashboard(
                 "status": "data_insufficient",
             },
             "joint_analysis": {
+                "context_inputs": context_input_packet(
+                    price_oi_state=metrics["price_oi_regime"]["state"],
+                    funding_state=funding_signal(metrics),
+                    iv_state="data_insufficient",
+                    skew_state="data_insufficient",
+                    basis_state=basis_input_state(
+                        [
+                            row.annualized_basis_pct
+                            for row in current_futures(futures)
+                            if row.annualized_basis_pct is not None
+                        ]
+                    ),
+                    hedge_cost_state="data_insufficient",
+                    data_quality_status=snapshot_state,
+                ),
+                "overview": build_derivatives_overview({}, snapshot_state="data_insufficient"),
                 "display_items": [],
                 "inference_blocks": [
                     {
@@ -263,6 +291,11 @@ def _empty_dashboard(
                 "note": "真实数据不足，暂不生成保护方案。",
             },
             "data_quality": {
+                "primary_option_provider": envelope.primary_option_provider,
+                "option_currency": currency_coverage(envelope.options),
+                "option_iv": iv_coverage(envelope.options),
+                "option_price": price_coverage(envelope.options),
+                "option_quantity": quantity_coverage(envelope.options),
                 "status": "partial" if envelope.perps else "data_insufficient",
                 "mode": snapshot_state,
                 "providers": [item.model_dump(mode="json") for item in envelope.source_status],
@@ -289,6 +322,25 @@ class BtcDerivativesLiveService:
 
     async def probe(self) -> SourceProbeResponse:
         return await self.collector.probe()
+
+    async def read_published_dashboard(self) -> BtcDerivativesDashboardResponse | None:
+        """Read canonical context only; never collect, rebuild, publish or queue.
+
+        A strategy writer can await this through a shared-cache producer task.
+        Calling dashboard() there would try to acquire that writer's lock on a
+        cold publication and deadlock the parent waiting for this dependency.
+        """
+        cache_key = btc_derivatives_dashboard_cache_key(
+            expiry=None,
+            expiry_mode="constant_maturity",
+            maturity_bucket="60D",
+            window=None,
+            strike_range_pct="30",
+        )
+        dashboard, state = await self._read_published_dashboard(cache_key)
+        if dashboard is not None:
+            dashboard.cache_state = state
+        return dashboard
 
     async def dashboard(
         self,
@@ -330,6 +382,39 @@ class BtcDerivativesLiveService:
             force=force,
             allow_network=force,
         )
+        if any(row.retained_fields for row in envelope.perps):
+            # The normalized-cache fallback is also a read view. Copy only the
+            # rows being projected; do not mutate the collector's observations.
+            envelope = envelope.model_copy(
+                update={
+                    "perps": [row.model_copy(deep=True) for row in envelope.perps],
+                }
+            )
+            expire_retained_fields(
+                envelope.perps,
+                as_of=datetime.now(timezone.utc),
+                max_age_seconds=settings.btc_derivatives_hard_stale_max_seconds,
+            )
+        if not force and {
+            LEGACY_OI_REASON,
+            LEGACY_QUOTE_REASON,
+            LEGACY_BASIS_REASON,
+            LEGACY_CLOCK_REASON,
+            LEGACY_IV_REASON,
+            LEGACY_OPTION_PRICE_REASON,
+            LEGACY_QUANTITY_REASON,
+            CURRENCY_REFRESH_REASON,
+        }.intersection(envelope.missing_reasons):
+            try:
+                self.enqueue_refresh(
+                    expiry=expiry,
+                    expiry_mode=expiry_mode,
+                    maturity_bucket=maturity_bucket,
+                    window=window,
+                    strike_range_pct=strike_range_pct,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("btc_dashboard_oi_refresh_enqueue_failed: %s", exc)
         if envelope.snapshot_state == "data_insufficient" or not envelope.options:
             return _empty_dashboard(
                 envelope,
@@ -374,11 +459,7 @@ class BtcDerivativesLiveService:
         metrics = dashboard.options.metrics
         protection = dict(
             metrics.get("constant_maturity_protection_cost")
-            or _protection_costs(
-                envelope,
-                dashboard.options.selected_expiry,
-                dashboard.hedge_context.get("spot_price"),
-            )
+            or missing_protection("published_cost_missing")
         )
         series_key = f"{expiry_mode}:{maturity_bucket}:{dashboard.options.selected_expiry}"
         previous = next(
@@ -389,8 +470,29 @@ class BtcDerivativesLiveService:
             ),
             {},
         )
+        point_at = clock(envelope.data_timestamp)
+        if point_at is None:
+            return dashboard
         point = {
-            "timestamp": (envelope.data_timestamp or datetime.now(timezone.utc)).isoformat(),
+            "timestamp": point_at.isoformat(),
+            "data_clock_version": envelope.data_clock_version,
+            "option_iv_contract_version": dashboard.data_quality.option_iv.get("version"),
+            "protection_cost_contract_version": protection.get("contract_version"),
+            "option_price_contract_version": dashboard.data_quality.option_price.get("version"),
+            "option_quantity_contract_version": dashboard.data_quality.option_quantity.get(
+                "version"
+            ),
+            "max_pain_contract_version": dashboard.options.max_pain.get("contract_version"),
+            "max_pain_status": dashboard.options.max_pain.get("status"),
+            "max_pain_coverage": dashboard.options.max_pain.get("coverage"),
+            "option_aggregate_contract_version": metrics.get("put_call_ratios", {}).get(
+                "contract_version"
+            ),
+            "option_aggregate_coverage": metrics.get("put_call_ratios", {}).get("coverage"),
+            "price_currency": dashboard.options.price_currency,
+            "option_observed_at": (
+                at.isoformat() if (at := option_clock(envelope.options, as_of=point_at)) else None
+            ),
             "expiry": dashboard.options.selected_expiry,
             "source_expiry": dashboard.options.selected_expiry,
             "source_dte": dashboard.selection.effective_dte,
@@ -400,6 +502,7 @@ class BtcDerivativesLiveService:
             "constant_maturity_interpolated": (
                 protection.get("interpolation_status") == "interpolated"
             ),
+            "constant_maturity_comparable": comparable_maturity(protection),
             "interpolation_sources": protection.get("sources", []),
             "spot_price": dashboard.hedge_context.get("spot_price"),
             "call_wall_strike": dashboard.options.walls.get("call_wall_strike"),
@@ -407,6 +510,8 @@ class BtcDerivativesLiveService:
             "max_pain_strike": dashboard.options.max_pain.get("strike"),
             "skew_25d": metrics.get("skew_25d", {}).get("put_call_skew"),
             "skew_25d_source": metrics.get("skew_25d", {}).get("delta_source"),
+            "skew_25d_contract_version": metrics.get("skew_25d", {}).get("contract_version"),
+            "skew_25d_evidence": metrics.get("skew_25d", {}).get("evidence"),
             "skew_25d_delta_band": metrics.get("skew_25d", {}).get("delta_band"),
             "put_call_oi_ratio": metrics.get("put_call_ratios", {}).get("put_call_oi_ratio"),
             "put_call_volume_ratio": metrics.get("put_call_ratios", {}).get(
@@ -431,7 +536,7 @@ class BtcDerivativesLiveService:
             provider="derived",
             underlying="BTC",
             data_type="daily_metrics",
-            captured_at=envelope.data_timestamp or datetime.now(timezone.utc),
+            captured_at=datetime.now(timezone.utc),
             records=[point],
         )
         rebuilt = await asyncio.to_thread(
@@ -470,7 +575,55 @@ class BtcDerivativesLiveService:
         if payload.get("snapshot_state") == "data_insufficient":
             return None, "missing"
         try:
+            payload, legacy_oi = project_cached_oi(payload)
+            payload, legacy_funding = project_cached_funding(payload)
+            payload, legacy_history = project_cached_history(payload)
+            payload, legacy_quote = project_cached_quote(payload)
+            payload, legacy_basis = project_cached_basis(payload)
+            payload, legacy_clock = project_cached_clock(payload)
+            payload, legacy_skew = project_cached_skew(payload)
+            payload, legacy_iv = project_cached_iv(payload)
+            payload, legacy_protection = project_cached_protection(payload)
+            payload, legacy_currency = project_cached_option_currency(payload)
+            payload, legacy_price = project_cached_option_price(payload)
+            payload, legacy_quantity = project_cached_option_quantity(payload)
+            payload, legacy_aggregate = project_cached_option_aggregates(payload)
+            payload, legacy_max_pain = project_cached_max_pain(payload)
+            if (
+                legacy_oi
+                or legacy_funding
+                or legacy_history
+                or legacy_quote
+                or legacy_basis
+                or legacy_clock
+                or legacy_skew
+                or legacy_iv
+                or legacy_protection
+                or legacy_currency
+                or legacy_price
+                or legacy_quantity
+                or legacy_aggregate
+                or legacy_max_pain
+            ):
+                status = "stale"
+            # Add only the read model; malformed legacy rows still use the
+            # existing poisoned-row recovery instead of raising before validation.
+            payload, _ = project_cached_cost_state(payload)
+            analysis = dict(payload.get("joint_analysis") or {})
+            analysis["overview"] = build_derivatives_overview(
+                analysis,
+                snapshot_state=str(payload.get("snapshot_state") or "data_insufficient"),
+            )
+            payload["joint_analysis"] = analysis
             dashboard = BtcDerivativesDashboardResponse.model_validate(payload)
+            if dashboard.snapshot_state == "stale":
+                status = "stale"
+            if expire_retained_fields(
+                dashboard.futures.rows,
+                as_of=datetime.now(timezone.utc),
+                max_age_seconds=settings.btc_derivatives_hard_stale_max_seconds,
+            ):
+                status = "stale"
         except Exception as exc:  # noqa: BLE001
             logger.warning("btc_dashboard_cache_poisoned_row: %s", exc)
             return None, "missing"
@@ -494,11 +647,11 @@ class BtcDerivativesLiveService:
                     timeframe=None,
                     payload_json=dashboard.model_dump(mode="json"),
                     status="ready",
-                    cache_state="fresh",
+                    cache_state="fresh" if dashboard.snapshot_state == "live" else "stale",
                     snapshot_at=now,
-                    data_ts=now,
+                    data_ts=clock(dashboard.data_timestamp),
                     expires_at=expires_at_for_page("btc_derivatives_dashboard", now),
-                    source_updated_at=now,
+                    source_updated_at=clock(dashboard.data_timestamp),
                     source_version=CACHE_SOURCE_VERSION,
                     meta_json={"reason": reason, "lane": "live_service"},
                 )
@@ -526,7 +679,7 @@ class BtcDerivativesLiveService:
         )
 
         async def operation() -> dict[str, str]:
-            await self.dashboard(
+            dashboard = await self.dashboard(
                 expiry=expiry,
                 expiry_mode=expiry_mode,
                 maturity_bucket=maturity_bucket,
@@ -534,6 +687,11 @@ class BtcDerivativesLiveService:
                 strike_range_pct=strike_range_pct,
                 force=True,
             )
+            if dashboard.snapshot_state == "data_insufficient":
+                # A completed request is not a successful publication. Expose
+                # the failed refresh instead of leaving an empty page behind
+                # a job that incorrectly claims success.
+                raise RuntimeError("btc_derivatives_refresh_no_usable_data")
             return {"cache_key": "btc-derivatives:dashboard"}
 
         return refresh_job_service.enqueue(

@@ -36,7 +36,7 @@ async def test_permanent_provider_4xx_is_not_retried(monkeypatch) -> None:
         ttl_seconds=60,
     )
 
-    with pytest.raises(RuntimeError, match="permanent HTTP 451"):
+    with pytest.raises(RuntimeError, match="HTTP_451"):
         await SourceHttpClient().request(provider, endpoint, force=True)
 
     assert calls == 1

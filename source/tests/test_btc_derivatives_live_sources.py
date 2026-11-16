@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -50,16 +51,18 @@ def test_deribit_option_premium_is_converted_to_usd_without_losing_native_quote(
             "mark_price": 0.022,
             "mark_iv": 58.2,
             "open_interest": 120,
-            "underlying_price": 61_000,
+            "underlying_price": 65_000,
             "timestamp": 1_782_345_600_000,
             "greeks": {"delta": 0.31},
         },
         collected_at=datetime(2026, 6, 24, tzinfo=timezone.utc),
+        index_price=Decimal(61000),
+        index_at=datetime(2026, 6, 24, tzinfo=timezone.utc),
     )
 
     assert quote.bid == 1_220
     assert quote.ask == 1_464
-    assert quote.native_bid == 0.02
+    assert quote.native_bid == Decimal("0.02")
     assert quote.premium_currency == "BTC"
     assert quote.iv == 0.582
     assert quote.missing_fields == []
@@ -150,7 +153,7 @@ def test_deribit_future_instrument_expiry_is_parsed_for_term_structure() -> None
     assert "funding_rate" not in snapshot.missing_fields
 
 
-def test_dashboard_backfills_future_basis_from_spot_for_term_structure() -> None:
+def test_dashboard_does_not_use_option_underlying_as_an_unverified_future_index() -> None:
     now = datetime(2026, 7, 9, 8, tzinfo=timezone.utc)
     envelope = LiveSnapshotEnvelope(
         snapshot_state="live",
@@ -211,8 +214,7 @@ def test_dashboard_backfills_future_basis_from_spot_for_term_structure() -> None
     datasets = {dataset.label: dataset.data for dataset in term.datasets}
 
     assert term.labels == ["2026-07-31"]
-    assert datasets["Basis"] == [0.02]
-    assert datasets["年化 Basis"][0] == pytest.approx(0.3318181818)
+    assert "Basis" not in datasets and "年化 Basis" not in datasets
 
 
 def test_daily_live_history_overwrites_same_day_and_keeps_400_points(
@@ -304,9 +306,10 @@ def test_history_merge_keeps_rolls_separate_and_cache_wins_exact_duplicate() -> 
     merged = _merge_key_level_history(archived, cached)
 
     assert len(merged) == 2
-    assert next(item for item in merged if item["source_expiry"] == "2026-07-31")[
-        "spot_price"
-    ] == 63_500
+    assert (
+        next(item for item in merged if item["source_expiry"] == "2026-07-31")["spot_price"]
+        == 63_500
+    )
 
 
 @pytest.mark.asyncio

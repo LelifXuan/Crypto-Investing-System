@@ -187,6 +187,4 @@ def test_no_break_means_no_detail_field() -> None:
     result = _break_legacy_rolls(history, expiry_mode="fixed")
 
     for point in result:
-        assert "series_break_detail" not in point, (
-            f"detail leaked into a non-break point: {point}"
-        )
+        assert "series_break_detail" not in point, f"detail leaked into a non-break point: {point}"
