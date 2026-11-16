@@ -19,6 +19,7 @@ from app.api.v1.endpoints import (
     research,
     strategy,
     structure,
+    trading_workspace,
     volatility_research,
 )
 from app.core.config import settings
@@ -51,6 +52,8 @@ v1_router.include_router(research.router)
 v1_router.include_router(execution.router)
 v1_router.include_router(structure.router)
 v1_router.include_router(strategy.router)
+# 交易工作区（P05.2）：只读机会视图，扫描与详情共用同一 snapshot_id。
+v1_router.include_router(trading_workspace.router)
 v1_router.include_router(volatility_research.router)
 
 api_router.include_router(v1_router)
