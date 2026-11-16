@@ -16,6 +16,7 @@ All numeric values are stored as ``Decimal`` internally and serialised
 as decimal strings at the JSON boundary (no float drift across the
 HTTP<->Python hop).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -101,6 +102,7 @@ def _write_snapshot_disk(payload: dict) -> None:
     except OSError:
         # Cache is an optimization — a failed write must not fail the fetch.
         pass
+
 
 # ─── Per-venue endpoint registry ────────────────────────────────────────
 # Each tuple: (provider_key, symbol, kind, funding_endpoint, oi_endpoint)
@@ -198,13 +200,12 @@ class AggregatedOICache:
                 out.append(
                     OISnapshot(
                         timestamp=str(obj["timestamp"]),
-                        oi_contracts_total=_to_decimal(obj["oi_contracts_total"])
-                        or _D("0"),
+                        oi_contracts_total=_to_decimal(obj["oi_contracts_total"]) or _D("0"),
                     )
                 )
             except (KeyError, TypeError):
                 continue
-        return out[-self.max_snapshots:]
+        return out[-self.max_snapshots :]
 
     def write(self, snapshot: OISnapshot) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +220,7 @@ class AggregatedOICache:
             unique.append(snap)
         unique.reverse()
         unique.append(snapshot)
-        unique = unique[-self.max_snapshots:]
+        unique = unique[-self.max_snapshots :]
         with self.path.open("w", encoding="utf-8") as f:
             for snap in unique:
                 f.write(
@@ -291,6 +292,7 @@ async def _fetch_bybit(client: httpx.AsyncClient, symbol: str) -> GoldPerpRow:
 
 async def _fetch_okx(client: httpx.AsyncClient, symbol: str) -> GoldPerpRow:
     row = GoldPerpRow(provider="okx", symbol=symbol)
+
     # OKX exposes funding rate + OI on two distinct endpoints; issue them
     # concurrently so a slow OI response does not add to funding latency.
     async def _funding() -> dict | None:
@@ -333,6 +335,7 @@ async def _fetch_okx(client: httpx.AsyncClient, symbol: str) -> GoldPerpRow:
 
 async def _fetch_binance(client: httpx.AsyncClient, symbol: str) -> GoldPerpRow:
     row = GoldPerpRow(provider="binance", symbol=symbol)
+
     # Binance exposes markPrice + fundingRate on /premiumIndex and OI on
     # /openInterest; run both concurrently so the per-venue wall time is
     # bounded by the slowest of the two endpoints.

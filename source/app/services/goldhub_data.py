@@ -93,10 +93,16 @@ def _read_payload(path: Path) -> dict[str, Any]:
     return {}
 
 
-def _normalize_from_categories(raw: Mapping[str, Mapping[str, Any]], missing_categories: list[str]) -> dict[str, Any]:
+def _normalize_from_categories(
+    raw: Mapping[str, Mapping[str, Any]], missing_categories: list[str]
+) -> dict[str, Any]:
     central = raw.get("central_bank", {})
     etf = raw.get("gold_etf", {})
-    supply = {**raw.get("supply_demand", {}), **raw.get("mine_production", {}), **raw.get("aisc", {})}
+    supply = {
+        **raw.get("supply_demand", {}),
+        **raw.get("mine_production", {}),
+        **raw.get("aisc", {}),
+    }
     derivatives = raw.get("futures_oi", {})
     updated_at = _first_value(
         {**central, **etf, **supply, **derivatives},
@@ -108,22 +114,50 @@ def _normalize_from_categories(raw: Mapping[str, Mapping[str, Any]], missing_cat
     snapshot = {
         "source": "world_gold_council_goldhub_local",
         "updated_at": str(updated_at) if updated_at is not None else None,
-        "central_bank_net_purchase_tonnes_12m": _first_float(central, "central_bank_net_purchase_tonnes_12m", "net_purchase_tonnes_12m", "net_buying_12m", "12m_net_purchase"),
-        "central_bank_net_purchase_tonnes_3m": _first_float(central, "central_bank_net_purchase_tonnes_3m", "net_purchase_tonnes_3m", "net_buying_3m", "3m_net_purchase"),
-        "gold_etf_flow_tonnes_1m": _first_float(etf, "gold_etf_flow_tonnes_1m", "etf_flow_tonnes_1m", "flow_tonnes_1m"),
-        "mine_production_yoy": _first_float(supply, "mine_production_yoy", "mine_yoy", "production_yoy"),
+        "central_bank_net_purchase_tonnes_12m": _first_float(
+            central,
+            "central_bank_net_purchase_tonnes_12m",
+            "net_purchase_tonnes_12m",
+            "net_buying_12m",
+            "12m_net_purchase",
+        ),
+        "central_bank_net_purchase_tonnes_3m": _first_float(
+            central,
+            "central_bank_net_purchase_tonnes_3m",
+            "net_purchase_tonnes_3m",
+            "net_buying_3m",
+            "3m_net_purchase",
+        ),
+        "gold_etf_flow_tonnes_1m": _first_float(
+            etf, "gold_etf_flow_tonnes_1m", "etf_flow_tonnes_1m", "flow_tonnes_1m"
+        ),
+        "mine_production_yoy": _first_float(
+            supply, "mine_production_yoy", "mine_yoy", "production_yoy"
+        ),
         "recycling_yoy": _first_float(supply, "recycling_yoy", "recycle_yoy"),
         "aisc_yoy": _first_float(supply, "aisc_yoy", "all_in_sustaining_cost_yoy"),
-        "supply_demand_balance_tonnes": _first_float(supply, "supply_demand_balance_tonnes", "balance_tonnes", "market_balance_tonnes"),
-        "futures_oi_change_4w": _first_float(derivatives, "futures_oi_change_4w", "oi_change_4w", "open_interest_change_4w"),
-        "futures_volume_zscore": _first_float(derivatives, "futures_volume_zscore", "volume_zscore"),
-        "cot_net_spec_percentile": _first_float(derivatives, "cot_net_spec_percentile", "cot_percentile"),
+        "supply_demand_balance_tonnes": _first_float(
+            supply, "supply_demand_balance_tonnes", "balance_tonnes", "market_balance_tonnes"
+        ),
+        "futures_oi_change_4w": _first_float(
+            derivatives, "futures_oi_change_4w", "oi_change_4w", "open_interest_change_4w"
+        ),
+        "futures_volume_zscore": _first_float(
+            derivatives, "futures_volume_zscore", "volume_zscore"
+        ),
+        "cot_net_spec_percentile": _first_float(
+            derivatives, "cot_net_spec_percentile", "cot_percentile"
+        ),
     }
     snapshot.update(
         {
             "central_bank": {
-                "central_bank_net_purchase_tonnes_12m": snapshot["central_bank_net_purchase_tonnes_12m"],
-                "central_bank_net_purchase_tonnes_3m": snapshot["central_bank_net_purchase_tonnes_3m"],
+                "central_bank_net_purchase_tonnes_12m": snapshot[
+                    "central_bank_net_purchase_tonnes_12m"
+                ],
+                "central_bank_net_purchase_tonnes_3m": snapshot[
+                    "central_bank_net_purchase_tonnes_3m"
+                ],
             },
             "supply": {
                 "mine_production_yoy": snapshot["mine_production_yoy"],
@@ -188,10 +222,18 @@ class GoldhubDataService:
     def _read_semantic_payloads(self) -> dict[str, dict[str, Any]]:
         if not self.data_dir.exists():
             return {}
-        files = [item for item in self.data_dir.iterdir() if item.is_file() and item.suffix.lower() in {".json", ".csv", ".xlsx", ".xlsm"}]
+        files = [
+            item
+            for item in self.data_dir.iterdir()
+            if item.is_file() and item.suffix.lower() in {".json", ".csv", ".xlsx", ".xlsm"}
+        ]
         payloads: dict[str, dict[str, Any]] = {}
         for category, patterns in CATEGORY_PATTERNS.items():
-            matches = [file for file in files if any(file.name.lower().startswith(pattern) for pattern in patterns)]
+            matches = [
+                file
+                for file in files
+                if any(file.name.lower().startswith(pattern) for pattern in patterns)
+            ]
             if not matches:
                 continue
             latest = max(matches, key=lambda item: item.stat().st_mtime)

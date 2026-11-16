@@ -53,14 +53,18 @@ def _oversold_indicators() -> IndicatorSnapshot:
 
 
 def test_daily_dca_executes_without_waiting_for_technical_signals() -> None:
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(),
-        now=_now(),
-        settings=_settings(),
-        state=GoldExecutionState(),
-        indicators=None,
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(),
+            now=_now(),
+            settings=_settings(),
+            state=GoldExecutionState(),
+            indicators=None,
+        )
+        .to_dict()
+    )
 
     assert plan["daily_dca"]["status"] == "execute"
     assert plan["daily_dca"]["amount"] == 100
@@ -70,14 +74,18 @@ def test_daily_dca_executes_without_waiting_for_technical_signals() -> None:
 
 
 def test_dip_add_triggers_fixed_extra_amount_on_daily_oversold_cluster() -> None:
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(price=4000),
-        now=_now(),
-        settings=_settings(dip_add_amount=600),
-        state=GoldExecutionState(),
-        indicators=_oversold_indicators(),
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(price=4000),
+            now=_now(),
+            settings=_settings(dip_add_amount=600),
+            state=GoldExecutionState(),
+            indicators=_oversold_indicators(),
+        )
+        .to_dict()
+    )
 
     assert plan["dip_add"]["status"] == "triggered"
     assert plan["dip_add"]["amount"] == 600
@@ -89,14 +97,18 @@ def test_dip_add_triggers_fixed_extra_amount_on_daily_oversold_cluster() -> None
 
 
 def test_execution_plan_returns_formula_and_indicator_cards() -> None:
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(price=4000),
-        now=_now(),
-        settings=_settings(),
-        state=GoldExecutionState(),
-        indicators=_oversold_indicators(),
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(price=4000),
+            now=_now(),
+            settings=_settings(),
+            state=GoldExecutionState(),
+            indicators=_oversold_indicators(),
+        )
+        .to_dict()
+    )
 
     diagnostics = plan["diagnostics"]
     assert diagnostics["strategy_formula"] == {
@@ -113,18 +125,21 @@ def test_execution_plan_returns_formula_and_indicator_cards() -> None:
 
 
 def test_indicator_cards_degrade_when_indicators_missing() -> None:
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(),
-        now=_now(),
-        settings=_settings(),
-        state=GoldExecutionState(),
-        indicators=None,
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(),
+            now=_now(),
+            settings=_settings(),
+            state=GoldExecutionState(),
+            indicators=None,
+        )
+        .to_dict()
+    )
 
     cards = (
-        plan["diagnostics"]["core_indicator_cards"]
-        + plan["diagnostics"]["derived_indicator_cards"]
+        plan["diagnostics"]["core_indicator_cards"] + plan["diagnostics"]["derived_indicator_cards"]
     )
     assert len(plan["diagnostics"]["core_indicator_cards"]) == 8
     assert len(plan["diagnostics"]["derived_indicator_cards"]) == 6
@@ -137,14 +152,18 @@ def test_dip_add_does_not_repeat_during_cooldown_or_same_cycle() -> None:
         last_dip_add_date=now.date() - timedelta(days=2),
         last_dip_cycle_id="2026-06-08-rsi25",
     )
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(now=now),
-        now=now,
-        settings=_settings(),
-        state=state,
-        indicators=_oversold_indicators(),
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(now=now),
+            now=now,
+            settings=_settings(),
+            state=state,
+            indicators=_oversold_indicators(),
+        )
+        .to_dict()
+    )
 
     assert plan["dip_add"]["status"] == "cooldown"
     assert plan["execution"]["dip_add_amount"] == 0
@@ -153,14 +172,18 @@ def test_dip_add_does_not_repeat_during_cooldown_or_same_cycle() -> None:
 
 def test_stale_quote_forces_manual_check_without_execution_amounts() -> None:
     now = _now()
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(now=now - timedelta(hours=2)),
-        now=now,
-        settings=_settings(quote_max_age_seconds=900),
-        state=GoldExecutionState(),
-        indicators=_oversold_indicators(),
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(now=now - timedelta(hours=2)),
+            now=now,
+            settings=_settings(quote_max_age_seconds=900),
+            state=GoldExecutionState(),
+            indicators=_oversold_indicators(),
+        )
+        .to_dict()
+    )
 
     assert plan["daily_dca"]["status"] == "stale_quote"
     assert plan["dip_add"]["status"] == "stale_quote"
@@ -169,14 +192,18 @@ def test_stale_quote_forces_manual_check_without_execution_amounts() -> None:
 
 
 def test_execution_plan_does_not_expose_forbidden_trading_actions() -> None:
-    plan = GoldExecutionComposer().compose(
-        symbol="XAUT_USDT",
-        quote=_quote(),
-        now=_now(),
-        settings=_settings(),
-        state=GoldExecutionState(),
-        indicators=_oversold_indicators(),
-    ).to_dict()
+    plan = (
+        GoldExecutionComposer()
+        .compose(
+            symbol="XAUT_USDT",
+            quote=_quote(),
+            now=_now(),
+            settings=_settings(),
+            state=GoldExecutionState(),
+            indicators=_oversold_indicators(),
+        )
+        .to_dict()
+    )
 
     rendered = str(plan)
     forbidden = {

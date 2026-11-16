@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # ruff: noqa: E501
 import math
+from datetime import datetime, timedelta, timezone
 from statistics import mean, pstdev
 from typing import Any
 
@@ -33,15 +34,73 @@ def _volume(candle: Any) -> float | None:
     return _float(_field(candle, "volume"))
 
 
+def _utc_datetime(value: Any) -> datetime | None:
+    """Normalize internal UTC timestamps, including SQLite's naive datetimes."""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return (
+        value.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None
+        else value.astimezone(timezone.utc)
+    )
+
+
 def _timestamp(candle: Any) -> str | None:
     value = _field(candle, "ts_open") or _field(candle, "timestamp") or _field(candle, "updated_at")
-    return str(value) if value is not None else None
+    normalized = _utc_datetime(value)
+    return normalized.isoformat() if normalized else None
 
 
 def _sma(values: list[float], window: int) -> float | None:
     if len(values) < window:
         return None
     return mean(values[-window:])
+
+
+def recent_contiguous_daily_candles(candles: list[Any]) -> list[Any]:
+    """Use the latest same-source UTC daily run; never bridge a gap or bad close."""
+    recent: list[Any] = []
+    later: datetime | None = None
+    source: str | None = None
+    for candle in reversed(candles):
+        current_source = _field(candle, "source")
+        if not isinstance(current_source, str) or not current_source.strip():
+            break
+        if source is not None and current_source != source:
+            break
+        source = current_source
+        raw_time = _field(candle, "ts_open") or _field(candle, "timestamp")
+        current = _utc_datetime(raw_time)
+        if current is None:
+            break
+        if later is not None and later - current != timedelta(days=1):
+            # Two publications for the latest day have no authoritative
+            # ordering here; do not pick one as the current price.
+            if len(recent) == 1 and later == current:
+                return []
+            break
+        later = current
+        raw_close = _field(candle, "close")
+        close = _close(candle) if not isinstance(raw_close, bool) else None
+        if close is None or close <= 0:
+            break
+        recent.append(candle)
+    return list(reversed(recent))
+
+
+def _complete_daily_closes(candles: list[Any], window: int) -> list[float] | None:
+    """Require a complete daily window before using its high."""
+    if len(candles) < window:
+        return None
+    recent = recent_contiguous_daily_candles(candles[-window:])
+    if len(recent) != window:
+        return None
+    return [_close(candle) for candle in recent]
 
 
 def _ret(closes: list[float], days: int) -> float | None:
@@ -123,9 +182,12 @@ def build_xaut_market_state_from_candles(
     latest = closes[-1] if closes else None
     sma_50 = _sma(closes, 50)
     sma_200 = _sma(closes, 200)
-    recent_high = max(closes[-60:]) if closes else None
+    drawdown_closes = _complete_daily_closes(candles_1d, 60)
+    recent_high = max(drawdown_closes) if drawdown_closes else None
     drawdown_60d = (
-        ((latest - recent_high) / recent_high) if latest is not None and recent_high else None
+        ((drawdown_closes[-1] - recent_high) / recent_high)
+        if drawdown_closes is not None and recent_high is not None
+        else None
     )
     natr_14 = _natr(candles_1d)
     ret_7d = _ret(closes, 7)

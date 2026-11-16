@@ -13,12 +13,20 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from app.schemas.gold_policy import GoldPolicyWriteRead
+
 
 class GoldWorkbenchRead(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     schema_version: str = "2.0.0"
     snapshot: dict[str, Any]
+    policy: GoldPolicyWriteRead | None = None
+    total_recommended_amount: str | None = None
+    # 2026-11-16：执行参考价口径——live_quote = 观测年龄在 policy TTL 内；
+    # daily_bar_preview = 仅靠日线决策窗口（今天/昨天），执行前需核对实时
+    # 报价；None = 报价不可用。XAUT 当前只有日线来源，不存在 live_quote。
+    execution_price_basis: str | None = None
     portfolio: dict[str, Any]
     strategic_allocation: dict[str, Any]
     base_dca: dict[str, Any]

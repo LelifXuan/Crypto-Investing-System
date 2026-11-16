@@ -1,4 +1,5 @@
 """Tests for gold V3 API endpoints."""
+
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
@@ -17,46 +18,15 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
-def test_gold_v3_allocation_returns_200() -> None:
-    """GET /gold/v3/allocation should return 200 with V3 structure."""
+def test_gold_v3_allocation_refuses_to_return_a_fixed_example() -> None:
     with _client() as client:
         resp = client.get("/api/v1/gold/v3/allocation")
-    assert resp.status_code == 200
-    data = resp.json()
-    assert "signals" in data
-    assert len(data["signals"]) == 3
-    assert "spot" in data
-    assert "contract" in data
-    assert "spot_summary" in data
-    assert "liquidity_shock_detected" in data
-
-
-def test_gold_v3_allocation_signals_have_expected_keys() -> None:
-    """Each signal light should have key, label, bias, bias_reason."""
-    with _client() as client:
-        resp = client.get("/api/v1/gold/v3/allocation")
-    assert resp.status_code == 200
-    data = resp.json()
-    for signal in data["signals"]:
-        assert "key" in signal
-        assert "label" in signal
-        assert "bias" in signal
-        assert "bias_reason" in signal
-
-
-def test_gold_v3_allocation_spot_has_dca_fields() -> None:
-    """Spot DCA should have base_amount, dip_multiplier, recommended_amount."""
-    with _client() as client:
-        resp = client.get("/api/v1/gold/v3/allocation")
-    assert resp.status_code == 200
-    data = resp.json()
-    spot = data["spot"]
-    assert "base_amount" in spot
-    assert "dip_multiplier" in spot
-    assert "macro_gate_passed" in spot
-    assert "recommended_amount" in spot
-    assert "indicator_confirmations" in spot
-    assert len(spot["indicator_confirmations"]) == 5
+        operation = client.get("/openapi.json").json()["paths"]["/api/v1/gold/v3/allocation"]["get"]
+    assert resp.status_code == 409
+    assert "固定示例" in resp.json()["detail"]
+    assert operation["deprecated"] is True
+    assert "409" in operation["responses"]
+    assert "200" not in operation["responses"]
 
 
 def test_gold_derivatives_endpoint() -> None:

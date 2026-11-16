@@ -9,6 +9,7 @@ test fixtures: losing the row meant the workbench degraded to
 - amounts go through Decimal end-to-end (no float residue in the row)
 - version sequences are scoped per tenant+user (repository level)
 """
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -51,9 +52,7 @@ async def gold_client(tmp_path, monkeypatch):
     from app.core.db import db_manager
 
     db_path = tmp_path / "gold-policy.db"
-    monkeypatch.setattr(
-        settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "local_auto_bootstrap_enabled", False)
     monkeypatch.setattr(settings, "precompute_enabled", False)
     monkeypatch.setattr(settings, "worker_profile", "none")
@@ -103,9 +102,7 @@ async def test_save_policy_appends_version_2_and_keeps_history(gold_client):
 
 @pytest.mark.asyncio
 async def test_save_policy_rejects_inverted_range(gold_client):
-    resp = gold_client.post(
-        "/api/v1/gold/policy", json=_payload(target_min=0.2, target_max=0.1)
-    )
+    resp = gold_client.post("/api/v1/gold/policy", json=_payload(target_min=0.2, target_max=0.1))
     assert resp.status_code == 422
     assert await _versions() == []
 
@@ -133,17 +130,27 @@ async def test_save_policy_round_trips_through_workbench(gold_client):
 
 @pytest.mark.asyncio
 async def test_save_policy_stores_decimal_amounts(gold_client):
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     from app.core.db import db_manager
     from app.db.models.market import GoldPolicyVersion
 
-    assert gold_client.post("/api/v1/gold/policy", json=_payload()).status_code == 200
+    exact = "500.123456789012345678"
+    assert (
+        gold_client.post("/api/v1/gold/policy", json=_payload(base_dca_amount=exact)).status_code
+        == 200
+    )
     async with db_manager.session() as session:
         result = await session.execute(select(GoldPolicyVersion).limit(1))
         row = result.scalar_one()
-        assert row.base_dca_amount == Decimal("500")
+        assert row.base_dca_amount == Decimal(exact)
         assert row.target_min == Decimal("0.05")
+        stored = (
+            await session.execute(
+                text("SELECT base_dca_amount,typeof(base_dca_amount) FROM gold_policy_versions")
+            )
+        ).one()
+        assert tuple(stored) == (exact, "text")
 
 
 def test_policy_write_request_validates_ranges_without_db():
@@ -172,11 +179,11 @@ def test_policy_write_request_validates_ranges_without_db():
 
 
 def test_gold_policy_model_has_no_float_columns():
-    """Amounts must survive as Numeric — a float column would silently
-    reintroduce binary rounding the service layer just removed."""
-    from sqlalchemy import Numeric
+    """SQLite NUMERIC affinity must not silently round decimal amounts to REAL."""
+    from sqlalchemy.dialects.sqlite import dialect
 
     from app.db.models.market import GoldPolicyVersion
+    from app.db.types import ExactNumeric
 
     float_like = [
         column.name
@@ -184,9 +191,9 @@ def test_gold_policy_model_has_no_float_columns():
         if str(column.type).upper().startswith(("FLOAT", "REAL", "DOUBLE"))
     ]
     assert float_like == []
-    assert isinstance(
-        GoldPolicyVersion.__table__.columns["portfolio_total"].type, Numeric
-    )
+    amount_type = GoldPolicyVersion.__table__.columns["portfolio_total"].type
+    assert isinstance(amount_type, ExactNumeric)
+    assert str(amount_type.compile(dialect=dialect())) == "VARCHAR(96)"
 
 
 @pytest.mark.asyncio
@@ -198,9 +205,7 @@ async def test_repository_versions_are_scoped_per_user(tmp_path, monkeypatch):
     from app.services.gold_workbench import GoldPolicyRepository
 
     db_path = tmp_path / "gold-policy-scope.db"
-    monkeypatch.setattr(
-        settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "local_auto_bootstrap_enabled", False)
     monkeypatch.setattr(settings, "worker_profile", "none")
     await db_manager.disconnect()

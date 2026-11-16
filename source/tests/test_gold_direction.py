@@ -129,6 +129,15 @@ class TestDipConfirmationChecks:
         assert all(not check["passed"] for check in checks)
         assert all(check["display"] == "数据积累中" for check in checks)
 
+    def test_zero_observations_and_missing_are_distinct_in_the_decision_gate(self):
+        tech = {"rsi_14": 0, "boll_pct_b": 0, "ema20_distance": 0, "cci_20": 0}
+        checks = build_dip_confirmation_checks(market_state={"volume_zscore": 0}, tech=tech)
+        assert [check["current"] for check in checks] == [0, 0, 0, 0, 0]
+        assert [check["passed"] for check in checks] == [True, True, False, False, False]
+        assert _gold_confirmations_passed({"volume_zscore": 0}, tech) == 2
+        missing = build_dip_confirmation_checks(market_state={}, tech={})
+        assert all(check["passed"] is None for check in missing)
+
     def test_partial_pass_matches_counting_helper(self):
         tech = {"rsi_14": 35.0, "boll_pct_b": 0.4, "ema20_distance": -0.03, "cci_20": -50.0}
         market_state = {"volume_zscore": 0.5}

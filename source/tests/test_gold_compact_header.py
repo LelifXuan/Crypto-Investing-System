@@ -8,7 +8,7 @@ CSS = ROOT / "app" / "static" / "editorial.css"
 def test_gold_header_groups_title_decision_and_reference() -> None:
     source = PAGE.read_text(encoding="utf-8")
     start = source.index('<section class="gold-cockpit-header"')
-    end = source.index("${hasChartSeries ? renderChartGrid()", start)
+    end = source.index("${hasChartSeries ? renderChartGrid(", start)
     header = source[start:end]
 
     assert header.index("renderHero(data)") < header.index("renderSpotDca(data)")
@@ -20,5 +20,5 @@ def test_gold_header_uses_one_compact_surface() -> None:
 
     assert 'body[data-page="gold-allocation"] .gold-cockpit-header {' in css
     assert "gap: 0;" in css
-    assert "padding: 16px 22px 14px;" in css
-    assert "padding: 13px 18px 14px;" in css
+    assert 'grid-template-areas: "direction action" "reference action";' in css
+    assert 'grid-template-areas: "direction" "action" "reference";' in css

@@ -91,15 +91,13 @@ def test_gold_plan_endpoint_rejects_invalid_total_value() -> None:
     assert response.status_code in {400, 422}
 
 
-def test_gold_get_endpoints_return_v2_degraded_payload_without_files() -> None:
+def test_gold_get_endpoint_does_not_present_fixed_example_as_real_portfolio() -> None:
     with _client() as client:
         allocation = client.get("/api/v1/gold/allocation")
         market = client.get("/api/v1/gold/market-state")
 
-    assert allocation.status_code == 200
+    assert allocation.status_code == 409
+    assert "固定示例" in allocation.json()["detail"]
+    assert "/gold/allocation/plan" in allocation.json()["detail"]
     assert market.status_code == 200
-    data = allocation.json()
-    assert data["primary_instruction"]
-    assert data["decision_summary"]
-    assert data["data_quality"]["uses_xaut_as_proxy"] is True
     assert market.json()["xaut_symbol"] == "XAUT_USDT"

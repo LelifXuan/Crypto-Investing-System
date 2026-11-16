@@ -1,17 +1,64 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+_gold_price_adapter = TypeAdapter(
+    Annotated[Decimal, Field(gt=0, allow_inf_nan=False, max_digits=38, decimal_places=18)]
+)
 
 
 class GoldPortfolioInput(BaseModel):
-    total_portfolio_value: float | None = Field(default=None, gt=0)
-    total_value: float | None = Field(default=None, gt=0)
-    current_gold_value: float = Field(ge=0)
-    monthly_new_cash: float = Field(default=0, ge=0)
-    current_gold_cost: float | None = Field(default=None, ge=0)
+    total_portfolio_value: Decimal | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="建议以十进制字符串提交。",
+    )
+    total_value: Decimal | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="建议以十进制字符串提交。",
+    )
+    current_gold_value: Decimal = Field(
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="建议以十进制字符串提交。",
+    )
+    monthly_new_cash: Decimal = Field(
+        default=Decimal(0),
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="建议以十进制字符串提交。",
+    )
+    current_gold_cost: Decimal | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="建议以十进制字符串提交。",
+    )
     is_quarterly_rebalance_month: bool = False
     crypto_weight: float | None = Field(default=None, ge=0)
     us_equity_weight: float | None = Field(default=None, ge=0)
@@ -53,9 +100,9 @@ class GoldAllocationPlanResponse(BaseModel):
     allocation_score: float
     target_range: TargetRange
     current_weight: float
-    gap_to_target_min: float
-    gap_above_target_max: float
-    suggested_this_month: float
+    gap_to_target_min: Decimal
+    gap_above_target_max: Decimal
+    suggested_this_month: Decimal
     execution_style: str
     primary_instruction: str
     decision_summary: str
@@ -66,10 +113,10 @@ class GoldAllocationPlanResponse(BaseModel):
 
     target_weight_min: float
     target_weight_max: float
-    gap_to_min_amount: float
-    overweight_above_max_amount: float
+    gap_to_min_amount: Decimal
+    overweight_above_max_amount: Decimal
     action: str
-    suggested_this_month_amount: float
+    suggested_this_month_amount: Decimal
     drivers: dict[str, Any]
     summary: str
     risk_notes: list[str]
@@ -78,8 +125,14 @@ class GoldAllocationPlanResponse(BaseModel):
 
 
 class GoldQuoteInput(BaseModel):
-    price: float = Field(gt=0)
-    updated_at: datetime
+    price: Decimal = Field(
+        gt=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=18,
+        description="价格建议以十进制字符串提交，避免 JSON 浮点精度损失。",
+    )
+    updated_at: AwareDatetime = Field(description="报价时间须带时区；响应统一转换为 UTC。")
 
 
 class GoldExecutionSettingsInput(BaseModel):
@@ -101,28 +154,83 @@ class GoldExecutionSettingsInput(BaseModel):
 
 class GoldExecutionPlanRequest(BaseModel):
     symbol: str = "XAUT_USDT"
-    daily_dca_amount: float = Field(default=0, ge=0)
-    dip_add_amount: float = Field(default=0, ge=0)
+    daily_dca_amount: Decimal = Field(
+        default=Decimal(0),
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="金额最多 8 位小数；建议使用十进制字符串。",
+    )
+    dip_add_amount: Decimal = Field(
+        default=Decimal(0),
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="金额最多 8 位小数；建议使用十进制字符串。",
+    )
     cooldown_days: int = Field(default=7, ge=0, le=60)
     quote_max_age_seconds: int = Field(default=172800, ge=60)
-    available_cash: float | None = Field(default=None, ge=0)
+    available_cash: Decimal | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        max_digits=38,
+        decimal_places=8,
+        description="可用金额最多 8 位小数；建议使用十进制字符串。",
+    )
     executed_today: bool = False
     last_dip_add_date: date | None = None
     last_dip_cycle_id: str | None = None
     settings: GoldExecutionSettingsInput | None = None
     quote: GoldQuoteInput | None = None
     indicators: dict[str, Any] | None = None
-    candles: list[dict[str, Any]] | None = None
-    now: datetime | None = None
+    candles: list[dict[str, Any]] | None = Field(
+        default=None, description="请求中的K线时间须带时区；数据库中的无时区时间按UTC读取。"
+    )
+    now: AwareDatetime | None = Field(default=None, description="评估时间须带时区；缺省为当前UTC。")
+
+    @field_validator("candles")
+    @classmethod
+    def candle_timestamps_require_timezone(cls, candles):
+        for candle in candles or []:
+            if candle.get("close") is not None:
+                try:
+                    _gold_price_adapter.validate_python(candle["close"])
+                except ValidationError as error:
+                    raise ValueError(
+                        "candle close must be a positive finite decimal price"
+                    ) from error
+            value = candle.get("ts") or candle.get("ts_open") or candle.get("timestamp")
+            if value is None:
+                continue
+            try:
+                parsed = (
+                    datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if isinstance(value, str)
+                    else value
+                )
+                if (
+                    not isinstance(parsed, datetime)
+                    or parsed.tzinfo is None
+                    or parsed.utcoffset() is None
+                ):
+                    raise ValueError("candle timestamp requires a timezone")
+            except (TypeError, ValueError) as error:
+                raise ValueError("candle timestamp requires a timezone") from error
+        return candles
 
 
 class GoldExecutionPlanResponse(BaseModel):
     symbol: str
     as_of: str
-    quote: dict[str, Any]
-    daily_dca: dict[str, Any]
-    dip_add: dict[str, Any]
-    execution: dict[str, Any]
+    quote: dict[str, Any] = Field(description="price 为十进制字符串；时间统一为 UTC。")
+    daily_dca: dict[str, Any] = Field(description="amount 和 estimated_xaut_qty 为十进制字符串。")
+    dip_add: dict[str, Any] = Field(description="amount 和 estimated_xaut_qty 为十进制字符串。")
+    execution: dict[str, Any] = Field(
+        description="金额和预计数量为十进制字符串，最多保留 8 位小数。"
+    )
     indicators: dict[str, Any] | None = None
     diagnostics: dict[str, Any]
 

@@ -16,7 +16,11 @@ from decimal import Decimal
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_db_session
-from app.api.v1.endpoints.gold import _gold_confirmations_passed, _gold_quote_age_seconds
+from app.api.v1.endpoints.gold import (
+    _gold_confirmations_passed,
+    _gold_quote_age_seconds,
+    _gold_quote_bar_current,
+)
 from app.db.models.market import GoldPolicyVersion
 from app.main import create_app
 from app.services.gold_workbench import build_gold_decisions
@@ -107,6 +111,12 @@ class TestBuildGoldDecisionsDipAdd:
         d = _decisions(drawdown_60d=-0.02)
         assert d["dip_add"]["status"] == "WAIT_DRAWDOWN"
 
+    def test_missing_drawdown_does_not_claim_threshold_was_not_reached(self):
+        d = _decisions(drawdown_60d=None)
+        assert d["dip_add"]["status"] == "DATA_DEGRADED"
+        assert "DRAWDOWN_UNAVAILABLE" in d["dip_add"]["reason_codes"]
+        assert d["base_dca"]["status"] == "EXECUTE"
+
     def test_setup_forming_when_confirmations_short(self):
         d = _decisions(confirmations_passed=2)
         assert d["dip_add"]["status"] == "SETUP_FORMING"
@@ -171,18 +181,33 @@ class TestConfirmationsPassed:
 
 
 class TestQuoteAgeFreshness:
-    """A daily-candle workbench must not flag today's/yesterday's bar stale.
-    The policy's quote_max_age_seconds (e.g. 30s) targets an intraday live
-    feed; applied verbatim to a 00:00-UTC daily bar it would permanently
-    block the DCA gates (BLOCKED_STALE_QUOTE)."""
+    """2026-11-16 时间口径修复：年龄必须诚实，日线决策窗口单独表达。
 
-    def test_today_bar_is_fresh(self):
+    此前「今天/昨天的日线」被映射为 0 秒（伪造新鲜度），与前端按同一时间戳
+    计算的逐秒新旧矛盾——同一页面同时出现「旧数据」与「建议执行」（见
+    session-handoff-20261111.md 优先项 2）。现在：
+      - _gold_quote_age_seconds 只回答「观测有多旧」（诚实秒数）；
+      - _gold_quote_bar_current 表达「今天/昨天 UTC 日的日线决策窗口」，
+        DCA 门禁由两者共同裁决（policy 秒级 TTL 面向实时报价路径，
+        不能照搬到 00:00-UTC 日线上，否则永远 BLOCKED_STALE_QUOTE）。
+    """
+
+    def test_today_bar_age_is_honest_not_zero(self):
+        ts = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        age = _gold_quote_age_seconds({"updated_at": ts})
+        assert age is not None and 3000 <= age <= 4200  # 约 1 小时，不再是伪 0
+
+    def test_today_bar_is_within_daily_decision_window(self):
         ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-        assert _gold_quote_age_seconds({"updated_at": ts}) == 0
+        assert _gold_quote_bar_current({"updated_at": ts}) is True
 
-    def test_yesterday_bar_is_fresh(self):
+    def test_yesterday_bar_is_within_daily_decision_window(self):
         ts = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-        assert _gold_quote_age_seconds({"updated_at": ts}) == 0
+        assert _gold_quote_bar_current({"updated_at": ts}) is True
+
+    def test_two_day_old_bar_is_outside_decision_window(self):
+        ts = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
+        assert _gold_quote_bar_current({"updated_at": ts}) is False
 
     def test_two_day_old_bar_is_stale(self):
         ts = (datetime.now(timezone.utc) - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
@@ -191,6 +216,12 @@ class TestQuoteAgeFreshness:
 
     def test_missing_timestamp_is_unknown(self):
         assert _gold_quote_age_seconds({"updated_at": None}) is None
+        assert _gold_quote_bar_current({"updated_at": None}) is None
+
+    def test_future_timestamp_is_unknown(self):
+        ts = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+        assert _gold_quote_age_seconds({"updated_at": ts}) is None
+        assert _gold_quote_bar_current({"updated_at": ts}) is None
 
 
 async def _dummy_db_session():

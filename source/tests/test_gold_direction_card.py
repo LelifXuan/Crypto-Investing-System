@@ -170,7 +170,7 @@ def test_long_direction_renders_verdict_drivers_and_checklist(base_url):
     assert "偏多" in payload_dump  # fixture sanity：方向标签确实在 payload 里
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 2560, "height": 1600})
+        context = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = context.new_page()
         _route_gold(page, LONG_PAYLOAD)
 
@@ -193,7 +193,7 @@ def test_long_direction_renders_verdict_drivers_and_checklist(base_url):
 def test_no_data_direction_renders_honest_insufficient_state(base_url):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 2560, "height": 1600})
+        context = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = context.new_page()
         _route_gold(page, NO_DATA_PAYLOAD)
 

@@ -10,6 +10,7 @@ Covers:
   even when all venues are unreachable.
 * Gate.io contract quantities and Bitget ticker payloads are normalized.
 """
+
 from __future__ import annotations
 
 import tempfile

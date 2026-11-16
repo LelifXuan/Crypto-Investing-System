@@ -148,7 +148,7 @@ class TestGoldV5DecisionSummary:
     def test_decision_cards_render_before_chart_grid(self):
         src = _read(JS_PATH)
         workbench = src.index('<section class="gold-workbench-grid">')
-        chart = src.index("${hasChartSeries ? renderChartGrid() : renderChartGridEmptyState(data)}")
+        chart = src.index("${hasChartSeries ? renderChartGrid(")
         assert workbench < chart
 
     def test_decision_cards_use_compact_summary_structure(self):
@@ -313,12 +313,12 @@ class TestGoldV5ApiWiring:
         assert "loadDerivativesEnhancement" in src
         assert "refreshGoldCore" in src
         assert "waitForPrecomputeTask" in src
-        assert "renderGoldCharts(data, signal)" in src
+        assert "renderGoldCharts(data, version, signal, forceChart)" in src
         assert 'document.querySelector(".gold-contract-ref")' in src
 
     def test_page_background_work_is_abortable(self):
         src = _read(JS_PATH)
-        assert "api.getGoldWorkbench({ force, signal" in src
+        assert "api.getGoldWorkbench({ force: force || automatic, signal" in src
         assert "api.getGoldDerivatives({ signal" in src
         assert "api.precomputeHint({" in src
         assert "}, { signal });" in src
@@ -336,15 +336,16 @@ class TestGoldV5ApiWiring:
         """renderGoldV5 must return a controller object so the SPA router
         (main.js normalizeController) calls unmount() on navigation."""
         src = _read(JS_PATH)
-        assert "return { unmount };" in src
+        assert "return { unmount, pause:" in src
+        assert "automaticRead?.pause()" in src
+        assert "automaticRead?.resume()" in src
 
-    def test_hero_subtitle_distinguishes_neutral_from_degraded(self):
-        """A healthy snapshot with no active macro scenario must show the
-        neutral label, not the degraded one — the V5 hero used to fall back
-        to DATA_DEGRADED for every empty scenario list."""
+    def test_hero_requires_a_macro_observation_before_claiming_no_shock(self):
+        """A saved policy alone cannot establish the state of macro evidence."""
         src = _read(JS_PATH)
-        assert "MACRO_NEUTRAL" in src
-        assert "snapshotOk" in src
+        assert "liquidity_state" in src
+        assert "宏观数据待核实" in src
+        assert "流动性冲击未触发" in src
 
 
 class TestGoldV5Css:
@@ -414,7 +415,7 @@ class TestGoldV5VegasComposition:
 
     def test_vegas_plots_ema12(self):
         block = self._vegas_block()
-        assert 'lineDataset("EMA12", emaSeries(candles, 12)' in block, (
+        assert 'lineDataset("EMA12", readySeries(emaSeries(candles, 12), 12)' in block, (
             "VEGAS short line must be EMA12 (analysis.js:1551 parity)"
         )
         assert 'getSeriesColor("EMA12")' in block, (
@@ -469,10 +470,13 @@ class TestGoldV5AmountCurrency:
 
             pytest.skip("node not available")
         args = f"{json.dumps(amount)}, 0, {json.dumps(currency)}"
+        dom = _read(REPO_ROOT / "app" / "static" / "core" / "dom.js")
+        start = dom.index("export function escapeHtml(")
+        end = dom.index("\n}", start) + 2
+        escape_html = dom[start:end].replace("export function", "function", 1)
         script = (
-            # gold_v5 imports formatNumber from core/dom.js; stub it so the
-            # helpers run standalone.
-            "const formatNumber = (value, digits) => Number(value).toFixed(digits);\n"
+            escape_html
+            + "\n"
             + TestGoldV5AmountCurrency._money_helpers()
             + f"\nconsole.log(JSON.stringify(money({args})));\n"
         )
@@ -496,6 +500,10 @@ class TestGoldV5AmountCurrency:
         assert self._run(500, "CNY") == "500 元"
         assert self._run(500, "rmb") == "500 元"
 
+    def test_exact_decimal_and_currency_are_safe_in_markup(self):
+        assert self._run("9007199254740993.12345678", "USD") == "9,007,199,254,740,993.12345678 USD"
+        assert self._run(500, "<img src=x>") == "500 &lt;IMG SRC=X&gt;"
+
     def test_missing_amount_stays_a_dash(self):
         assert self._run(None, "USD") == "—"
 
@@ -505,7 +513,12 @@ class TestGoldV5AmountCurrency:
         assert "data?.portfolio?.base_currency" in src, (
             "renderSpotDca must read the policy currency from portfolio.base_currency"
         )
-        assert "renderRecommendRow(base, dip, currency)" in src
+        # 2026-11-16：调用点必须把执行参考价口径（execution_price_basis）传进
+        # renderRecommendRow，否则日线预览提醒无法渲染。
+        assert (
+            "renderRecommendRow(base, dip, currency, data?.total_recommended_amount, "
+            "data?.execution_price_basis)"
+        ) in src
         assert "renderFormulaBox(base, dip, currency)" in src
 
     def test_money_has_no_hardcoded_yuan_suffix(self):

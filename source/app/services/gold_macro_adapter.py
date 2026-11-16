@@ -1,7 +1,11 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
+
+from app.core.evidence_availability import finite_score, macro_judgement_available
+from app.services.macro.indicator_pool import classify_indicator_status
 
 LAYER_SCORE_KEYS = {
     "rates_policy": "rates_policy_score",
@@ -13,6 +17,125 @@ LAYER_SCORE_KEYS = {
 }
 
 
+def gold_liquidity_assessment(
+    macro: Mapping[str, Any], *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Evaluate the existing VIX/DXY/real-yield gate only from attributable fresh data."""
+    now = now or datetime.now(timezone.utc)
+    result: dict[str, Any] = {
+        "state": "unknown",
+        "formula_version": "gold-liquidity-gate-v1",
+        "inputs": {},
+    }
+    if macro.get("status") != "ready":
+        return result
+    # The macro layer's ``dxy`` may be FRED's trade-weighted DTWEXBGS,
+    # which has a different basket and cannot use an ICE DXY threshold.
+    quote = macro.get("market_dxy")
+    if not isinstance(quote, Mapping):
+        return result
+    if (
+        quote.get("status") != "ok"
+        or quote.get("source_provider") != "sina_forex"
+        or quote.get("source_ref") != "sina_forex:DINIW"
+        or quote.get("source_product") != "DINIW"
+    ):
+        return result
+    try:
+        dxy_value = Decimal(str(quote.get("value_num")))
+        dxy_time = datetime.fromisoformat(
+            str(quote.get("observation_ts") or "").replace("Z", "+00:00")
+        )
+    except (InvalidOperation, ValueError, TypeError):
+        return result
+    dxy_time = (
+        dxy_time.replace(tzinfo=timezone.utc)
+        if dxy_time.tzinfo is None
+        else dxy_time.astimezone(timezone.utc)
+    )
+    if (
+        not dxy_value.is_finite()
+        or dxy_value <= 0
+        or dxy_time > now
+        or now - dxy_time > timedelta(minutes=30)
+    ):
+        return result
+    result["inputs"]["dxy"] = {
+        "indicator_key": "market_dxy_sina",
+        "value": str(dxy_value),
+        "observed_at": dxy_time.isoformat(),
+        "source": "sina_forex:DINIW",
+    }
+    layers = macro.get("layers") or list((macro.get("layer_map") or {}).values())
+    indicators = [
+        item
+        for layer in layers
+        if isinstance(layer, Mapping)
+        for item in (layer.get("indicators") or [])
+        if isinstance(item, Mapping)
+    ]
+
+    def valid_candidate(item: Mapping[str, Any]) -> dict[str, str] | None:
+        if item.get("is_scored") is not True or str(item.get("status") or "").lower() not in {
+            "ok",
+            "live",
+            "cached",
+        }:
+            return None
+        source = str(item.get("source_provider") or "").strip()
+        if not source:
+            return None
+        try:
+            value = Decimal(str(item.get("value_num")))
+            observed = datetime.fromisoformat(
+                str(item.get("observation_ts") or "").replace("Z", "+00:00")
+            )
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+        if not value.is_finite():
+            return None
+        observed = (
+            observed.replace(tzinfo=timezone.utc)
+            if observed.tzinfo is None
+            else observed.astimezone(timezone.utc)
+        )
+        if observed > now:
+            return None
+        # These three market indicators are daily; reuse the existing macro
+        # freshness policy (including its weekend allowance).
+        status, _ = classify_indicator_status(value, observed.date(), "daily", now=now)
+        if status != "ok":
+            return None
+        return {"value": str(value), "observed_at": observed.isoformat(), "source": source}
+
+    for role, keys in {
+        "vix": ("vix",),
+        "real_yield": ("real_yield_5y", "real_yield_10y"),
+    }.items():
+        for key in keys:
+            candidates = [
+                valid_candidate(item) for item in indicators if item.get("indicator_key") == key
+            ]
+            candidates = [candidate for candidate in candidates if candidate is not None]
+            if not candidates:
+                continue
+            if len({Decimal(candidate["value"]) for candidate in candidates}) != 1:
+                return result
+            chosen = max(candidates, key=lambda candidate: candidate["observed_at"])
+            result["inputs"][role] = {"indicator_key": key, **chosen}
+            break
+    if len(result["inputs"]) != 3:
+        return result
+    inputs = result["inputs"]
+    shock = (
+        Decimal(inputs["vix"]["value"]) >= Decimal("25")
+        and Decimal(inputs["dxy"]["value"]) >= Decimal("105")
+        and Decimal(inputs["real_yield"]["value"]) >= Decimal("2.0")
+    )
+    result["state"] = "shock" if shock else "clear"
+    return result
+
+
 def _as_mapping(payload: Any) -> dict[str, Any]:
     if hasattr(payload, "model_dump"):
         return payload.model_dump(mode="json")
@@ -20,14 +143,7 @@ def _as_mapping(payload: Any) -> dict[str, Any]:
 
 
 def _number(value: Any) -> float | None:
-    if value in (None, ""):
-        return None
-    if isinstance(value, Decimal):
-        return float(value)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+    return finite_score(value)
 
 
 def _indicator_value(item: Mapping[str, Any]) -> str:
@@ -56,6 +172,8 @@ def _layer_fact(layer: Mapping[str, Any]) -> str:
     effective = int(_number(layer.get("effective_count")) or 0)
     total = int(_number(layer.get("total_count")) or 0)
     score_text = f"{score:.0f}" if score is not None else "-"
+    if score is None:
+        return f"{label}暂无可评分证据。"
     count_text = f"，有效指标 {effective}/{total}" if total else ""
     bias_text = f"，{bias}" if bias else ""
     return f"{label}评分 {score_text}{bias_text}{count_text}。"
@@ -96,22 +214,39 @@ def _real_yield_5y_fact(layers: list[Mapping[str, Any]]) -> str | None:
     source = str(item.get("source_provider") or "").strip()
     source_text = f"，来源 {source}" if source else ""
     return (
-        f"美国5年期通胀保值国债收益率为 {value:.2f}%{source_text}，"
-        "直接影响黄金短中期持有机会成本。"
+        f"美国5年期通胀保值国债收益率为 {value:.2f}%{source_text}，直接影响黄金短中期持有机会成本。"
     )
 
 
 def macro_overview_to_gold_macro(payload: Any) -> dict[str, Any]:
     data = _as_mapping(payload)
-    layers = [item for item in data.get("layers") or [] if isinstance(item, Mapping)]
+    available = macro_judgement_available(data)
+    explicitly_unavailable = data.get("status") == "unavailable"
+    layers = []
+    for original in data.get("layers") or []:
+        if not isinstance(original, Mapping):
+            continue
+        layer = dict(original)
+        if (
+            explicitly_unavailable
+            or layer.get("is_scored") is False
+            or layer.get("effective_count") == 0
+        ):
+            layer.update(score=None, bias="unavailable", is_scored=False)
+        layers.append(layer)
     layer_map = {str(item.get("layer_key") or ""): dict(item) for item in layers}
     layer_contributions = dict(data.get("layer_contributions") or {})
     completeness = dict(data.get("data_completeness") or {})
 
     result: dict[str, Any] = {
-        "total_score": _number(data.get("total_score") or data.get("score")) or 50.0,
-        "score_band": data.get("score_band"),
-        "confidence": data.get("confidence"),
+        "status": "ready" if available else "unavailable",
+        "total_score": _number(
+            data.get("total_score") if data.get("total_score") is not None else data.get("score")
+        )
+        if available
+        else None,
+        "score_band": data.get("score_band") if available else "宏观证据不足",
+        "confidence": data.get("confidence") if available else "unavailable",
         "data_completeness": completeness,
         "layer_contributions": layer_contributions,
         "layers": layers,
@@ -124,7 +259,7 @@ def macro_overview_to_gold_macro(payload: Any) -> dict[str, Any]:
     for layer_key, score_key in LAYER_SCORE_KEYS.items():
         layer = layer_map.get(layer_key)
         score = _number((layer or {}).get("score"))
-        result[score_key] = score if score is not None else 50.0
+        result[score_key] = score
 
     result["macro_layer_facts"] = [
         _layer_fact(layer)
@@ -190,9 +325,7 @@ def _gold_macro_snapshot(macro: dict) -> dict:
             layer_indicators = layer.get("indicators", [])
             if layer_indicators:
                 indicators_by_layer[key] = layer_indicators
-    flat_indicators = [
-        ind for ind_list in indicators_by_layer.values() for ind in ind_list
-    ]
+    flat_indicators = [ind for ind_list in indicators_by_layer.values() for ind in ind_list]
 
     def find(indicator_key: str) -> dict | None:
         for ind in flat_indicators:
@@ -226,9 +359,12 @@ def _gold_macro_snapshot(macro: dict) -> dict:
 
     # 流动性冲击检测
     liquidity_shock = (
-        vix_val is not None and vix_val >= 25
-        and dxy_val is not None and dxy_val >= 105
-        and ry_val is not None and ry_val >= 2.0
+        vix_val is not None
+        and vix_val >= 25
+        and dxy_val is not None
+        and dxy_val >= 105
+        and ry_val is not None
+        and ry_val >= 2.0
     )
 
     def bias_for_real_yield(value):

@@ -1,4 +1,5 @@
 """Gold V3 schemas — simplified two-layer page model."""
+
 from __future__ import annotations
 
 from typing import Optional
@@ -8,6 +9,7 @@ from pydantic import BaseModel, Field
 
 class GoldSignalLight(BaseModel):
     """A single macro signal in the top panel."""
+
     key: str
     label: str
     code: str
@@ -21,6 +23,7 @@ class GoldSignalLight(BaseModel):
 
 class GoldIndicatorConfirmation(BaseModel):
     """One indicator in the 5-indicator confirmation gate."""
+
     label: str
     value: Optional[float] = None
     display: str
@@ -30,6 +33,7 @@ class GoldIndicatorConfirmation(BaseModel):
 
 class GoldSpotDca(BaseModel):
     """Spot DCA left column."""
+
     current_weight: float
     target_min: float
     target_max: float
@@ -50,6 +54,7 @@ class GoldSpotDca(BaseModel):
 
 class GoldContractRef(BaseModel):
     """Contract reference right column."""
+
     price: Optional[float] = None
     above_ma50: Optional[bool] = None
     ma50_value: Optional[float] = None
@@ -67,6 +72,7 @@ class GoldContractRef(BaseModel):
 
 class GoldV3AllocationResponse(BaseModel):
     """V3 allocation endpoint response."""
+
     signals: list[GoldSignalLight]  # always 3: TIPS, DXY, VIX
     spot_summary: str  # one-line macro direction judgment
     liquidity_shock_detected: bool = False

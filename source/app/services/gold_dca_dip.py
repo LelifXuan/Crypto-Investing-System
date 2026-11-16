@@ -2,13 +2,27 @@ from __future__ import annotations
 
 # ruff: noqa: E501
 import math
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from statistics import mean, pstdev
 from typing import Any, Literal, Sequence
 
-DcaStatus = Literal["execute", "already_executed", "stale_quote", "invalid_amount", "insufficient_cash"]
-DipStatus = Literal["not_triggered", "candidate", "triggered", "cooldown", "invalid_amount", "insufficient_data", "stale_quote"]
+from app.quant.indicators import rsi_wilder_series
+
+DcaStatus = Literal[
+    "execute", "already_executed", "stale_quote", "invalid_amount", "insufficient_cash"
+]
+DipStatus = Literal[
+    "not_triggered",
+    "candidate",
+    "triggered",
+    "cooldown",
+    "invalid_amount",
+    "insufficient_data",
+    "stale_quote",
+    "insufficient_cash",
+]
 DipState = Literal["normal", "oversold_candidate", "triggered", "cooldown", "reset_ready"]
 ExecutionAction = Literal["daily_dca_only", "daily_dca_plus_dip_add", "manual_check", "no_action"]
 
@@ -25,11 +39,11 @@ class Candle:
 
 @dataclass(slots=True)
 class GoldSettings:
-    daily_dca_amount: float
-    dip_add_amount: float
+    daily_dca_amount: Decimal
+    dip_add_amount: Decimal
     cooldown_days: int = 7
     quote_max_age_seconds: int = 900
-    available_cash: float | None = None
+    available_cash: Decimal | None = None
     rsi_candidate: float = 35.0
     rsi_strong: float = 30.0
     cci_candidate: float = -100.0
@@ -47,6 +61,12 @@ class GoldSettings:
     candidate_min_signals: int = 2
     trigger_min_signals: int = 3
 
+    def __post_init__(self) -> None:
+        self.daily_dca_amount = Decimal(str(self.daily_dca_amount))
+        self.dip_add_amount = Decimal(str(self.dip_add_amount))
+        if self.available_cash is not None:
+            self.available_cash = Decimal(str(self.available_cash))
+
 
 @dataclass(slots=True)
 class GoldExecutionState:
@@ -57,13 +77,19 @@ class GoldExecutionState:
 
 @dataclass(slots=True)
 class QuoteSnapshot:
-    price: float
+    price: Decimal
     updated_at: datetime
+
+    def __post_init__(self) -> None:
+        self.price = Decimal(str(self.price))
 
     def is_stale(self, now: datetime, max_age_seconds: int) -> bool:
         if self.price <= 0:
             return True
-        return (now - self.updated_at).total_seconds() > max_age_seconds
+        if now.tzinfo is None or self.updated_at.tzinfo is None:
+            return True
+        age = (now - self.updated_at).total_seconds()
+        return age < 0 or age > max_age_seconds
 
 
 @dataclass(slots=True)
@@ -94,9 +120,13 @@ class IndicatorSnapshot:
 @dataclass(slots=True)
 class DcaDecision:
     status: DcaStatus
-    amount: float
-    estimated_xaut_qty: float
+    amount: Decimal
+    estimated_xaut_qty: Decimal
     reason: str
+
+    def __post_init__(self) -> None:
+        self.amount = Decimal(str(self.amount))
+        self.estimated_xaut_qty = Decimal(str(self.estimated_xaut_qty))
 
 
 @dataclass(slots=True)
@@ -112,13 +142,34 @@ class DipSignal:
 class DipDecision:
     status: DipStatus
     state: DipState
-    amount: float
-    estimated_xaut_qty: float
+    amount: Decimal
+    estimated_xaut_qty: Decimal
     cycle_id: str | None
     cooldown_until: date | None
     triggered_signals: list[str]
     blocking_reasons: list[str]
     reason: str
+
+    def __post_init__(self) -> None:
+        self.amount = Decimal(str(self.amount))
+        self.estimated_xaut_qty = Decimal(str(self.estimated_xaut_qty))
+
+
+def _round_money(value: Decimal) -> Decimal:
+    # Fixed precision and rounding make previews independent of process context.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        ctx.rounding = ROUND_HALF_EVEN
+        return value.quantize(Decimal("0.00000001"))
+
+
+def _estimate_qty(amount: Decimal, price: Decimal) -> Decimal:
+    if price <= 0:
+        return Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        ctx.rounding = ROUND_HALF_EVEN
+        return _round_money(amount / price)
 
 
 @dataclass(slots=True)
@@ -185,23 +236,10 @@ def _ema(values: Sequence[float], window: int) -> float | None:
 
 
 def _rsi(values: Sequence[float], window: int = 14) -> float | None:
-    if len(values) < window + 1:
+    if window <= 0 or len(values) < window + 1:
         return None
-    gains: list[float] = []
-    losses: list[float] = []
-    for idx in range(1, len(values)):
-        delta = values[idx] - values[idx - 1]
-        gains.append(max(delta, 0.0))
-        losses.append(abs(min(delta, 0.0)))
-    avg_gain = mean(gains[:window])
-    avg_loss = mean(losses[:window])
-    for idx in range(window, len(gains)):
-        avg_gain = ((avg_gain * (window - 1)) + gains[idx]) / window
-        avg_loss = ((avg_loss * (window - 1)) + losses[idx]) / window
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
+    value = rsi_wilder_series(values, window).current_value
+    return float(value) if value is not None else None
 
 
 def _bollinger_percent_b(values: Sequence[float], window: int = 20) -> float | None:
@@ -235,7 +273,13 @@ def _atr(candles: Sequence[Candle], window: int = 14) -> float | None:
     for idx in range(1, len(candles)):
         previous = candles[idx - 1].close
         current = candles[idx]
-        ranges.append(max(current.high - current.low, abs(current.high - previous), abs(current.low - previous)))
+        ranges.append(
+            max(
+                current.high - current.low,
+                abs(current.high - previous),
+                abs(current.low - previous),
+            )
+        )
     current_atr = mean(ranges[:window])
     for value in ranges[window:]:
         current_atr = ((current_atr * (window - 1)) + value) / window
@@ -269,27 +313,39 @@ def normalize_candle(item: Any) -> Candle | None:
     )
 
 
-def build_indicator_snapshot(candles: Sequence[Candle], precomputed: dict[str, Any] | None = None) -> IndicatorSnapshot | None:
+def build_indicator_snapshot(
+    candles: Sequence[Candle], precomputed: dict[str, Any] | None = None
+) -> IndicatorSnapshot | None:
     if len(candles) < 21:
         return None
     precomputed = precomputed or {}
+
+    def precomputed_or(key, fallback):
+        value = _float(precomputed.get(key))
+        return value if value is not None else fallback()
+
     closes = [item.close for item in candles]
     latest = closes[-1]
-    ema_20 = _float(precomputed.get("ema_20")) or _ema(closes, 20)
-    ema_50 = _float(precomputed.get("ema_50")) or _ema(closes, 50)
-    ema_200 = _float(precomputed.get("ema_200")) or _ema(closes, 200)
-    atr_14 = _float(precomputed.get("atr_14")) or _atr(candles, 14)
-    natr_14 = _float(precomputed.get("natr_14")) or ((atr_14 / latest) if atr_14 and latest else None)
+    ema_20 = precomputed_or("ema_20", lambda: _ema(closes, 20))
+    ema_50 = precomputed_or("ema_50", lambda: _ema(closes, 50))
+    ema_200 = precomputed_or("ema_200", lambda: _ema(closes, 200))
+    atr_14 = precomputed_or("atr_14", lambda: _atr(candles, 14))
+    natr_14 = precomputed_or(
+        "natr_14", lambda: (atr_14 / latest) if atr_14 is not None and latest else None
+    )
     high_30 = max(closes[-30:]) if len(closes) >= 30 else max(closes)
     high_60 = max(closes[-60:]) if len(closes) >= 60 else max(closes)
+    precomputed_rsi = _float(precomputed.get("rsi_14"))
     return IndicatorSnapshot(
         close=latest,
-        rsi_14=_float(precomputed.get("rsi_14")) or _rsi(closes),
+        rsi_14=precomputed_rsi if precomputed_rsi is not None else _rsi(closes),
         ema_20=ema_20,
         ema_50=ema_50,
         ema_200=ema_200,
-        percent_b=_float(precomputed.get("percent_b")) if precomputed.get("percent_b") is not None else _bollinger_percent_b(closes),
-        cci_20=_float(precomputed.get("cci_20")) or _cci(candles),
+        percent_b=_float(precomputed.get("percent_b"))
+        if precomputed.get("percent_b") is not None
+        else _bollinger_percent_b(closes),
+        cci_20=precomputed_or("cci_20", lambda: _cci(candles)),
         kdj_j=_float(precomputed.get("kdj_j")),
         atr_14=atr_14,
         natr_14=natr_14,
@@ -329,7 +385,9 @@ def _format_card_value(value: float | bool | None, unit: str, digits: int) -> st
     return f"{value:.{digits}f}"
 
 
-def _bias_for_indicator(key: str, value: float | None, *, lower: float | None = None, upper: float | None = None) -> str:
+def _bias_for_indicator(
+    key: str, value: float | None, *, lower: float | None = None, upper: float | None = None
+) -> str:
     """多空语义（5 档：strong_bullish / bullish / neutral / bearish / strong_bearish）。
 
     判定规则：
@@ -347,9 +405,12 @@ def _bias_for_indicator(key: str, value: float | None, *, lower: float | None = 
         return "missing"
     bullish_low = {"rsi_14", "cci_20", "percent_b"}
     bearish_low = {
-        "close_vs_ema20_pct", "close_vs_ema50_pct",
-        "return_7d", "return_14d",
-        "drawdown_from_30d_high", "drawdown_from_60d_high",
+        "close_vs_ema20_pct",
+        "close_vs_ema50_pct",
+        "return_7d",
+        "return_14d",
+        "drawdown_from_30d_high",
+        "drawdown_from_60d_high",
     }
     if lower is None and upper is None:
         return "neutral"
@@ -379,7 +440,9 @@ def _bias_for_indicator(key: str, value: float | None, *, lower: float | None = 
     return "neutral"
 
 
-def _status_for_value(value: float | bool | None, *, lower: float | None = None, upper: float | None = None) -> str:
+def _status_for_value(
+    value: float | bool | None, *, lower: float | None = None, upper: float | None = None
+) -> str:
     if value is None:
         return "数据不足"
     if lower is not None and isinstance(value, float) and value <= lower:
@@ -415,40 +478,130 @@ def _indicator_card(
 
 def build_core_indicator_cards(indicators: IndicatorSnapshot | None) -> list[dict[str, Any]]:
     return [
-        _indicator_card(indicators, key="rsi_14", label="RSI14", digits=1, note="衡量日线超跌和修复状态", lower=30, upper=70),
+        _indicator_card(
+            indicators,
+            key="rsi_14",
+            label="RSI14",
+            digits=1,
+            note="衡量日线超跌和修复状态",
+            lower=30,
+            upper=70,
+        ),
         _indicator_card(indicators, key="ema_20", label="EMA20", digits=2, note="短期趋势均线"),
         _indicator_card(indicators, key="ema_50", label="EMA50", digits=2, note="中期趋势均线"),
         _indicator_card(indicators, key="ema_200", label="EMA200", digits=2, note="长期趋势均线"),
-        _indicator_card(indicators, key="percent_b", label="BOLL 位置", digits=2, note="判断价格相对布林通道的位置", lower=0, upper=1),
-        _indicator_card(indicators, key="cci_20", label="CCI20", digits=1, note="识别日线错杀或过热状态", lower=-150, upper=150),
+        _indicator_card(
+            indicators,
+            key="percent_b",
+            label="BOLL 位置",
+            digits=2,
+            note="判断价格相对布林通道的位置",
+            lower=0,
+            upper=1,
+        ),
+        _indicator_card(
+            indicators,
+            key="cci_20",
+            label="CCI20",
+            digits=1,
+            note="识别日线错杀或过热状态",
+            lower=-150,
+            upper=150,
+        ),
         _indicator_card(indicators, key="atr_14", label="ATR14", digits=2, note="衡量日线绝对波动"),
-        _indicator_card(indicators, key="natr_14", label="NATR14", unit="%", digits=2, note="衡量标准化波动水平"),
+        _indicator_card(
+            indicators, key="natr_14", label="NATR14", unit="%", digits=2, note="衡量标准化波动水平"
+        ),
     ]
 
 
 def build_derived_indicator_cards(indicators: IndicatorSnapshot | None) -> list[dict[str, Any]]:
     return [
-        _indicator_card(indicators, key="return_7d", label="7 日变化", unit="%", digits=1, note="短窗口回撤强度", lower=-0.03),
-        _indicator_card(indicators, key="return_14d", label="14 日变化", unit="%", digits=1, note="两周价格压力", lower=-0.05),
-        _indicator_card(indicators, key="drawdown_from_30d_high", label="30 日高点回撤", unit="%", digits=1, note="距离月内高点的回撤", lower=-0.05),
-        _indicator_card(indicators, key="drawdown_from_60d_high", label="60 日高点回撤", unit="%", digits=1, note="距离双月高点的回撤", lower=-0.08),
-        _indicator_card(indicators, key="close_vs_ema20_pct", label="相对 EMA20", unit="%", digits=1, note="价格相对短期均线偏离", lower=-0.02),
-        _indicator_card(indicators, key="close_vs_ema50_pct", label="相对 EMA50", unit="%", digits=1, note="价格相对中期均线偏离", lower=-0.04),
+        _indicator_card(
+            indicators,
+            key="return_7d",
+            label="7 日变化",
+            unit="%",
+            digits=1,
+            note="短窗口回撤强度",
+            lower=-0.03,
+        ),
+        _indicator_card(
+            indicators,
+            key="return_14d",
+            label="14 日变化",
+            unit="%",
+            digits=1,
+            note="两周价格压力",
+            lower=-0.05,
+        ),
+        _indicator_card(
+            indicators,
+            key="drawdown_from_30d_high",
+            label="30 日高点回撤",
+            unit="%",
+            digits=1,
+            note="距离月内高点的回撤",
+            lower=-0.05,
+        ),
+        _indicator_card(
+            indicators,
+            key="drawdown_from_60d_high",
+            label="60 日高点回撤",
+            unit="%",
+            digits=1,
+            note="距离双月高点的回撤",
+            lower=-0.08,
+        ),
+        _indicator_card(
+            indicators,
+            key="close_vs_ema20_pct",
+            label="相对 EMA20",
+            unit="%",
+            digits=1,
+            note="价格相对短期均线偏离",
+            lower=-0.02,
+        ),
+        _indicator_card(
+            indicators,
+            key="close_vs_ema50_pct",
+            label="相对 EMA50",
+            unit="%",
+            digits=1,
+            note="价格相对中期均线偏离",
+            lower=-0.04,
+        ),
     ]
 
 
 class GoldDailyDcaEngine:
-    def evaluate(self, *, settings: GoldSettings, state: GoldExecutionState, quote: QuoteSnapshot, now: datetime) -> DcaDecision:
+    def evaluate(
+        self,
+        *,
+        settings: GoldSettings,
+        state: GoldExecutionState,
+        quote: QuoteSnapshot,
+        now: datetime,
+    ) -> DcaDecision:
         if settings.daily_dca_amount <= 0:
-            return DcaDecision("invalid_amount", 0.0, 0.0, "每日基础定投金额未设置，今日不生成基础定投。")
+            return DcaDecision(
+                "invalid_amount", 0.0, 0.0, "每日基础定投金额未设置，今日不生成基础定投。"
+            )
         if quote.is_stale(now, settings.quote_max_age_seconds):
-            return DcaDecision("stale_quote", 0.0, 0.0, "XAUT 报价需要刷新，确认最新价格后再执行今日计划。")
+            return DcaDecision(
+                "stale_quote", 0.0, 0.0, "XAUT 报价需要刷新，确认最新价格后再执行今日计划。"
+            )
         if state.executed_today:
             return DcaDecision("already_executed", 0.0, 0.0, "今日基础定投已记录，避免重复提示。")
-        if settings.available_cash is not None and settings.available_cash < settings.daily_dca_amount:
+        if (
+            settings.available_cash is not None
+            and settings.available_cash < settings.daily_dca_amount
+        ):
             return DcaDecision("insufficient_cash", 0.0, 0.0, "可用现金不足，基础定投暂缓。")
-        amount = round(settings.daily_dca_amount, 8)
-        return DcaDecision("execute", amount, round(amount / quote.price, 8), "按长期纪律执行今日基础定投。")
+        amount = _round_money(settings.daily_dca_amount)
+        return DcaDecision(
+            "execute", amount, _estimate_qty(amount, quote.price), "按长期纪律执行今日基础定投。"
+        )
 
 
 class GoldDipAddEngine:
@@ -462,11 +615,41 @@ class GoldDipAddEngine:
         now: datetime,
     ) -> DipDecision:
         if settings.dip_add_amount <= 0:
-            return DipDecision("invalid_amount", "normal", 0.0, 0.0, None, None, [], [], "黄金坑固定加仓金额未设置。")
+            return DipDecision(
+                "invalid_amount",
+                "normal",
+                0.0,
+                0.0,
+                None,
+                None,
+                [],
+                [],
+                "黄金坑固定加仓金额未设置。",
+            )
         if quote.is_stale(now, settings.quote_max_age_seconds):
-            return DipDecision("stale_quote", "normal", 0.0, 0.0, None, None, [], [], "XAUT 报价需要刷新，暂不判断黄金坑。")
+            return DipDecision(
+                "stale_quote",
+                "normal",
+                0.0,
+                0.0,
+                None,
+                None,
+                [],
+                [],
+                "XAUT 报价需要刷新，暂不判断黄金坑。",
+            )
         if indicators is None:
-            return DipDecision("insufficient_data", "normal", 0.0, 0.0, None, None, [], [], "日线指标不足，黄金坑固定加仓暂不触发；基础定投不受影响。")
+            return DipDecision(
+                "insufficient_data",
+                "normal",
+                0.0,
+                0.0,
+                None,
+                None,
+                [],
+                [],
+                "日线指标不足，黄金坑固定加仓暂不触发；基础定投不受影响。",
+            )
 
         cooldown_until = self._cooldown_until(state, settings)
         if cooldown_until and now.date() < cooldown_until:
@@ -484,19 +667,32 @@ class GoldDipAddEngine:
 
         signals = collect_oversold_signals(indicators, settings)
         strong_rsi = any(item.key == "rsi_strong" for item in signals)
-        price_signal = any(item.key not in {"rsi_strong", "rsi_candidate", "cci_strong", "cci_candidate"} for item in signals)
+        price_signal = any(
+            item.key not in {"rsi_strong", "rsi_candidate", "cci_strong", "cci_candidate"}
+            for item in signals
+        )
         triggered = len(signals) >= settings.trigger_min_signals or (strong_rsi and price_signal)
         candidate = len(signals) >= settings.candidate_min_signals
         cycle_id = make_cycle_id(now, indicators)
         if triggered and state.last_dip_cycle_id == cycle_id:
-            return DipDecision("cooldown", "cooldown", 0.0, 0.0, cycle_id, cooldown_until, [], ["同一轮超跌事件已经提示过固定加仓。"], "同一轮事件不重复触发。")
+            return DipDecision(
+                "cooldown",
+                "cooldown",
+                0.0,
+                0.0,
+                cycle_id,
+                cooldown_until,
+                [],
+                ["同一轮超跌事件已经提示过固定加仓。"],
+                "同一轮事件不重复触发。",
+            )
         if triggered:
-            amount = round(settings.dip_add_amount, 8)
+            amount = _round_money(settings.dip_add_amount)
             return DipDecision(
                 "triggered",
                 "triggered",
                 amount,
-                round(amount / quote.price, 8),
+                _estimate_qty(amount, quote.price),
                 cycle_id,
                 now.date() + timedelta(days=settings.cooldown_days),
                 [format_signal(item) for item in signals],
@@ -515,8 +711,12 @@ class GoldDipAddEngine:
                 [],
                 "日线已有部分超跌信号，但尚未达到固定加仓条件。",
             )
-        state_name: DipState = "reset_ready" if self._is_reset_ready(indicators, settings) else "normal"
-        return DipDecision("not_triggered", state_name, 0.0, 0.0, None, None, [], [], "当前未出现日线级别黄金坑。")
+        state_name: DipState = (
+            "reset_ready" if self._is_reset_ready(indicators, settings) else "normal"
+        )
+        return DipDecision(
+            "not_triggered", state_name, 0.0, 0.0, None, None, [], [], "当前未出现日线级别黄金坑。"
+        )
 
     @staticmethod
     def _cooldown_until(state: GoldExecutionState, settings: GoldSettings) -> date | None:
@@ -527,38 +727,113 @@ class GoldDipAddEngine:
     @staticmethod
     def _is_reset_ready(indicators: IndicatorSnapshot, settings: GoldSettings) -> bool:
         rsi_reset = indicators.rsi_14 is not None and indicators.rsi_14 >= settings.reset_rsi
-        ema_reset = indicators.close_vs_ema20_pct is not None and indicators.close_vs_ema20_pct >= settings.reset_close_vs_ema20_pct
+        ema_reset = (
+            indicators.close_vs_ema20_pct is not None
+            and indicators.close_vs_ema20_pct >= settings.reset_close_vs_ema20_pct
+        )
         return bool(rsi_reset or ema_reset)
 
 
-def _add_signal(signals: list[DipSignal], *, key: str, label: str, value: float | None, threshold: float) -> None:
+def _add_signal(
+    signals: list[DipSignal], *, key: str, label: str, value: float | None, threshold: float
+) -> None:
     if value is not None and value <= threshold:
         signals.append(DipSignal(key, label, value, threshold))
 
 
-def collect_oversold_signals(indicators: IndicatorSnapshot, settings: GoldSettings) -> list[DipSignal]:
+def collect_oversold_signals(
+    indicators: IndicatorSnapshot, settings: GoldSettings
+) -> list[DipSignal]:
     signals: list[DipSignal] = []
     if indicators.rsi_14 is not None:
         if indicators.rsi_14 <= settings.rsi_strong:
-            signals.append(DipSignal("rsi_strong", "RSI14 深度超跌", indicators.rsi_14, settings.rsi_strong, "strong"))
+            signals.append(
+                DipSignal(
+                    "rsi_strong", "RSI14 深度超跌", indicators.rsi_14, settings.rsi_strong, "strong"
+                )
+            )
         elif indicators.rsi_14 <= settings.rsi_candidate:
-            signals.append(DipSignal("rsi_candidate", "RSI14 进入超跌观察区", indicators.rsi_14, settings.rsi_candidate))
+            signals.append(
+                DipSignal(
+                    "rsi_candidate",
+                    "RSI14 进入超跌观察区",
+                    indicators.rsi_14,
+                    settings.rsi_candidate,
+                )
+            )
     if indicators.percent_b is not None:
         if indicators.percent_b < settings.percent_b_strong:
-            signals.append(DipSignal("percent_b_strong", "跌破布林下轨", indicators.percent_b, settings.percent_b_strong, "strong"))
+            signals.append(
+                DipSignal(
+                    "percent_b_strong",
+                    "跌破布林下轨",
+                    indicators.percent_b,
+                    settings.percent_b_strong,
+                    "strong",
+                )
+            )
         elif indicators.percent_b <= settings.percent_b_candidate:
-            signals.append(DipSignal("percent_b_candidate", "接近布林下轨", indicators.percent_b, settings.percent_b_candidate))
+            signals.append(
+                DipSignal(
+                    "percent_b_candidate",
+                    "接近布林下轨",
+                    indicators.percent_b,
+                    settings.percent_b_candidate,
+                )
+            )
     if indicators.cci_20 is not None:
         if indicators.cci_20 <= settings.cci_strong:
-            signals.append(DipSignal("cci_strong", "CCI20 深度超跌", indicators.cci_20, settings.cci_strong, "strong"))
+            signals.append(
+                DipSignal(
+                    "cci_strong", "CCI20 深度超跌", indicators.cci_20, settings.cci_strong, "strong"
+                )
+            )
         elif indicators.cci_20 <= settings.cci_candidate:
-            signals.append(DipSignal("cci_candidate", "CCI20 超跌", indicators.cci_20, settings.cci_candidate))
-    _add_signal(signals, key="return_7d", label="近 7 日快速回撤", value=indicators.return_7d, threshold=settings.return_7d_trigger)
-    _add_signal(signals, key="return_14d", label="近 14 日明显回撤", value=indicators.return_14d, threshold=settings.return_14d_trigger)
-    _add_signal(signals, key="drawdown_30d", label="较 30 日高点明显回撤", value=indicators.drawdown_from_30d_high, threshold=settings.drawdown_30d_trigger)
-    _add_signal(signals, key="drawdown_60d", label="较 60 日高点明显回撤", value=indicators.drawdown_from_60d_high, threshold=settings.drawdown_60d_trigger)
-    _add_signal(signals, key="ema20_deviation", label="价格明显低于 EMA20", value=indicators.close_vs_ema20_pct, threshold=settings.ema20_deviation_trigger)
-    _add_signal(signals, key="ema50_deviation", label="价格明显低于 EMA50", value=indicators.close_vs_ema50_pct, threshold=settings.ema50_deviation_trigger)
+            signals.append(
+                DipSignal("cci_candidate", "CCI20 超跌", indicators.cci_20, settings.cci_candidate)
+            )
+    _add_signal(
+        signals,
+        key="return_7d",
+        label="近 7 日快速回撤",
+        value=indicators.return_7d,
+        threshold=settings.return_7d_trigger,
+    )
+    _add_signal(
+        signals,
+        key="return_14d",
+        label="近 14 日明显回撤",
+        value=indicators.return_14d,
+        threshold=settings.return_14d_trigger,
+    )
+    _add_signal(
+        signals,
+        key="drawdown_30d",
+        label="较 30 日高点明显回撤",
+        value=indicators.drawdown_from_30d_high,
+        threshold=settings.drawdown_30d_trigger,
+    )
+    _add_signal(
+        signals,
+        key="drawdown_60d",
+        label="较 60 日高点明显回撤",
+        value=indicators.drawdown_from_60d_high,
+        threshold=settings.drawdown_60d_trigger,
+    )
+    _add_signal(
+        signals,
+        key="ema20_deviation",
+        label="价格明显低于 EMA20",
+        value=indicators.close_vs_ema20_pct,
+        threshold=settings.ema20_deviation_trigger,
+    )
+    _add_signal(
+        signals,
+        key="ema50_deviation",
+        label="价格明显低于 EMA50",
+        value=indicators.close_vs_ema50_pct,
+        threshold=settings.ema50_deviation_trigger,
+    )
     return signals
 
 
@@ -569,7 +844,11 @@ def format_signal(signal: DipSignal) -> str:
     else:
         value_text = str(value)
     threshold = signal.threshold
-    threshold_text = f"{threshold:.2%}" if isinstance(threshold, float) and abs(threshold) < 1 else str(threshold)
+    threshold_text = (
+        f"{threshold:.2%}"
+        if isinstance(threshold, float) and abs(threshold) < 1
+        else str(threshold)
+    )
     return f"{signal.label}: 当前 {value_text}，阈值 {threshold_text}"
 
 
@@ -590,45 +869,81 @@ class GoldExecutionComposer:
         indicators: IndicatorSnapshot | None,
     ) -> ExecutionPlan:
         daily = GoldDailyDcaEngine().evaluate(settings=settings, state=state, quote=quote, now=now)
-        dip = GoldDipAddEngine().evaluate(settings=settings, state=state, quote=quote, indicators=indicators, now=now)
-        base_amount = daily.amount if daily.status == "execute" else 0.0
-        dip_amount = dip.amount if dip.status == "triggered" else 0.0
-        total_amount = base_amount + dip_amount
-        estimated_qty = total_amount / quote.price if quote.price > 0 else 0.0
+        dip = GoldDipAddEngine().evaluate(
+            settings=settings, state=state, quote=quote, indicators=indicators, now=now
+        )
+        base_amount = daily.amount if daily.status == "execute" else Decimal(0)
+        if dip.status == "triggered" and settings.available_cash is not None:
+            # Reserve the base purchase before considering the extra purchase.
+            with localcontext() as ctx:
+                ctx.prec = 80
+                required = base_amount + dip.amount
+            if settings.available_cash < required:
+                dip = replace(
+                    dip,
+                    status="insufficient_cash",
+                    amount=Decimal(0),
+                    estimated_xaut_qty=Decimal(0),
+                    blocking_reasons=[
+                        *dip.blocking_reasons,
+                        "可用现金不足以同时覆盖基础定投与额外加仓。",
+                    ],
+                    reason="保留基础定投，额外加仓因现金不足暂缓。",
+                )
+        dip_amount = dip.amount if dip.status == "triggered" else Decimal(0)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            total_amount = base_amount + dip_amount
+        estimated_qty = _estimate_qty(total_amount, quote.price)
 
         if daily.status == "stale_quote" or dip.status == "stale_quote":
             action: ExecutionAction = "manual_check"
             summary = "XAUT 报价需要刷新，今日计划先进入人工复核。"
         elif total_amount <= 0:
             action = "no_action"
-            summary = "今日没有新的黄金买入计划。"
+            summary = (
+                "可用现金不足，今日不安排额外买入。"
+                if dip.status == "insufficient_cash"
+                else "今日没有新的黄金买入计划。"
+            )
         elif dip.status == "triggered":
             action = "daily_dca_plus_dip_add"
             summary = "今日执行基础定投，并因日线超跌额外固定加仓一次。"
         else:
             action = "daily_dca_only"
-            summary = "今日仅执行基础定投，黄金坑固定加仓未触发。"
+            summary = (
+                "今日仅执行基础定投，额外加仓因现金不足暂缓。"
+                if dip.status == "insufficient_cash"
+                else "今日仅执行基础定投，黄金坑固定加仓未触发。"
+            )
 
         core_cards = build_core_indicator_cards(indicators)
         derived_cards = build_derived_indicator_cards(indicators)
         return ExecutionPlan(
             symbol=symbol,
             as_of=now,
-            quote={"price": quote.price, "updated_at": quote.updated_at.isoformat(), "is_stale": quote.is_stale(now, settings.quote_max_age_seconds)},
+            quote={
+                "price": quote.price,
+                "updated_at": quote.updated_at.isoformat(),
+                "is_stale": quote.is_stale(now, settings.quote_max_age_seconds),
+            },
             daily_dca=daily,
             dip_add=dip,
             execution={
                 "action": action,
-                "base_dca_amount": round(base_amount, 8),
-                "dip_add_amount": round(dip_amount, 8),
-                "total_amount": round(total_amount, 8),
-                "estimated_xaut_qty": round(estimated_qty, 8),
+                "base_dca_amount": _round_money(base_amount),
+                "dip_add_amount": _round_money(dip_amount),
+                "total_amount": _round_money(total_amount),
+                "estimated_xaut_qty": estimated_qty,
                 "summary": summary,
             },
             indicators=indicators,
             diagnostics={
+                "monetary_formula_version": "gold-execution-decimal-v2",
                 "data_quality": "ok" if indicators else "partial",
-                "quote_state": "stale" if quote.is_stale(now, settings.quote_max_age_seconds) else "fresh",
+                "quote_state": "stale"
+                if quote.is_stale(now, settings.quote_max_age_seconds)
+                else "fresh",
                 "strategy_formula": {
                     "base": "x",
                     "dip": "n × x",

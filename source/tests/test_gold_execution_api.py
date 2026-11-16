@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_db_session
@@ -52,7 +54,7 @@ def test_gold_execution_plan_endpoint_returns_v3_contract() -> None:
     assert data["daily_dca"]["status"] == "execute"
     assert data["dip_add"]["status"] == "triggered"
     assert data["execution"]["action"] == "daily_dca_plus_dip_add"
-    assert data["execution"]["total_amount"] == 600
+    assert Decimal(data["execution"]["total_amount"]) == Decimal(600)
 
 
 def test_gold_execution_plan_keeps_daily_dca_when_indicators_missing() -> None:
@@ -75,13 +77,14 @@ def test_gold_execution_plan_stale_quote_returns_manual_check() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["execution"]["action"] == "manual_check"
-    assert data["execution"]["total_amount"] == 0
+    assert Decimal(data["execution"]["total_amount"]) == Decimal(0)
 
 
-def test_existing_gold_allocation_endpoints_remain_available() -> None:
+def test_legacy_gold_allocation_requires_input_and_market_remains_available() -> None:
     with _client() as client:
         allocation = client.get("/api/v1/gold/allocation")
         market = client.get("/api/v1/gold/market-state")
 
-    assert allocation.status_code == 200
+    assert allocation.status_code == 409
+    assert "固定示例" in allocation.json()["detail"]
     assert market.status_code == 200

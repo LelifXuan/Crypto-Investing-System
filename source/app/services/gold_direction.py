@@ -17,6 +17,7 @@ setup_required 状态也应当给出。
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 DIRECTION_LABELS = {"LONG": "偏多", "SHORT": "偏空", "NEUTRAL": "中性观望"}
@@ -81,7 +82,7 @@ def _num(value: Any) -> float | None:
         num = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
-    return num if num == num else None  # NaN guard
+    return num if math.isfinite(num) else None
 
 
 def _vote_bull(detail: str) -> dict[str, Any]:
@@ -268,7 +269,9 @@ def build_dip_confirmation_checks(
     """
     checks: list[dict[str, Any]] = []
     for spec in CONFIRMATION_CHECKS:
-        current = _num(tech.get(spec["current_key"])) or _num(market_state.get(spec["current_key"]))
+        current = _num(tech.get(spec["current_key"]))
+        if current is None:
+            current = _num(market_state.get(spec["current_key"]))
         threshold = float(spec["threshold"])
         percent_scale = bool(spec.get("percent_scale"))
         current_format = spec.get("current_format", "{:.2f}")
@@ -278,7 +281,7 @@ def build_dip_confirmation_checks(
             return fmt.format(value * 100 if scale else value)
 
         if current is None:
-            passed = False
+            passed = None
             display = "数据积累中"
         else:
             passed = current <= threshold if spec["comparison"] == "lte" else current >= threshold

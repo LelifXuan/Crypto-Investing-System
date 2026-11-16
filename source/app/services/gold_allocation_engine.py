@@ -3,6 +3,7 @@ from __future__ import annotations
 # ruff: noqa: E501
 import math
 from dataclasses import asdict, dataclass, field
+from decimal import ROUND_DOWN, ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from typing import Any, Literal, Mapping
 
 from app.services.gold_macro_adapter import _gold_macro_snapshot
@@ -62,10 +63,10 @@ class ModuleCard:
 
 @dataclass(slots=True)
 class PortfolioInput:
-    total_portfolio_value: float
-    current_gold_value: float
-    monthly_new_cash: float = 0.0
-    current_gold_cost: float | None = None
+    total_portfolio_value: Decimal
+    current_gold_value: Decimal
+    monthly_new_cash: Decimal = Decimal(0)
+    current_gold_cost: Decimal | None = None
     is_quarterly_rebalance_month: bool = False
     crypto_weight: float | None = None
     us_equity_weight: float | None = None
@@ -77,7 +78,9 @@ class PortfolioInput:
     def current_weight(self) -> float:
         if self.total_portfolio_value <= 0:
             return 0.0
-        return max(0.0, self.current_gold_value / self.total_portfolio_value)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            return max(0.0, float(self.current_gold_value / self.total_portfolio_value))
 
 
 @dataclass(slots=True)
@@ -95,9 +98,9 @@ class AllocationPlan:
     allocation_score: float
     target_range: dict[str, float]
     current_weight: float
-    gap_to_target_min: float
-    gap_above_target_max: float
-    suggested_this_month: float
+    gap_to_target_min: Decimal
+    gap_above_target_max: Decimal
+    suggested_this_month: Decimal
     execution_style: str
     primary_instruction: str
     decision_summary: str
@@ -118,14 +121,16 @@ class AllocationPlan:
                 "allocation_score": round(float(self.allocation_score), 1),
                 "target_range": {"min": round(target_min, 4), "max": round(target_max, 4)},
                 "current_weight": round(float(self.current_weight), 4),
-                "gap_to_target_min": round(float(self.gap_to_target_min), 2),
-                "gap_above_target_max": round(float(self.gap_above_target_max), 2),
-                "suggested_this_month": round(float(self.suggested_this_month), 2),
+                "gap_to_target_min": _to_cents(self.gap_to_target_min),
+                "gap_above_target_max": _to_cents(self.gap_above_target_max),
+                "suggested_this_month": _to_cents(self.suggested_this_month, conservative=True),
                 "target_weight_min": round(target_min, 4),
                 "target_weight_max": round(target_max, 4),
-                "gap_to_min_amount": round(float(self.gap_to_target_min), 2),
-                "overweight_above_max_amount": round(float(self.gap_above_target_max), 2),
-                "suggested_this_month_amount": round(float(self.suggested_this_month), 2),
+                "gap_to_min_amount": _to_cents(self.gap_to_target_min),
+                "overweight_above_max_amount": _to_cents(self.gap_above_target_max),
+                "suggested_this_month_amount": _to_cents(
+                    self.suggested_this_month, conservative=True
+                ),
                 "summary": self.decision_summary,
                 "risk_notes": list(self.warnings),
                 "action": _legacy_action(self.allocation_state, self.execution_style),
@@ -158,6 +163,29 @@ def _as_float(payload: Mapping[str, Any] | None, *keys: str) -> float | None:
         if math.isfinite(number):
             return number
     return None
+
+
+def _as_decimal(payload: Mapping[str, Any] | None, *keys: str) -> Decimal | None:
+    for key in keys:
+        value = (payload or {}).get(key)
+        if value in (None, ""):
+            continue
+        try:
+            number = Decimal(str(value))
+        except (InvalidOperation, ValueError):
+            continue
+        if number.is_finite():
+            return number
+    return None
+
+
+def _to_cents(value: Decimal, *, conservative: bool = False) -> Decimal:
+    # Never increase an executable amount when reducing precision to cents.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return Decimal(str(value)).quantize(
+            Decimal("0.01"), rounding=ROUND_DOWN if conservative else ROUND_HALF_EVEN
+        )
 
 
 def _ratio(payload: Mapping[str, Any] | None, *keys: str) -> float | None:
@@ -199,10 +227,13 @@ def _confidence(quality: DataQuality, base: float = 0.75) -> float:
 
 def _portfolio_from_payload(payload: Mapping[str, Any]) -> PortfolioInput:
     portfolio = PortfolioInput(
-        total_portfolio_value=_as_float(payload, "total_portfolio_value", "total_value") or 0.0,
-        current_gold_value=max(0.0, _as_float(payload, "current_gold_value") or 0.0),
-        monthly_new_cash=max(0.0, _as_float(payload, "monthly_new_cash") or 0.0),
-        current_gold_cost=_as_float(payload, "current_gold_cost"),
+        total_portfolio_value=_as_decimal(payload, "total_portfolio_value", "total_value")
+        or Decimal(0),
+        current_gold_value=max(
+            Decimal(0), _as_decimal(payload, "current_gold_value") or Decimal(0)
+        ),
+        monthly_new_cash=max(Decimal(0), _as_decimal(payload, "monthly_new_cash") or Decimal(0)),
+        current_gold_cost=_as_decimal(payload, "current_gold_cost"),
         is_quarterly_rebalance_month=bool(payload.get("is_quarterly_rebalance_month", False)),
         crypto_weight=_ratio(payload, "crypto_weight"),
         us_equity_weight=_ratio(
@@ -219,11 +250,12 @@ def _portfolio_from_payload(payload: Mapping[str, Any]) -> PortfolioInput:
 
 def _options_from_payload(payload: Mapping[str, Any] | None) -> AllocationOptions:
     payload = payload or {}
+    cash_fraction = _as_float(payload, "max_monthly_gold_cash_fraction")
     return AllocationOptions(
         base_currency=str(payload.get("base_currency") or "元"),
         allow_quarterly_sell=bool(payload.get("allow_quarterly_sell", True)),
         max_monthly_gold_cash_fraction=clamp(
-            _as_float(payload, "max_monthly_gold_cash_fraction") or 0.6,
+            0.6 if cash_fraction is None else cash_fraction,
             0.0,
             1.0,
         ),
@@ -880,12 +912,18 @@ def _weighted_score(cards: list[ModuleCard]) -> float:
     return clamp(total / max(weight_sum, 0.01))
 
 
-def _allocation_state(current_weight: float, target: Mapping[str, float]) -> str:
-    if current_weight < target["min"]:
-        return "underweight"
-    if current_weight > target["max"]:
-        return "overweight"
-    return "within_range"
+def _portfolio_gaps(
+    portfolio: PortfolioInput, target: Mapping[str, float]
+) -> tuple[Decimal, Decimal, str]:
+    # Compare the monetary amounts directly to avoid floating-point threshold drift.
+    with localcontext() as ctx:
+        ctx.prec = 80
+        lower = portfolio.total_portfolio_value * Decimal(str(target["min"]))
+        upper = portfolio.total_portfolio_value * Decimal(str(target["max"]))
+        gap_to_min = max(Decimal(0), lower - portfolio.current_gold_value)
+        gap_above_max = max(Decimal(0), portfolio.current_gold_value - upper)
+    state = "underweight" if gap_to_min else "overweight" if gap_above_max else "within_range"
+    return gap_to_min, gap_above_max, state
 
 
 def _execution(
@@ -893,15 +931,8 @@ def _execution(
     target: Mapping[str, float],
     cards: list[ModuleCard],
     options: AllocationOptions,
-) -> tuple[str, str, float, str]:
-    current_weight = portfolio.current_weight
-    gap_to_min = max(
-        0.0, portfolio.total_portfolio_value * target["min"] - portfolio.current_gold_value
-    )
-    gap_above_max = max(
-        0.0, portfolio.current_gold_value - portfolio.total_portfolio_value * target["max"]
-    )
-    state = _allocation_state(current_weight, target)
+) -> tuple[str, str, Decimal, str]:
+    gap_to_min, gap_above_max, state = _portfolio_gaps(portfolio, target)
     split_needed = options.prefer_staged_execution or any(
         card.allocation_effect == "split_add" for card in cards
     )
@@ -915,20 +946,26 @@ def _execution(
             return (
                 "pause_add",
                 "宏观压力偏强，黄金低配但本月先暂停新增，等待实际利率或美元压力缓和。",
-                0.0,
+                Decimal(0),
                 "pause_add",
             )
-        monthly_cap = portfolio.monthly_new_cash * options.max_monthly_gold_cash_fraction
-        suggested = min(gap_to_min, monthly_cap)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            monthly_cap = portfolio.monthly_new_cash * Decimal(
+                str(options.max_monthly_gold_cash_fraction)
+            )
+            suggested = min(gap_to_min, monthly_cap)
+            if split_needed:
+                suggested = min(suggested, monthly_cap * Decimal("0.5"))
+        suggested = _to_cents(suggested, conservative=True)
         if suggested <= 0:
             return (
                 "wait_for_cash",
                 "黄金低于目标区间，但本月没有可用新增现金，先维持并等待下次现金流。",
-                0.0,
+                Decimal(0),
                 "wait_for_cash",
             )
         if split_needed:
-            suggested = min(suggested, max(monthly_cap * 0.5, 0.0))
             return (
                 "split_2_to_3_tranches",
                 f"黄金低配，本月先用约 {_fmt_money(suggested, currency)} 分2到3批补足。",
@@ -942,24 +979,29 @@ def _execution(
             "monthly_add",
         )
     if state == "overweight":
-        material = current_weight - target["max"] >= options.material_overweight_threshold
+        with localcontext() as ctx:
+            ctx.prec = 80
+            material = gap_above_max >= (
+                portfolio.total_portfolio_value
+                * Decimal(str(options.material_overweight_threshold))
+            )
         if portfolio.is_quarterly_rebalance_month and options.allow_quarterly_sell and material:
             return (
                 "quarterly_reduce_to_upper_band",
                 f"黄金明显超配，季度再平衡可下调约 {_fmt_money(gap_above_max, currency)} 至目标上沿。",
-                -gap_above_max,
+                _to_cents(-gap_above_max, conservative=True),
                 "quarterly_reduce_to_upper_band",
             )
         return (
             "pause_add",
             "黄金高于目标区间，本月暂停新增；非季度窗口不主动降低黄金仓位。",
-            0.0,
+            Decimal(0),
             "pause_add",
         )
     return (
         "maintain",
         "黄金处于目标区间，本月维持配置，只跟踪宏观与 XAUT 代理行情变化。",
-        0.0,
+        Decimal(0),
         "maintain",
     )
 
@@ -975,6 +1017,7 @@ def _data_quality(cards: list[ModuleCard]) -> dict[str, Any]:
         "partial_modules": partial,
         "proxy_modules": proxy,
         "uses_xaut_as_proxy": True,
+        "monetary_formula_version": "gold-allocation-decimal-v2",
         "note": "缺失模块会降低置信度，但不会被静默当成中性看待。",
     }
 
@@ -1057,7 +1100,7 @@ def build_gold_allocation_plan(
     ]
     score = _weighted_score(cards)
     target = _target_range(score)
-    state = _allocation_state(portfolio.current_weight, target)
+    gap_to_min, gap_above_max, state = _portfolio_gaps(portfolio, target)
     execution_style, primary_instruction, suggested, _action = _execution(
         portfolio, target, cards, options_payload
     )
@@ -1068,12 +1111,6 @@ def build_gold_allocation_plan(
         portfolio, target, state, primary_instruction, cards, quality, options_payload
     )
     module_cards = [card.to_dict() for card in cards]
-    gap_to_min = max(
-        0.0, portfolio.total_portfolio_value * target["min"] - portfolio.current_gold_value
-    )
-    gap_above_max = max(
-        0.0, portfolio.current_gold_value - portfolio.total_portfolio_value * target["max"]
-    )
     return AllocationPlan(
         allocation_state=state,
         allocation_score=score,

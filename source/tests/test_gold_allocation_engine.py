@@ -408,6 +408,7 @@ def test_build_gold_allocation_plan_includes_gold_macro_snapshot():
 def _build_test_plan():
     """构造最小可用 AllocationPlan 用于测试"""
     from app.services.gold_allocation_engine import AllocationPlan
+
     return AllocationPlan(
         allocation_state="within_range",
         allocation_score=60.0,
@@ -421,7 +422,12 @@ def _build_test_plan():
         decision_summary="测试场景",
         reasoning_steps=["测试"],
         module_cards=[],
-        data_quality={"confidence": 0.8, "missing_modules": [], "partial_modules": [], "proxy_modules": []},
+        data_quality={
+            "confidence": 0.8,
+            "missing_modules": [],
+            "partial_modules": [],
+            "proxy_modules": [],
+        },
         warnings=[],
         drivers={},
         asset_impact_summary={"gold": "测试"},
