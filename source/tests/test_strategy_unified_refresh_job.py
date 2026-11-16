@@ -1,11 +1,12 @@
 """Tracked rebuild jobs for /strategy/unified (2026-10-11, E9, AGENTS §九).
 
-验收口径（tech-debt E9）：
+验收口径（tech-debt E9 + T5 写事务拆分）：
 - 冷读返回稳定 job 回执，重复冷读对同一品种去重到同一活动任务；
 - stale 先 LKG，再由后台任务重建，回执随 payload 下发；
 - 强制刷新转后台，不再在 GET 内同步重算；
-- 请求路径不碰 writer session；job 内构建、setup/audit 事实与发布统一进入
-  writer gate，覆盖完整事务；
+- 请求路径不碰 writer session；job 内重算出锁（只读 session + 输入身份固定），
+  setup/signal 事实记入 journal，由 writer 短事务整批写入 + 发布（失败整批
+  回滚保旧快照），策略审计对在独立 writer session 落库；
 - job 失败有明确 error 回执，不静默；degraded 构建照常发布（cache_state=stale），
   与 precompute worker 的发布语义一致。
 
@@ -90,8 +91,9 @@ def _patch_rebuild_stubs(monkeypatch, *, calls: list[str], upserts: list[dict], 
             upserts.append(kwargs)
 
     class _StubService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None, session_source=None) -> None:  # noqa: ANN001
             self.repository = repository
+            self.write_journal = write_journal
 
         async def build_unified_strategy(self, instrument, *, force=False):  # noqa: ANN001, ANN003
             return await build(instrument, force=force)
@@ -108,7 +110,7 @@ def _patch_rebuild_stubs(monkeypatch, *, calls: list[str], upserts: list[dict], 
 
 
 @pytest.mark.asyncio
-async def test_rebuild_operation_gates_build_facts_and_publication_in_one_writer(
+async def test_rebuild_operation_computes_outside_writer_and_gates_facts_and_publication(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
@@ -122,9 +124,12 @@ async def test_rebuild_operation_gates_build_facts_and_publication_in_one_writer
 
     result = await rebuild_job._rebuild_operation("BTC-USDT-PERP", reason="test")
 
-    # 构建会写 setup / audit：完整事务进入 writer gate（§九.4）。
+    # T5：重算在只读 session（出锁）；journal 事实与发布在一个 writer 事务
+    # 整批提交（§九.4）；无审计请求时不额外开审计 session。
     assert calls == [
         "prepare_dependencies",
+        "open:read",
+        "close:read",
         "open:writer",
         "close:writer",
     ], f"unexpected session lifecycle: {calls}"
@@ -385,7 +390,13 @@ async def test_degraded_rebuild_keeps_last_known_good(monkeypatch):
     with pytest.raises(RuntimeError, match="preserving_previous_snapshot"):
         await rebuild_job._rebuild_operation("btc-usdt-perp", reason="scan")
     assert upserts == []
-    assert calls == ["prepare_dependencies", "open:writer", "close:writer"]
+    assert calls == [
+        "prepare_dependencies",
+        "open:read",
+        "close:read",
+        "open:writer",
+        "close:writer",
+    ]
 
 
 @pytest.mark.asyncio

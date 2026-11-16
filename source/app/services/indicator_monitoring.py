@@ -7,10 +7,11 @@ import json
 import logging
 import time as time_module
 from calendar import monthrange
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from io import StringIO
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -58,6 +59,12 @@ from app.services.macro.indicator_key_aliases import (
 from app.services.macro.provider_registry import MacroProviderRegistry
 from app.services.macro_calendar import official_calendar_events
 from app.services.market import MarketService
+from app.services.market_candle_refresh import (
+    CandleRefreshUnavailable,
+    PreparedCandleRefresh,
+    apply_candle_refresh,
+    prepare_candle_refresh,
+)
 from app.services.microstructure import (
     TradeSample,
     aggregate_cvd_delta,
@@ -138,6 +145,129 @@ class SyncResult:
     observations: list[IndicatorObservation]
 
 
+# Contract-price derived technical indicators; their only network input is the
+# Gate.io futures contract snapshot (see _cached_contract).
+TECHNICAL_CONTRACT_KEYS = frozenset(
+    {
+        "mark_price",
+        "index_price",
+        "funding_rate",
+        "basis_rate",
+        "price_to_mark_deviation",
+        "price_to_index_deviation",
+        "funding_rate_zscore",
+        "basis_rate_zscore",
+    }
+)
+
+
+class PrefetchGapError(RuntimeError):
+    """A prepared batch is missing a provider input; never fetch under the writer.
+
+    Raised from the strict apply pass when the pre-populated batch cache misses
+    a key. Falling through to the provider would put a network call inside the
+    SQLite writer transaction (AGENTS.md §九.4), so a gap aborts the batch and
+    the caller retries from a fresh lock-free fetch.
+    """
+
+
+class _DeferredDatasetCacheRepository:
+    """Serve reads while buffering computed-dataset-cache writes for replay.
+
+    ``ContractSnapshotService.get_snapshot`` couples its provider fetch with a
+    computed-dataset-cache publication. A lock-free fetch phase must not write,
+    so the publication kwargs are captured here and replayed inside the apply
+    transaction by :meth:`IndicatorMonitoringService.apply_technical_sync`.
+    """
+
+    def __init__(self, inner: MarketRepository) -> None:
+        self._inner = inner
+        self.pending: list[dict] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def upsert_computed_dataset_cache(self, **kwargs: Any) -> None:
+        self.pending.append(kwargs)
+
+
+@dataclass(slots=True)
+class MacroPreparedFetch:
+    """Provider/network outcome for one macro policy, computed without a writer.
+
+    ``kind`` mirrors the ``_sync_macro_definition`` branch that produced it:
+    ``cpi`` (``prepare_yearly_cpi`` payload), ``provider`` (fallback-chain
+    outcome), ``nfp`` (mom-change outcome) or ``local`` (no network needed; the
+    whole branch runs inside the apply transaction).
+    """
+
+    kind: str
+    payload: Any = None
+    health_rows: list[MacroSourceHealth] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class MacroProviderOutcome:
+    """Fetch result for the fallback-chain provider branch.
+
+    ``short_circuit`` marks a still-fresh latest observation (no provider call
+    was needed); ``result is None and not short_circuit`` is the all-sources
+    failed path. ``value_num`` / ``value_json`` already include the transform.
+    """
+
+    short_circuit: bool = False
+    result: Any = None
+    value_num: Decimal | None = None
+    value_json: dict | None = None
+    had_latest_obs: bool = False
+    last_error: Exception | None = None
+    provider_key: str = "unknown"
+
+
+@dataclass(slots=True)
+class NfpFetchOutcome:
+    value: Decimal
+    observation_ts: datetime
+    provider_name: str
+    symbol: str
+
+
+@dataclass(slots=True)
+class PreparedTechnicalSync:
+    """Lock-free fetch batch for :meth:`IndicatorMonitoringService.apply_technical_sync`.
+
+    ``batch`` is the pre-populated ``_technical_batch_cache`` so the apply pass
+    never reaches for a provider again; ``candle_refresh`` entries are published
+    with :func:`apply_candle_refresh` re-checks before any observation write.
+    """
+
+    policies: list[IndicatorMonitoringPolicy]
+    batch: dict[str, dict]
+    candle_refresh: dict[tuple[str, str], PreparedCandleRefresh]
+    market_references: dict[str, tuple[str, str, str | None]]
+    skipped_candle_keys: tuple[tuple[str, str], ...] = ()
+    contract_cache_rows: tuple[dict, ...] = ()
+
+
+@dataclass(slots=True)
+class PreparedPolicySync:
+    policy: IndicatorMonitoringPolicy
+    definition: IndicatorDefinition
+    prepared: MacroPreparedFetch | Any | None = None
+
+
+@dataclass(slots=True)
+class PreparedSyncBatch:
+    """Mixed-category batch for :meth:`apply_due_policies` and friends."""
+
+    items: list[PreparedPolicySync]
+    technical: PreparedTechnicalSync | None
+    healthcheck_rows: list[MacroSourceHealth] = field(default_factory=list)
+    defillama_outcome: Any = None
+    defillama_error: str | None = None
+    due_at: datetime | None = None
+
+
 class IndicatorMonitoringService:
     def __init__(self, repository: MarketRepository) -> None:
         self.repository = repository
@@ -149,6 +279,14 @@ class IndicatorMonitoringService:
         self.macro_provider_registry = MacroProviderRegistry()
         self.onchain_provider_router = OnchainProviderRouter()
         self._technical_batch_cache: dict | None = None
+        # While a lock-free fetch phase is active, provider health rows are
+        # collected here instead of being written; the apply transaction then
+        # flushes them together with the observations.
+        self._pending_health_sink: list[MacroSourceHealth] | None = None
+        # Set in the apply pass of a prepared technical batch: a batch-cache
+        # miss means a prefetch gap and must never fall through to the network
+        # while the writer lock is held.
+        self._batch_cache_strict: bool = False
 
     def _freshness_days_for_frequency(self, definition) -> float:
         freq = (
@@ -308,7 +446,11 @@ class IndicatorMonitoringService:
         return results
 
     async def run_policy(
-        self, policy: IndicatorMonitoringPolicy, trigger_type: str = "manual"
+        self,
+        policy: IndicatorMonitoringPolicy,
+        trigger_type: str = "manual",
+        *,
+        prepared: MacroPreparedFetch | None = None,
     ) -> SyncResult:
         definition = await self.repository.get_indicator_definition(policy.indicator_key)
         if definition is None:
@@ -328,7 +470,9 @@ class IndicatorMonitoringService:
             )
         )
         try:
-            observations = await self._sync_definition(definition, policy, run.run_id)
+            observations = await self._sync_definition(
+                definition, policy, run.run_id, prepared=prepared
+            )
             await self._evaluate_alerts(observations)
             await self.repository.finish_indicator_run(
                 run.run_id,
@@ -385,25 +529,6 @@ class IndicatorMonitoringService:
         )
         results: list[SyncResult] = []
 
-        async def _record_provider_failure(policy, exc) -> None:
-            try:
-                await self._record_macro_source_health(
-                    provider_key="macro_sync",
-                    source_key=policy.indicator_key,
-                    status="error",
-                    message=str(exc),
-                    payload_json={
-                        "indicator_key": policy.indicator_key,
-                        "policy_id": policy.policy_id,
-                    },
-                )
-            except SQLAlchemyError:
-                raise
-            except Exception:
-                logger.warning(
-                    "macro sync health record failed: %s", policy.indicator_key, exc_info=True
-                )
-
         for policy in policies:
             try:
                 # 单任务超时：某个 provider 请求挂起时，任务被强制取消而不是
@@ -425,7 +550,7 @@ class IndicatorMonitoringService:
                 raise
             except Exception as exc:
                 logger.warning("macro sync policy failed: %s", policy.indicator_key, exc_info=True)
-                await _record_provider_failure(policy, exc)
+                await self._record_provider_failure(policy, exc)
         await self._refresh_macro_source_health()
         return results
 
@@ -540,6 +665,537 @@ class IndicatorMonitoringService:
             self._technical_batch_cache = None
         return results
 
+    # ------------------------------------------------------------------
+    # Lock-free fetch / writer-gated apply pairs (告警/结构批模式).
+    #
+    # ``prepare_*`` runs on a read session: provider calls only, with provider
+    # health rows buffered in ``_pending_health_sink``. ``apply_*`` runs inside
+    # the SQLite writer gate (AGENTS.md §九.4) and performs no network I/O:
+    # the strict batch cache raises :class:`PrefetchGapError` instead of ever
+    # falling through to a provider.
+    # ------------------------------------------------------------------
+
+    async def prepare_technical_sync(
+        self,
+        instrument_id: str,
+        timeframe: str | None = None,
+        *,
+        include_microstructure: bool = True,
+    ) -> PreparedTechnicalSync:
+        policies = [
+            policy
+            for policy in await self.repository.list_monitoring_policies(
+                enabled_only=True, instrument_id=instrument_id, category="technical"
+            )
+            if (not timeframe or policy.timeframe in {None, timeframe})
+            and (include_microstructure or policy.indicator_key not in MICROSTRUCTURE_KEYS)
+        ]
+        return await self._prepare_technical_batch(policies)
+
+    async def _prepare_technical_batch(
+        self, policies: list[IndicatorMonitoringPolicy]
+    ) -> PreparedTechnicalSync:
+        """Populate the batch cache outside the writer, in policy order.
+
+        First-wins bucket semantics mirror the sequential inline path: a
+        contract-key policy stores the snapshot-shaped dict, a microstructure
+        policy stores the raw contract dict, and whichever policy touches the
+        ``contract`` bucket first owns the key.
+        """
+        batch: dict[str, dict] = {
+            "candles": {},
+            "futures_ref": {},
+            "contract": {},
+            "trades": {},
+            "contract_stats": {},
+            "order_book": {},
+            "history": {},
+        }
+        candle_refresh: dict[tuple[str, str], PreparedCandleRefresh] = {}
+        skipped_candle_keys: list[tuple[str, str]] = []
+        market_references: dict[str, tuple[str, str, str | None]] = {}
+        contract_rows: list[dict] = []
+        runnable: list[IndicatorMonitoringPolicy] = []
+        for policy in policies:
+            instrument_id = policy.instrument_id or "btc-usdt-perp"
+            timeframe = policy.timeframe or "1h"
+            indicator_key = policy.indicator_key
+            try:
+                if instrument_id not in market_references:
+                    ref = await self._gate_futures_ref(instrument_id)
+                    market_references[instrument_id] = (
+                        ref.product_type,
+                        ref.symbol,
+                        ref.settle,
+                    )
+                    batch["futures_ref"][instrument_id] = ref
+                if indicator_key in TECHNICAL_CONTRACT_KEYS:
+                    await self._prefetch_contract_snapshot(batch, contract_rows, instrument_id)
+                elif indicator_key in MICROSTRUCTURE_KEYS:
+                    await self._prefetch_microstructure(batch, instrument_id, indicator_key)
+                else:
+                    candle_key = (instrument_id, timeframe)
+                    if candle_key not in candle_refresh and candle_key not in skipped_candle_keys:
+                        try:
+                            prepared_candles = await prepare_candle_refresh(
+                                self.repository, instrument_id, timeframe, 240
+                            )
+                        except CandleRefreshUnavailable:
+                            skipped_candle_keys.append(candle_key)
+                        else:
+                            candle_refresh[candle_key] = prepared_candles
+                            batch["candles"][f"{instrument_id}:{timeframe}:240"] = list(
+                                prepared_candles.candles
+                            )
+                    if candle_key in skipped_candle_keys:
+                        # Provider unavailable for this series; skip the
+                        # dependent policy rather than abort the batch.
+                        continue
+            except Exception:
+                logger.warning(
+                    "technical prefetch failed for %s; policy skipped",
+                    policy.indicator_key,
+                    exc_info=True,
+                )
+                continue
+            runnable.append(policy)
+        return PreparedTechnicalSync(
+            policies=runnable,
+            batch=batch,
+            candle_refresh=candle_refresh,
+            market_references=market_references,
+            skipped_candle_keys=tuple(skipped_candle_keys),
+            contract_cache_rows=tuple(contract_rows),
+        )
+
+    async def _prefetch_contract_snapshot(
+        self, batch: dict[str, dict], captured: list[dict], instrument_id: str
+    ) -> None:
+        ref = batch["futures_ref"][instrument_id]
+        settle = ref.settle or settings.gateio_default_settle
+        key = f"{settle}:{ref.symbol}"
+        if key in batch["contract"]:
+            return
+        # The snapshot service couples its fetch with a computed-dataset-cache
+        # publication; the proxy defers that write for the apply transaction.
+        proxy = _DeferredDatasetCacheRepository(self.repository)
+        snapshot = await ContractSnapshotService(
+            proxy, market_service=self.market_service
+        ).get_snapshot(instrument_id, force=True)
+        captured.extend(proxy.pending)
+        batch["contract"][key] = {
+            "mark_price": snapshot.get("mark_price"),
+            "index_price": snapshot.get("index_price"),
+            "last_price": snapshot.get("last_price"),
+            "funding_rate": snapshot.get("funding_rate"),
+        }
+
+    async def _prefetch_microstructure(
+        self, batch: dict[str, dict], instrument_id: str, indicator_key: str
+    ) -> None:
+        ref = batch["futures_ref"][instrument_id]
+        settle = ref.settle or settings.gateio_default_settle
+        contract_key = f"{settle}:{ref.symbol}"
+        if contract_key not in batch["contract"]:
+            batch["contract"][
+                contract_key
+            ] = await self.market_service.gate_client.get_futures_contract(
+                settle,
+                ref.symbol,
+            )
+        if indicator_key == "cvd_delta":
+            trades_key = f"{settle}:{ref.symbol}:100"
+            if trades_key not in batch["trades"]:
+                batch["trades"][
+                    trades_key
+                ] = await self.market_service.gate_client.list_futures_trades(
+                    settle=settle,
+                    contract=ref.symbol,
+                    limit=100,
+                )
+        elif indicator_key == "open_interest_notional":
+            stats_key = f"{settle}:{ref.symbol}:5m:2"
+            if stats_key not in batch["contract_stats"]:
+                batch["contract_stats"][
+                    stats_key
+                ] = await self.market_service.gate_client.get_futures_contract_stats(
+                    settle=settle,
+                    contract=ref.symbol,
+                    interval="5m",
+                    limit=2,
+                )
+        else:
+            book_key = f"{settle}:{ref.symbol}:50"
+            if book_key not in batch["order_book"]:
+                batch["order_book"][
+                    book_key
+                ] = await self.market_service.gate_client.get_futures_order_book(
+                    settle=settle,
+                    contract=ref.symbol,
+                    limit=50,
+                    with_id=True,
+                )
+
+    async def apply_technical_sync(
+        self,
+        prepared: PreparedTechnicalSync,
+        *,
+        trigger_type: str = "manual",
+        schedule_due_at: datetime | None = None,
+    ) -> list[SyncResult]:
+        """Publish a prepared technical batch under the writer gate; no network."""
+        for instrument_id, identity in prepared.market_references.items():
+            try:
+                ref = await self._gate_futures_ref(instrument_id)
+            except SQLAlchemyError:
+                raise
+            except Exception as error:
+                raise CandleRefreshUnavailable("instrument_mapping_changed") from error
+            if (ref.product_type, ref.symbol, ref.settle) != identity:
+                raise CandleRefreshUnavailable("instrument_mapping_changed")
+        # Candle publication re-checks identity and values before any write.
+        for candle_key, refresh in prepared.candle_refresh.items():
+            persisted = tuple(await apply_candle_refresh(self.repository, refresh))
+            prepared.batch["candles"][f"{candle_key[0]}:{candle_key[1]}:240"] = list(persisted)
+        # Replay the computed-dataset-cache publications captured at fetch time.
+        for row in prepared.contract_cache_rows:
+            await self.repository.upsert_computed_dataset_cache(**row)
+        previous_cache = self._technical_batch_cache
+        previous_strict = self._batch_cache_strict
+        self._technical_batch_cache = prepared.batch
+        self._batch_cache_strict = True
+        try:
+            results: list[SyncResult] = []
+            for policy in prepared.policies:
+                try:
+                    results.append(await self.run_policy(policy, trigger_type=trigger_type))
+                finally:
+                    if schedule_due_at is not None:
+                        await self.repository.update_monitoring_policy_schedule(
+                            policy.policy_id,
+                            last_run_at=schedule_due_at,
+                            next_run_at=self._next_run(policy, schedule_due_at),
+                        )
+            return results
+        finally:
+            self._technical_batch_cache = previous_cache
+            self._batch_cache_strict = previous_strict
+
+    async def _prepare_macro_definition(
+        self,
+        definition: IndicatorDefinition,
+        policy: IndicatorMonitoringPolicy,
+    ) -> MacroPreparedFetch:
+        """Mirror ``_sync_macro_definition``'s branch selection; fetch only."""
+        from app.services.macro.cpi import CPI_YEARLY_SOURCES, prepare_yearly_cpi
+
+        if definition.indicator_key in CPI_YEARLY_SOURCES:
+            latest = await self.repository.latest_observation(definition.indicator_key)
+            payload = await prepare_yearly_cpi(
+                self.macro_provider_registry,
+                definition.indicator_key,
+                now=datetime.now(UTC),
+                minimum_period=latest.observation_ts
+                if latest and latest.value_num is not None
+                else None,
+            )
+            return MacroPreparedFetch(kind="cpi", payload=payload)
+        indicator_key = canonical_macro_key(definition.indicator_key)
+        source_provider = canonical_provider_key(definition.source_provider)
+        provider = self.macro_provider_registry.resolve(
+            source_provider=source_provider,
+            source_kind=definition.source_kind,
+        )
+        if (
+            provider is not None
+            and provider.supports(definition.source_provider, definition.source_kind)
+            and not (hasattr(policy, "mode") and policy.mode == "calendar_release")
+        ):
+            symbol = str(definition.calc_params_json.get("external_symbol"))
+            latest_obs = await self.repository.latest_observation(indicator_key)
+            freshness_days = self._freshness_days_for_frequency(definition)
+            if (
+                latest_obs is not None
+                and fresh_in_window(latest_obs, freshness_days)
+                and latest_obs.signal_state not in {"source_error", "pending_release"}
+            ):
+                return MacroPreparedFetch(
+                    kind="provider",
+                    payload=MacroProviderOutcome(short_circuit=True, had_latest_obs=True),
+                )
+            outcome = await self._fetch_provider_outcome(
+                definition,
+                indicator_key,
+                symbol,
+                source_provider,
+                provider,
+                freshness_days,
+                latest_obs=latest_obs,
+            )
+            return MacroPreparedFetch(kind="provider", payload=outcome)
+        if indicator_key == "us_nfp":
+            return MacroPreparedFetch(kind="nfp", payload=await self._fetch_nfp_outcome(definition))
+        return MacroPreparedFetch(kind="local")
+
+    async def _prepare_onchain_definition(
+        self, definition: IndicatorDefinition
+    ) -> MacroPreparedFetch | None:
+        """Fetch the on-chain metric; local (degraded/demo) branches need none."""
+        if definition.source_provider == "defillama":
+            result = await self.onchain_provider_router.fetch_metric(definition.indicator_key)
+            return MacroPreparedFetch(kind="defillama", payload=result)
+        return None
+
+    async def prepare_macro_sync(self) -> PreparedSyncBatch:
+        """Fetch every enabled macro policy without a writer; health rows buffer."""
+        policies = await self.repository.list_monitoring_policies(
+            enabled_only=True, category="macro"
+        )
+        sink: list[MacroSourceHealth] = []
+        previous_sink = self._pending_health_sink
+        self._pending_health_sink = sink
+        items: list[PreparedPolicySync] = []
+        try:
+            for policy in policies:
+                try:
+                    definition = await self.repository.get_indicator_definition(
+                        policy.indicator_key
+                    )
+                    if definition is None:
+                        raise ValueError(f"unknown indicator: {policy.indicator_key}")
+                    prepared_fetch = await asyncio.wait_for(
+                        self._prepare_macro_definition(definition, policy),
+                        timeout=settings.macro_sync_task_timeout_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning("macro sync policy timed out: %s", policy.indicator_key)
+                    raise
+                except SQLAlchemyError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "macro sync policy failed: %s", policy.indicator_key, exc_info=True
+                    )
+                    await self._record_provider_failure(policy, exc)
+                    continue
+                items.append(
+                    PreparedPolicySync(
+                        policy=policy, definition=definition, prepared=prepared_fetch
+                    )
+                )
+            await self._refresh_macro_source_health()
+        finally:
+            self._pending_health_sink = previous_sink
+        return PreparedSyncBatch(items=items, technical=None, healthcheck_rows=sink)
+
+    async def apply_macro_sync(self, batch: PreparedSyncBatch) -> list[SyncResult]:
+        """Commit a prepared macro batch under the writer gate; no network."""
+        await self._flush_health_rows(batch.healthcheck_rows)
+        results: list[SyncResult] = []
+        for item in batch.items:
+            try:
+                result = await self.run_policy(
+                    item.policy, trigger_type="manual", prepared=item.prepared
+                )
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "macro sync policy failed: %s", item.policy.indicator_key, exc_info=True
+                )
+                await self._record_provider_failure(item.policy, exc)
+                continue
+            results.append(result)
+            logger.info(
+                "macro sync policy complete: %s rows=%s",
+                item.policy.indicator_key,
+                result.rows_written,
+            )
+        return results
+
+    async def prepare_onchain_sync(self) -> PreparedSyncBatch:
+        """Collect DefiLlama and the legacy on-chain policies without a writer."""
+        from app.services.onchain.policy_adapter import collect_via_router
+
+        sink: list[MacroSourceHealth] = []
+        previous_sink = self._pending_health_sink
+        self._pending_health_sink = sink
+        items: list[PreparedPolicySync] = []
+        outcome = None
+        error: str | None = None
+        try:
+            for policy in await self.repository.list_monitoring_policies(
+                enabled_only=True, category="onchain"
+            ):
+                definition = await self.repository.get_indicator_definition(policy.indicator_key)
+                if definition is None:
+                    raise ValueError(f"unknown indicator: {policy.indicator_key}")
+                items.append(
+                    PreparedPolicySync(
+                        policy=policy,
+                        definition=definition,
+                        prepared=await self._prepare_onchain_definition(definition),
+                    )
+                )
+            try:
+                outcome = await collect_via_router(self.onchain_provider_router)
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - defensive guard, see AGENTS.md §六
+                logger.warning("defillama policy adapter failed: %s", exc, exc_info=True)
+                error = str(exc)
+        finally:
+            self._pending_health_sink = previous_sink
+        return PreparedSyncBatch(
+            items=items,
+            technical=None,
+            healthcheck_rows=sink,
+            defillama_outcome=outcome,
+            defillama_error=error,
+        )
+
+    async def apply_onchain_sync(self, batch: PreparedSyncBatch) -> list[SyncResult]:
+        """Commit a prepared on-chain batch under the writer gate; no network."""
+        from app.services.onchain.policy_adapter import (
+            ensure_defillama_definitions,
+            persist_drafts,
+        )
+
+        await self._flush_health_rows(batch.healthcheck_rows)
+        results: list[SyncResult] = []
+        error_text = batch.defillama_error
+        outcome = batch.defillama_outcome
+        if error_text is None and outcome is not None:
+            try:
+                await ensure_defillama_definitions(self.repository)
+                written = await persist_drafts(self.repository, outcome.drafts)
+                meta_obs = [
+                    IndicatorObservation(
+                        observation_id=f"sync-meta-{__import__('uuid').uuid4().hex[:8]}",
+                        dedupe_key=f"__onchain_defillama__|{outcome.meta['fetched_at']}",
+                        indicator_key="defi_total_tvl",
+                        category="onchain",
+                        observation_ts=datetime.now(UTC),
+                        value_num=None,
+                        value_json={
+                            "meta": True,
+                            "status": outcome.meta["status"],
+                            "missing_keys": outcome.meta["missing_keys"],
+                            "warnings": outcome.meta["warnings"],
+                            "written": written,
+                        },
+                        source_provider="defillama",
+                        source_ref="defillama:__sync_meta__",
+                        source_granularity="daily",
+                        quality_score=Decimal("100"),
+                    )
+                ]
+                results.append(
+                    SyncResult(
+                        run_id=f"defillama-{outcome.meta['fetched_at']}",
+                        indicator_key="__onchain_defillama__",
+                        rows_written=written,
+                        observations=meta_obs,
+                    )
+                )
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - defensive guard, see AGENTS.md §六
+                logger.warning("defillama policy adapter failed: %s", exc, exc_info=True)
+                error_text = str(exc)
+        if error_text is not None:
+            results.append(
+                SyncResult(
+                    run_id=f"defillama-error-{datetime.now(UTC).isoformat()}",
+                    indicator_key="__onchain_defillama__",
+                    rows_written=0,
+                    observations=[
+                        IndicatorObservation(
+                            observation_id=f"sync-meta-{__import__('uuid').uuid4().hex[:8]}",
+                            dedupe_key="__onchain_defillama__|error",
+                            indicator_key="defi_total_tvl",
+                            category="onchain",
+                            observation_ts=datetime.now(UTC),
+                            value_num=None,
+                            value_json={"meta": True, "error": error_text},
+                            source_provider="defillama",
+                            source_ref="defillama:__sync_error__",
+                            source_granularity="daily",
+                            quality_score=Decimal("0"),
+                        )
+                    ],
+                )
+            )
+        # Legacy path: still run any registered monitoring policies for parity.
+        for item in batch.items:
+            results.append(
+                await self.run_policy(item.policy, trigger_type="manual", prepared=item.prepared)
+            )
+        return results
+
+    async def prepare_due_policies(self, as_of: datetime | None = None) -> PreparedSyncBatch:
+        """Lock-free fetch for every due policy, grouped per category."""
+        now = as_of or datetime.now(timezone.utc)
+        policies = await self.repository.list_monitoring_policies(
+            enabled_only=True, due_only=True, as_of=now
+        )
+        sink: list[MacroSourceHealth] = []
+        previous_sink = self._pending_health_sink
+        self._pending_health_sink = sink
+        items: list[PreparedPolicySync] = []
+        technical_policies: list[IndicatorMonitoringPolicy] = []
+        try:
+            for policy in policies:
+                definition = await self.repository.get_indicator_definition(policy.indicator_key)
+                if definition is None:
+                    raise ValueError(f"unknown indicator: {policy.indicator_key}")
+                if definition.category == "technical":
+                    technical_policies.append(policy)
+                    continue
+                if definition.category == "macro":
+                    prepared_fetch = await self._prepare_macro_definition(definition, policy)
+                else:
+                    prepared_fetch = await self._prepare_onchain_definition(definition)
+                items.append(
+                    PreparedPolicySync(
+                        policy=policy, definition=definition, prepared=prepared_fetch
+                    )
+                )
+        finally:
+            self._pending_health_sink = previous_sink
+        technical = (
+            await self._prepare_technical_batch(technical_policies) if technical_policies else None
+        )
+        return PreparedSyncBatch(
+            items=items, technical=technical, healthcheck_rows=sink, due_at=now
+        )
+
+    async def apply_due_policies(self, batch: PreparedSyncBatch) -> list[SyncResult]:
+        """Commit a prepared due-policy batch under the writer gate; no network."""
+        now = batch.due_at or datetime.now(timezone.utc)
+        await self._flush_health_rows(batch.healthcheck_rows)
+        results: list[SyncResult] = []
+        for item in batch.items:
+            try:
+                results.append(
+                    await self.run_policy(
+                        item.policy, trigger_type="scheduler", prepared=item.prepared
+                    )
+                )
+            finally:
+                await self.repository.update_monitoring_policy_schedule(
+                    item.policy.policy_id,
+                    last_run_at=now,
+                    next_run_at=self._next_run(item.policy, now),
+                )
+        if batch.technical is not None:
+            results.extend(
+                await self.apply_technical_sync(
+                    batch.technical, trigger_type="scheduler", schedule_due_at=now
+                )
+            )
+        return results
+
     def _batch_bucket(self, bucket: str) -> dict:
         if self._technical_batch_cache is None:
             return {}
@@ -559,6 +1215,7 @@ class IndicatorMonitoringService:
         key = f"{settle}:{ref.symbol}"
         bucket = self._batch_bucket("contract")
         if key not in bucket:
+            self._require_prefetched("contract", key)
             snapshot = await self.contract_snapshot_service.get_snapshot(instrument_id, force=True)
             bucket[key] = {
                 "mark_price": snapshot.get("mark_price"),
@@ -572,6 +1229,7 @@ class IndicatorMonitoringService:
         key = f"{instrument_id}:{timeframe}:{limit}"
         bucket = self._batch_bucket("candles")
         if key not in bucket:
+            self._require_prefetched("candles", key)
             bucket[key] = await self.market_service.sync_candles_from_provider(
                 instrument_id=instrument_id,
                 timeframe=timeframe,
@@ -579,6 +1237,15 @@ class IndicatorMonitoringService:
                 persist=True,
             )
         return bucket[key]
+
+    def _require_prefetched(self, bucket: str, key: str) -> None:
+        """Guard provider fallback while a prepared batch is being applied.
+
+        The strict apply pass runs under the SQLite writer gate; a cache miss
+        there is a prefetch gap and must never fall through to the network.
+        """
+        if self._batch_cache_strict:
+            raise PrefetchGapError(f"{bucket}:{key}")
 
     async def ensure_macro_calendar(self) -> None:
         """Seed verified publication dates only; past dates do not imply release.
@@ -599,12 +1266,14 @@ class IndicatorMonitoringService:
         definition: IndicatorDefinition,
         policy: IndicatorMonitoringPolicy,
         run_id: str,
+        *,
+        prepared: MacroPreparedFetch | None = None,
     ) -> list[IndicatorObservation]:
         if definition.category == "technical":
             return await self._sync_technical_definition(definition, policy, run_id)
         if definition.category == "macro":
-            return await self._sync_macro_definition(definition, policy, run_id)
-        return await self._sync_onchain_definition(definition, policy, run_id)
+            return await self._sync_macro_definition(definition, policy, run_id, prepared=prepared)
+        return await self._sync_onchain_definition(definition, policy, run_id, prepared=prepared)
 
     async def _sync_technical_definition(
         self,
@@ -836,6 +1505,7 @@ class IndicatorMonitoringService:
         contract_bucket = self._batch_bucket("contract")
         contract_key = f"{settle}:{ref.symbol}"
         if contract_key not in contract_bucket:
+            self._require_prefetched("contract", contract_key)
             contract_bucket[
                 contract_key
             ] = await self.market_service.gate_client.get_futures_contract(
@@ -852,6 +1522,7 @@ class IndicatorMonitoringService:
             trades_bucket = self._batch_bucket("trades")
             trades_key = f"{settle}:{ref.symbol}:100"
             if trades_key not in trades_bucket:
+                self._require_prefetched("trades", trades_key)
                 trades_bucket[
                     trades_key
                 ] = await self.market_service.gate_client.list_futures_trades(
@@ -892,6 +1563,7 @@ class IndicatorMonitoringService:
             stats_bucket = self._batch_bucket("contract_stats")
             stats_key = f"{settle}:{ref.symbol}:5m:2"
             if stats_key not in stats_bucket:
+                self._require_prefetched("contract_stats", stats_key)
                 stats_bucket[
                     stats_key
                 ] = await self.market_service.gate_client.get_futures_contract_stats(
@@ -934,6 +1606,7 @@ class IndicatorMonitoringService:
             book_bucket = self._batch_bucket("order_book")
             book_key = f"{settle}:{ref.symbol}:50"
             if book_key not in book_bucket:
+                self._require_prefetched("order_book", book_key)
                 book_bucket[
                     book_key
                 ] = await self.market_service.gate_client.get_futures_order_book(
@@ -994,17 +1667,145 @@ class IndicatorMonitoringService:
             raise ValueError(f"instrument is not a Gate.io futures contract: {instrument_id}")
         return ref
 
+    async def _fetch_provider_outcome(
+        self,
+        definition: IndicatorDefinition,
+        indicator_key: str,
+        symbol: str,
+        source_provider: str,
+        provider,
+        freshness_days: float,
+        *,
+        latest_obs: Any | None = None,
+    ) -> MacroProviderOutcome:
+        """Walk the fallback chain and apply the transform; no writer work here.
+
+        Shared by the legacy inline path and the lock-free prepare phase.
+        Provider health rows pass through ``_record_macro_source_health``, which
+        buffers them while a fetch phase is active so no write happens before
+        the apply transaction.
+        """
+        symbol_fallback = self._get_fallback_symbols(
+            indicator_key,
+            symbol,
+            source_provider,
+        )
+        result = None
+        result_provider = None
+        stale_result = None
+        last_error = None
+        for index, sym in enumerate(symbol_fallback):
+            try:
+                resolved_provider = (
+                    provider
+                    if sym == symbol
+                    else self.macro_provider_registry.resolve(
+                        source_provider=self._provider_for_fallback(indicator_key, sym),
+                        source_kind="raw_series",
+                    )
+                )
+                if resolved_provider is None:
+                    continue
+                fetch_started_at = time_module.perf_counter()
+                try:
+                    result = await resolved_provider.fetch_latest(sym)
+                    result_provider = resolved_provider
+                    if not fresh_in_window(result, freshness_days):
+                        stale_result = result
+                        await self._record_macro_source_health(
+                            provider_key=resolved_provider.provider_key,
+                            source_key=sym,
+                            status="stale",
+                            message="latest observation is outside freshness window",
+                            latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
+                            payload_json={"indicator_key": indicator_key},
+                        )
+                        if index < len(symbol_fallback) - 1:
+                            result = None
+                            continue
+                    await self._record_macro_source_health(
+                        provider_key=resolved_provider.provider_key,
+                        source_key=sym,
+                        status="live",
+                        message=None,
+                        latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
+                        payload_json={"indicator_key": indicator_key},
+                    )
+                    break
+                except NotImplementedError as exc:
+                    # 2026-07-23: provider is registered but the
+                    # data path is not implemented. Distinct from
+                    # stale (which means data is old/may recover).
+                    await self._record_macro_source_health(
+                        provider_key=resolved_provider.provider_key,
+                        source_key=sym,
+                        status="not_implemented",
+                        message=str(exc),
+                        latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
+                        payload_json={"indicator_key": indicator_key, "reason": "stub"},
+                    )
+                    last_error = exc
+                    continue
+                except SQLAlchemyError:
+                    raise
+                except Exception as exc:
+                    await self._record_macro_source_health(
+                        provider_key=resolved_provider.provider_key,
+                        source_key=sym,
+                        status="stale",
+                        message=str(exc),
+                        latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
+                        payload_json={"indicator_key": indicator_key},
+                    )
+                    last_error = exc
+                    continue
+            except SQLAlchemyError:
+                raise
+            except Exception:
+                continue
+
+        if result is None and stale_result is not None:
+            result = stale_result
+
+        if result is None:
+            return MacroProviderOutcome(
+                short_circuit=False,
+                result=None,
+                had_latest_obs=latest_obs is not None,
+                last_error=last_error,
+                provider_key=getattr(provider, "provider_key", "unknown"),
+            )
+        value_num, value_json = await self._transform_macro_result(
+            definition,
+            result,
+            result_provider,
+        )
+        return MacroProviderOutcome(
+            short_circuit=False,
+            result=result,
+            value_num=value_num,
+            value_json=value_json,
+            had_latest_obs=latest_obs is not None,
+            last_error=last_error,
+            provider_key=getattr(result_provider, "provider_key", "unknown"),
+        )
+
     async def _sync_macro_definition(
         self,
         definition: IndicatorDefinition,
         policy: IndicatorMonitoringPolicy,
         run_id: str,
+        *,
+        prepared: MacroPreparedFetch | None = None,
     ) -> list[IndicatorObservation]:
         # Check the actual definition, not its scoring alias: cpi_mom shares
         # an old scoring alias with us_cpi_yoy but remains a different metric.
         from app.services.macro.cpi import CPI_YEARLY_SOURCES
 
         if definition.indicator_key in CPI_YEARLY_SOURCES:
+            if prepared is not None and prepared.kind == "cpi":
+                # Lock-free fetch already produced the yearly reading chain.
+                return await self.publish_cpi_yearly(definition, run_id, prepared.payload)
             return await self._sync_cpi_yearly_definition(definition, run_id)
         indicator_key = canonical_macro_key(definition.indicator_key)
         source_provider = canonical_provider_key(definition.source_provider)
@@ -1026,96 +1827,23 @@ class IndicatorMonitoringService:
                 and latest_obs.signal_state not in {"source_error", "pending_release"}
             ):
                 return [latest_obs]
-            symbol_fallback = self._get_fallback_symbols(
-                indicator_key,
-                symbol,
-                source_provider,
-            )
-            result = None
-            result_provider = None
-            stale_result = None
-            last_error = None
-            for index, sym in enumerate(symbol_fallback):
-                try:
-                    resolved_provider = (
-                        provider
-                        if sym == symbol
-                        else self.macro_provider_registry.resolve(
-                            source_provider=self._provider_for_fallback(indicator_key, sym),
-                            source_kind="raw_series",
-                        )
-                    )
-                    if resolved_provider is None:
-                        continue
-                    fetch_started_at = time_module.perf_counter()
-                    try:
-                        result = await resolved_provider.fetch_latest(sym)
-                        result_provider = resolved_provider
-                        if not fresh_in_window(result, freshness_days):
-                            stale_result = result
-                            await self._record_macro_source_health(
-                                provider_key=resolved_provider.provider_key,
-                                source_key=sym,
-                                status="stale",
-                                message="latest observation is outside freshness window",
-                                latency_ms=int(
-                                    (time_module.perf_counter() - fetch_started_at) * 1000
-                                ),
-                                payload_json={"indicator_key": indicator_key},
-                            )
-                            if index < len(symbol_fallback) - 1:
-                                result = None
-                                continue
-                        await self._record_macro_source_health(
-                            provider_key=resolved_provider.provider_key,
-                            source_key=sym,
-                            status="live",
-                            message=None,
-                            latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
-                            payload_json={"indicator_key": indicator_key},
-                        )
-                        break
-                    except NotImplementedError as exc:
-                        # 2026-07-23: provider is registered but the
-                        # data path is not implemented. Distinct from
-                        # stale (which means data is old/may recover).
-                        await self._record_macro_source_health(
-                            provider_key=resolved_provider.provider_key,
-                            source_key=sym,
-                            status="not_implemented",
-                            message=str(exc),
-                            latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
-                            payload_json={"indicator_key": indicator_key, "reason": "stub"},
-                        )
-                        last_error = exc
-                        continue
-                    except SQLAlchemyError:
-                        raise
-                    except Exception as exc:
-                        await self._record_macro_source_health(
-                            provider_key=resolved_provider.provider_key,
-                            source_key=sym,
-                            status="stale",
-                            message=str(exc),
-                            latency_ms=int((time_module.perf_counter() - fetch_started_at) * 1000),
-                            payload_json={"indicator_key": indicator_key},
-                        )
-                        last_error = exc
-                        continue
-                except SQLAlchemyError:
-                    raise
-                except Exception:
-                    continue
-
-            if result is None and stale_result is not None:
-                result = stale_result
+            if prepared is not None and prepared.kind == "provider":
+                # Lock-free fetch already walked the fallback chain.
+                outcome = prepared.payload
+            else:
+                outcome = await self._fetch_provider_outcome(
+                    definition,
+                    indicator_key,
+                    symbol,
+                    source_provider,
+                    provider,
+                    freshness_days,
+                    latest_obs=latest_obs,
+                )
+            result = outcome.result
 
             if result is not None:
-                value_num, value_json = await self._transform_macro_result(
-                    definition,
-                    result,
-                    result_provider,
-                )
+                value_num, value_json = outcome.value_num, outcome.value_json
                 country_code = "global" if indicator_key in {"dollar_index", "gold"} else "US"
                 obs = await self._persist_observation(
                     definition=definition,
@@ -1146,7 +1874,9 @@ class IndicatorMonitoringService:
                 observation_ts=datetime.now(timezone.utc),
                 value_text="unavailable",
                 value_json={
-                    "error": str(last_error)[:200] if last_error else "all sources failed",
+                    "error": str(outcome.last_error)[:200]
+                    if outcome.last_error
+                    else "all sources failed",
                     "source": "fallback_chain",
                 },
                 signal_state="source_error",
@@ -1223,7 +1953,17 @@ class IndicatorMonitoringService:
             return [obs]
 
         if indicator_key == "us_nfp":
-            refreshed = await self._sync_nfp_release_definition(definition, run_id)
+            if prepared is not None and prepared.kind == "nfp":
+                # The lock-free fetch already resolved the mom-change series;
+                # a None payload means every source failed, so fall through to
+                # the calendar-release path exactly like a failed inline fetch.
+                refreshed = (
+                    await self._publish_nfp_outcome(definition, run_id, prepared.payload)
+                    if prepared.payload is not None
+                    else []
+                )
+            else:
+                refreshed = await self._sync_nfp_release_definition(definition, run_id)
             if refreshed:
                 return refreshed
 
@@ -1341,11 +2081,12 @@ class IndicatorMonitoringService:
         )
         return [await self.repository.append_cpi_observation(observation)]
 
-    async def _sync_nfp_release_definition(
-        self,
-        definition: IndicatorDefinition,
-        run_id: str,
-    ) -> list[IndicatorObservation]:
+    async def _fetch_nfp_outcome(self, definition: IndicatorDefinition) -> NfpFetchOutcome | None:
+        """Fetch the NFP mom-change series without any writer work.
+
+        Health rows are buffered while a fetch phase is active; the caller
+        persists the observation (and nothing else) inside its transaction.
+        """
         symbol = str((definition.calc_params_json or {}).get("external_symbol") or "")
         source_provider = canonical_provider_key(definition.source_provider)
         symbols = self._get_fallback_symbols("us_nfp", symbol, source_provider)
@@ -1387,30 +2128,12 @@ class IndicatorMonitoringService:
                         "transform": "mom_change",
                     },
                 )
-                # A revised monthly series delta is a genuine observation,
-                # not the original release print or its announcement time.
-                # Keep it in observations; calendar values require independent
-                # publication evidence and must not inherit a guessed date.
-                obs = await self._persist_observation(
-                    definition=definition,
-                    run_id=run_id,
-                    country_code="US",
-                    timeframe="event",
+                return NfpFetchOutcome(
+                    value=value,
                     observation_ts=observation_ts,
-                    value_num=value,
-                    value_json={
-                        "actual": str(value),
-                        "release_key": "us_nfp",
-                        "transform": "mom_change",
-                        "source_symbol": sym,
-                        "policy_link": "NFP affects Fed rate-cut/hike expectations",
-                    },
-                    signal_state=self._macro_state("us_nfp", value),
-                    source_provider=provider_name,
-                    source_ref=f"{provider_name}:{sym}",
-                    source_granularity="1mo",
+                    provider_name=provider_name,
+                    symbol=sym,
                 )
-                return [obs]
             except SQLAlchemyError:
                 raise
             except Exception as exc:
@@ -1425,7 +2148,48 @@ class IndicatorMonitoringService:
                 )
                 continue
         logger.warning("NFP release sync failed: %s", last_error)
-        return []
+        return None
+
+    async def _publish_nfp_outcome(
+        self,
+        definition: IndicatorDefinition,
+        run_id: str,
+        outcome: NfpFetchOutcome,
+    ) -> list[IndicatorObservation]:
+        # A revised monthly series delta is a genuine observation,
+        # not the original release print or its announcement time.
+        # Keep it in observations; calendar values require independent
+        # publication evidence and must not inherit a guessed date.
+        obs = await self._persist_observation(
+            definition=definition,
+            run_id=run_id,
+            country_code="US",
+            timeframe="event",
+            observation_ts=outcome.observation_ts,
+            value_num=outcome.value,
+            value_json={
+                "actual": str(outcome.value),
+                "release_key": "us_nfp",
+                "transform": "mom_change",
+                "source_symbol": outcome.symbol,
+                "policy_link": "NFP affects Fed rate-cut/hike expectations",
+            },
+            signal_state=self._macro_state("us_nfp", outcome.value),
+            source_provider=outcome.provider_name,
+            source_ref=f"{outcome.provider_name}:{outcome.symbol}",
+            source_granularity="1mo",
+        )
+        return [obs]
+
+    async def _sync_nfp_release_definition(
+        self,
+        definition: IndicatorDefinition,
+        run_id: str,
+    ) -> list[IndicatorObservation]:
+        outcome = await self._fetch_nfp_outcome(definition)
+        if outcome is None:
+            return []
+        return await self._publish_nfp_outcome(definition, run_id, outcome)
 
     async def _transform_macro_result(self, definition, result, provider):
         transform = str((definition.calc_params_json or {}).get("transform") or "")
@@ -1482,20 +2246,45 @@ class IndicatorMonitoringService:
         payload_json: dict | None = None,
     ) -> None:
         now = datetime.now(timezone.utc)
-        await self.repository.upsert_macro_source_health(
-            MacroSourceHealth(
-                provider_key=provider_key,
-                source_key=source_key,
-                status=status,
-                message=message,
-                last_success_at=now if status in {"live", "healthy"} else None,
-                last_failure_at=now
-                if status in {"stale", "error", "pending"} and message
-                else None,
-                latency_ms=latency_ms,
-                payload_json=payload_json or {},
-            )
+        row = MacroSourceHealth(
+            provider_key=provider_key,
+            source_key=source_key,
+            status=status,
+            message=message,
+            last_success_at=now if status in {"live", "healthy"} else None,
+            last_failure_at=now if status in {"stale", "error", "pending"} and message else None,
+            latency_ms=latency_ms,
+            payload_json=payload_json or {},
         )
+        if self._pending_health_sink is not None:
+            # Lock-free fetch phase: buffer instead of writing; the apply
+            # transaction flushes these rows together with the observations.
+            self._pending_health_sink.append(row)
+            return
+        await self.repository.upsert_macro_source_health(row)
+
+    async def _record_provider_failure(self, policy, exc) -> None:
+        try:
+            await self._record_macro_source_health(
+                provider_key="macro_sync",
+                source_key=policy.indicator_key,
+                status="error",
+                message=str(exc),
+                payload_json={
+                    "indicator_key": policy.indicator_key,
+                    "policy_id": policy.policy_id,
+                },
+            )
+        except SQLAlchemyError:
+            raise
+        except Exception:
+            logger.warning(
+                "macro sync health record failed: %s", policy.indicator_key, exc_info=True
+            )
+
+    async def _flush_health_rows(self, rows: list[MacroSourceHealth]) -> None:
+        for row in rows:
+            await self.repository.upsert_macro_source_health(row)
 
     async def _refresh_macro_source_health(self) -> None:
         for provider in self.macro_provider_registry.providers():
@@ -1512,11 +2301,17 @@ class IndicatorMonitoringService:
         definition: IndicatorDefinition,
         policy: IndicatorMonitoringPolicy,
         run_id: str,
+        *,
+        prepared: MacroPreparedFetch | None = None,
     ) -> list[IndicatorObservation]:
         now = datetime.now(timezone.utc)
         asset_code = policy.asset_code or (definition.supported_assets_json or ["BTC"])[0]
         if definition.source_provider == "defillama":
-            result = await self.onchain_provider_router.fetch_metric(definition.indicator_key)
+            if prepared is not None and prepared.kind == "defillama":
+                # Lock-free fetch already collected the metric.
+                result = prepared.payload
+            else:
+                result = await self.onchain_provider_router.fetch_metric(definition.indicator_key)
             raw_value = result.get("value")
             value = Decimal(str(raw_value)) if raw_value is not None else None
             if value is None:

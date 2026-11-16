@@ -182,7 +182,10 @@ def build_gold_decisions(
     *,
     quote_age_seconds: int | None,
     quote_bar_current: bool = False,
-    drawdown_60d: Decimal | None,
+    # 60 日回撤是无量纲比率（app/core/float_caliber.py 登记项）：来源
+    # xaut_market_state 以 float 出口，与 policy.drawdown_threshold（Decimal）
+    # 的比较按 Python 精确值语义（Decimal<float 比较可行），不引入 float 往返。
+    drawdown_60d: Decimal | float | None,
     confirmations_passed: int,
     liquidity_shock: bool | None,
     executed_today: bool,

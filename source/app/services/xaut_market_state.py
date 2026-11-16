@@ -1,11 +1,22 @@
+"""XAUT 代理市场状态（黄金工作台行情/技术统计来源）。
+
+float 口径（T3 清偿，见 app/core/float_caliber.py）：价格与数量（close/high/
+low/volume、sma、price/xaut_price/sma_50/sma_200 输出）一律 Decimal 承载，
+不再经 float 往返；无量纲比率（ret/drawdown/natr/volume_zscore/*_pct）在
+Decimal 内完成价格运算后一次性转 float 出口（登记项）。下游 gold_direction
+的 _num() 消费与 gold_workbench 的 drawdown 阈值比较均按 Python 精确值语义
+（Decimal<float 比较可行）。
+"""
+
 from __future__ import annotations
 
 # ruff: noqa: E501
-import math
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from statistics import mean, pstdev
 from typing import Any
 
+from app.core.decimal_utils import DECIMAL_ZERO, D
 from app.core.timeframes import normalize_timeframe_for_cache, normalize_timeframe_for_provider
 from app.repositories.market_repository import MarketRepository
 from app.services.market import MarketService
@@ -14,24 +25,30 @@ XAUT_INSTRUMENT_ID = "xaut-usdt-perp"
 XAUT_SYMBOL = "XAUT_USDT"
 
 
-def _float(value: Any) -> float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
+def _decimal(value: Any) -> Decimal | None:
+    """Decode a price/quantity value without a float round-trip (合同口径).
+
+    None stays None（缺失不是 0）；bool 视为无效输入（True 不能当价格 1）。
+    """
+    if value is None or isinstance(value, bool):
         return None
-    return number if math.isfinite(number) else None
+    try:
+        number = D(value)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() else None
 
 
 def _field(candle: Any, key: str) -> Any:
     return candle.get(key) if isinstance(candle, dict) else getattr(candle, key, None)
 
 
-def _close(candle: Any) -> float | None:
-    return _float(_field(candle, "close"))
+def _close(candle: Any) -> Decimal | None:
+    return _decimal(_field(candle, "close"))
 
 
-def _volume(candle: Any) -> float | None:
-    return _float(_field(candle, "volume"))
+def _volume(candle: Any) -> Decimal | None:
+    return _decimal(_field(candle, "volume"))
 
 
 def _utc_datetime(value: Any) -> datetime | None:
@@ -56,7 +73,7 @@ def _timestamp(candle: Any) -> str | None:
     return normalized.isoformat() if normalized else None
 
 
-def _sma(values: list[float], window: int) -> float | None:
+def _sma(values: list[Decimal], window: int) -> Decimal | None:
     if len(values) < window:
         return None
     return mean(values[-window:])
@@ -93,7 +110,7 @@ def recent_contiguous_daily_candles(candles: list[Any]) -> list[Any]:
     return list(reversed(recent))
 
 
-def _complete_daily_closes(candles: list[Any], window: int) -> list[float] | None:
+def _complete_daily_closes(candles: list[Any], window: int) -> list[Decimal] | None:
     """Require a complete daily window before using its high."""
     if len(candles) < window:
         return None
@@ -103,29 +120,30 @@ def _complete_daily_closes(candles: list[Any], window: int) -> list[float] | Non
     return [_close(candle) for candle in recent]
 
 
-def _ret(closes: list[float], days: int) -> float | None:
+def _ret(closes: list[Decimal], days: int) -> float | None:
+    """Return ratio over `days` bars: 价格/价格无量纲比率（登记 float 出口）。"""
     if len(closes) <= days:
         return None
     previous = closes[-days - 1]
     latest = closes[-1]
     if not previous:
         return None
-    return (latest - previous) / previous
+    return float((latest - previous) / previous)
 
 
 def _natr(candles: list[Any], window: int = 14) -> float | None:
     if len(candles) < window + 1:
         return None
-    ranges: list[float] = []
+    ranges: list[Decimal] = []
     for candle in candles[-window:]:
-        high = _float(_field(candle, "high"))
-        low = _float(_field(candle, "low"))
+        high = _decimal(_field(candle, "high"))
+        low = _decimal(_field(candle, "low"))
         if high is not None and low is not None:
-            ranges.append(max(0.0, high - low))
+            ranges.append(max(DECIMAL_ZERO, high - low))
     close = _close(candles[-1])
     if not ranges or not close:
         return None
-    return mean(ranges) / close
+    return float(mean(ranges) / close)
 
 
 def _volume_zscore(candles: list[Any], window: int = 30) -> float | None:
@@ -137,7 +155,7 @@ def _volume_zscore(candles: list[Any], window: int = 30) -> float | None:
     sigma = pstdev(volumes)
     if not sigma:
         return 0.0
-    return (volumes[-1] - mean(volumes)) / sigma
+    return float((volumes[-1] - mean(volumes)) / sigma)
 
 
 def _window_payload(
@@ -149,7 +167,7 @@ def _window_payload(
     ret_window = _ret(closes, return_window) if len(closes) > return_window else None
     recent_high = max(closes[-26:]) if closes else None
     drawdown = (
-        ((latest - recent_high) / recent_high) if latest is not None and recent_high else None
+        float((latest - recent_high) / recent_high) if latest is not None and recent_high else None
     )
     if latest is None:
         logic = f"{label}窗口暂无 XAUT 代理行情，执行判断降级。"
@@ -185,7 +203,7 @@ def build_xaut_market_state_from_candles(
     drawdown_closes = _complete_daily_closes(candles_1d, 60)
     recent_high = max(drawdown_closes) if drawdown_closes else None
     drawdown_60d = (
-        ((drawdown_closes[-1] - recent_high) / recent_high)
+        float((drawdown_closes[-1] - recent_high) / recent_high)
         if drawdown_closes is not None and recent_high is not None
         else None
     )
@@ -221,7 +239,7 @@ def build_xaut_market_state_from_candles(
             "xaut_price": state["price"],
             "xaut_change_7d_pct": ret_7d * 100 if ret_7d is not None else None,
             "natr_pct": natr_14 * 100 if natr_14 is not None else None,
-            "distance_to_ma50_pct": ((latest - sma_50) / sma_50 * 100)
+            "distance_to_ma50_pct": float((latest - sma_50) / sma_50 * 100)
             if latest is not None and sma_50
             else None,
             "drawdown_pct": drawdown_60d * 100 if drawdown_60d is not None else None,

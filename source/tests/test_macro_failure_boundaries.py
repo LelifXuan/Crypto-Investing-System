@@ -244,16 +244,16 @@ async def test_lightweight_macro_phase_timeout_releases_writer(tmp_path, monkeyp
                 [] if category == "macro" else [SimpleNamespace(observation_ts=datetime.now(UTC))]
             )
 
-    class Service:
-        def __init__(self, repository):
-            self.repository = repository
-
-        async def sync_macro(self):
-            await self.repository.session.execute(text("INSERT INTO probe VALUES ('uncommitted')"))
+    async def fake_run_macro_sync(*, database=None, registry=None):
+        # 阶段边界的最坏情形：publish 侧短 writer 事务已写入后挂起；外层
+        # wait_for 必须取消它，事务回滚且写锁释放（T1/I2 后宏观阶段经
+        # run_macro_sync 管理自己的短写会话）。
+        async with database.writer_session() as session:
+            await session.execute(text("INSERT INTO probe VALUES ('uncommitted')"))
             await asyncio.sleep(10)
 
     monkeypatch.setattr(indicator_monitor, "MarketRepository", Repository)
-    monkeypatch.setattr(indicator_monitor, "IndicatorMonitoringService", Service)
+    monkeypatch.setattr(indicator_monitor, "run_macro_sync", fake_run_macro_sync)
     monkeypatch.setattr(
         indicator_monitor.IndicatorMonitorWorker, "_stale_instruments", AsyncMock(return_value=[])
     )

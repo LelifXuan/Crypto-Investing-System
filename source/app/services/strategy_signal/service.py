@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import desc, select
@@ -38,6 +40,8 @@ from app.services.strategy_signal.setup_lifecycle import (
 from app.services.strategy_signal.snapshot_builder import StrategySnapshotBuilder
 from app.services.strategy_signal.strategy_generator import StrategyGenerator
 
+logger = logging.getLogger(__name__)
+
 
 def _json_hash(payload: dict) -> str:
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
@@ -65,9 +69,126 @@ class StrategySignalUnavailable(RuntimeError):
     """Raised when there is no generated strategy signal to persist."""
 
 
+async def apply_setup_state_update(repository: MarketRepository, setup_id: str, state: str) -> None:
+    """Re-check the setup row and persist its lifecycle state on ``repository``."""
+    result = await repository.session.execute(
+        select(StrategySignal)
+        .where(
+            StrategySignal.signal_key == setup_id,
+            StrategySignal.signal_type == "strategy_setup",
+        )
+        .order_by(desc(StrategySignal.signal_ts))
+        .limit(1)
+    )
+    signal = result.scalar_one_or_none()
+    if signal is None:
+        return
+    signal.signal_state = state
+    metadata = dict(signal.metadata_json or {})
+    setup = dict(metadata.get("setup") or {})
+    setup["last_lifecycle_state"] = state
+    metadata["setup"] = setup
+    metadata["last_lifecycle_state"] = state
+    signal.metadata_json = metadata
+    await repository.session.flush()
+
+
+async def apply_setup_insert(
+    repository: MarketRepository, setup: dict, snapshot: dict, decision: dict, config: dict
+) -> None:
+    """Insert a frozen setup unless the same setup_id already exists (re-check at write time)."""
+    result = await repository.session.execute(
+        select(StrategySignal)
+        .where(
+            StrategySignal.signal_key == setup["setup_id"],
+            StrategySignal.signal_type == "strategy_setup",
+        )
+        .limit(1)
+    )
+    if result.scalar_one_or_none() is not None:
+        return
+    signal = StrategySignal(
+        signal_key=setup["setup_id"],
+        recommendation_id=None,
+        template_key=decision.get("pattern_type"),
+        signal_type="strategy_setup",
+        instrument_id=snapshot["instrument_id"],
+        timeframe=snapshot["timeframe"],
+        signal_ts=_utc_now(),
+        direction=setup["direction"],
+        signal_state=setup.get("last_lifecycle_state", "SETUP_DETECTED"),
+        confidence_score=_decimal(decision.get("confidence_score")),
+        entry_price=_decimal(setup.get("entry_price")),
+        stop_loss_price=_decimal(setup.get("stop_price")),
+        take_profit_price=_decimal(setup.get("take_profit_1")),
+        risk_reward_ratio=_decimal(setup.get("rr1")),
+        position_size_pct=_decimal((decision.get("primary_strategy") or {}).get("capital_pct")),
+        signal_source="ai_strategy_setup_v17",
+        trigger_indicators_json=decision.get("trigger_diagnostics", []),
+        context_snapshot_json=_jsonable(snapshot),
+        market_condition_json=_jsonable(
+            {
+                "state": decision.get("strategy_state"),
+                "bias": decision.get("strategy_bias"),
+                "scores": {
+                    "long": decision.get("long_score"),
+                    "short": decision.get("short_score"),
+                    "neutral": decision.get("neutral_score"),
+                },
+            }
+        ),
+        metadata_json={
+            "setup_version": "v1.7",
+            "setup": _jsonable(setup),
+            "model_version": str(
+                config.get("model_versions", {}).get("strategy_model", SIGNAL_MODEL_VERSION)
+            ),
+            "config_version": str(
+                config.get("version", "market-strategy-signal-v1.7-real-momentum-v3")
+            ),
+            "initial_snapshot_hash": setup.get("initial_snapshot_hash"),
+        },
+    )
+    repository.session.add(signal)
+    await repository.session.flush()
+
+
+async def apply_signal_insert(
+    repository: MarketRepository, row: StrategySignal, *, auto_save: bool
+) -> None:
+    """Insert one market strategy signal row on ``repository``.
+
+    ``auto_save=True`` re-runs the UTC-day dedupe against the writer session so
+    two recalc lanes cannot double-save the same day's signal.
+    """
+    if auto_save:
+        from sqlalchemy import func
+
+        # signal_ts and the stored daily boundary are UTC, not local time.
+        today = _utc_now().date()
+        stmt = (
+            select(func.count())
+            .select_from(StrategySignal)
+            .where(
+                StrategySignal.instrument_id == row.instrument_id,
+                StrategySignal.timeframe == row.timeframe,
+                StrategySignal.signal_type == "market_strategy_signal",
+                func.date(StrategySignal.signal_ts) == today,
+            )
+        )
+        result = await repository.session.execute(stmt)
+        if (result.scalar() or 0) > 0:
+            return
+    repository.session.add(row)
+    await repository.session.flush()
+
+
 class StrategySignalService:
-    def __init__(self, repository: MarketRepository) -> None:
+    def __init__(self, repository: MarketRepository, write_journal: Any | None = None) -> None:
         self.repository = repository
+        # T5：非空时，事实写入记入 journal、由 writer 阶段串行重放；空时保持
+        # 旧行为——立即写入调用方 session（precompute 兼容通道仍整体持 writer）。
+        self.write_journal = write_journal
 
     async def get_bundle(
         self,
@@ -224,6 +345,7 @@ class StrategySignalService:
                 cost_ms=int((time.perf_counter() - started) * 1000),
                 meta_json={"reason": reason},
             )
+            self._schedule_review_refresh(instrument_id, timeframe)
             return payload
         except Exception as exc:
             if isinstance(exc, SQLAlchemyError):
@@ -251,12 +373,34 @@ class StrategySignalService:
             )
             raise
 
+    @staticmethod
+    def _schedule_review_refresh(instrument_id: str, timeframe: str) -> None:
+        """Dispatch the post-recalc review observation refresh (own writer tx).
+
+        复盘观察补写是独立后台任务：失败只在复盘读接口的 warnings 里可见，
+        不回滚已发布策略快照；调度失败（例如测试环境没有 job service）同样
+        只记录日志。
+        """
+        from app.services.strategy_signal.review_refresh import ensure_review_refresh
+
+        try:
+            ensure_review_refresh(instrument_id, timeframe)
+        except Exception:  # noqa: BLE001 - scheduling must never fail the lane
+            logger.warning(
+                "strategy_review_refresh_schedule_failed: instrument=%s timeframe=%s",
+                instrument_id,
+                timeframe,
+                exc_info=True,
+            )
+
     async def build_bundle_uncached(self, instrument_id: str, timeframe: str) -> dict:
         config = load_strategy_signal_config()
         versions = config.get("model_versions")
         if not isinstance(versions, dict) or versions.get("strategy_model") != SIGNAL_MODEL_VERSION:
             raise StrategySignalUnavailable("策略规则版本与配置不一致，无法生成新快照。")
-        snapshot = await StrategySnapshotBuilder(self.repository).build(
+        snapshot = await StrategySnapshotBuilder(
+            self.repository, write_journal=self.write_journal
+        ).build(
             instrument_id,
             timeframe,
             dependency_policy="cache_only",
@@ -308,10 +452,15 @@ class StrategySignalService:
                 }
         decision["confidence_report"] = confidence_report
         decision["confidence_buckets"] = confidence_report["confidence_buckets"]
+        # T5：复盘观察（outcome/observation 行）不再嵌在策略重算的事务里同步
+        # 更新。这里只读已有结果出摘要；补写由重算完成后的独立短事务（统一
+        # 重建）或 ensure_review_refresh 后台任务（周期刷新）负责，且都走
+        # writer 事务（「更新受 writer 事务保护」合同不变）。
         review = await ReviewEngine(self.repository).build_review(
             snapshot["instrument_id"],
             snapshot["timeframe"],
             limit=80,
+            update_outcomes=False,
         )
         proposals = IterationEngine(self.repository).proposals_for_review(review)
         confidence_value = float(decision.get("confidence_score") or scores.confidence or 0.0)
@@ -394,26 +543,13 @@ class StrategySignalService:
     async def _update_setup_state(self, setup_id: str | None, state: str) -> None:
         if not setup_id:
             return
-        result = await self.repository.session.execute(
-            select(StrategySignal)
-            .where(
-                StrategySignal.signal_key == setup_id,
-                StrategySignal.signal_type == "strategy_setup",
+        if self.write_journal is not None:
+            self.write_journal.defer(
+                "setup_state_update",
+                lambda repository: apply_setup_state_update(repository, setup_id, state),
             )
-            .order_by(desc(StrategySignal.signal_ts))
-            .limit(1)
-        )
-        signal = result.scalar_one_or_none()
-        if signal is None:
             return
-        signal.signal_state = state
-        metadata = dict(signal.metadata_json or {})
-        setup = dict(metadata.get("setup") or {})
-        setup["last_lifecycle_state"] = state
-        metadata["setup"] = setup
-        metadata["last_lifecycle_state"] = state
-        signal.metadata_json = metadata
-        await self.repository.session.flush()
+        await apply_setup_state_update(self.repository, setup_id, state)
 
     async def _maybe_persist_candidate_setup(
         self,
@@ -466,60 +602,15 @@ class StrategySignalService:
     async def _persist_setup(
         self, setup: dict, snapshot: dict, decision: dict, config: dict
     ) -> None:
-        result = await self.repository.session.execute(
-            select(StrategySignal)
-            .where(
-                StrategySignal.signal_key == setup["setup_id"],
-                StrategySignal.signal_type == "strategy_setup",
+        if self.write_journal is not None:
+            self.write_journal.defer(
+                "setup_insert",
+                lambda repository: apply_setup_insert(
+                    repository, setup, snapshot, decision, config
+                ),
             )
-            .limit(1)
-        )
-        if result.scalar_one_or_none() is not None:
             return
-        signal = StrategySignal(
-            signal_key=setup["setup_id"],
-            recommendation_id=None,
-            template_key=decision.get("pattern_type"),
-            signal_type="strategy_setup",
-            instrument_id=snapshot["instrument_id"],
-            timeframe=snapshot["timeframe"],
-            signal_ts=_utc_now(),
-            direction=setup["direction"],
-            signal_state=setup.get("last_lifecycle_state", "SETUP_DETECTED"),
-            confidence_score=_decimal(decision.get("confidence_score")),
-            entry_price=_decimal(setup.get("entry_price")),
-            stop_loss_price=_decimal(setup.get("stop_price")),
-            take_profit_price=_decimal(setup.get("take_profit_1")),
-            risk_reward_ratio=_decimal(setup.get("rr1")),
-            position_size_pct=_decimal((decision.get("primary_strategy") or {}).get("capital_pct")),
-            signal_source="ai_strategy_setup_v17",
-            trigger_indicators_json=decision.get("trigger_diagnostics", []),
-            context_snapshot_json=_jsonable(snapshot),
-            market_condition_json=_jsonable(
-                {
-                    "state": decision.get("strategy_state"),
-                    "bias": decision.get("strategy_bias"),
-                    "scores": {
-                        "long": decision.get("long_score"),
-                        "short": decision.get("short_score"),
-                        "neutral": decision.get("neutral_score"),
-                    },
-                }
-            ),
-            metadata_json={
-                "setup_version": "v1.7",
-                "setup": _jsonable(setup),
-                "model_version": str(
-                    config.get("model_versions", {}).get("strategy_model", SIGNAL_MODEL_VERSION)
-                ),
-                "config_version": str(
-                    config.get("version", "market-strategy-signal-v1.7-real-momentum-v3")
-                ),
-                "initial_snapshot_hash": setup.get("initial_snapshot_hash"),
-            },
-        )
-        self.repository.session.add(signal)
-        await self.repository.session.flush()
+        await apply_setup_insert(self.repository, setup, snapshot, decision, config)
 
     @staticmethod
     def _state_label(state: str | None) -> str:
@@ -551,32 +642,22 @@ class StrategySignalService:
         decision: dict,
         config: dict,
     ) -> None:
-        from sqlalchemy import func, select
-
-        # signal_ts and the stored daily boundary are UTC, not local time.
-        today = _utc_now().date()
-        stmt = (
-            select(func.count())
-            .select_from(StrategySignal)
-            .where(
-                StrategySignal.instrument_id == instrument_id,
-                StrategySignal.timeframe == timeframe,
-                StrategySignal.signal_type == "market_strategy_signal",
-                func.date(StrategySignal.signal_ts) == today,
-            )
+        row = self._build_signal_row(
+            signal_key=f"strategy-auto-{uuid4()}",
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            snapshot=snapshot,
+            decision=decision,
+            config=config,
+            source="ai_strategy_auto",
         )
-        result = await self.repository.session.execute(stmt)
-        count = result.scalar() or 0
-        if count == 0:
-            await self._persist_signal(
-                signal_key=f"strategy-auto-{uuid4()}",
-                instrument_id=instrument_id,
-                timeframe=timeframe,
-                snapshot=snapshot,
-                decision=decision,
-                config=config,
-                source="ai_strategy_auto",
+        if self.write_journal is not None:
+            self.write_journal.defer(
+                "signal_insert",
+                lambda repository: apply_signal_insert(repository, row, auto_save=True),
             )
+            return
+        await apply_signal_insert(self.repository, row, auto_save=True)
 
     async def save_signal(self, instrument_id: str, timeframe: str) -> dict:
         bundle = await self.get_bundle(instrument_id, timeframe, enqueue_refresh=False)
@@ -614,7 +695,7 @@ class StrategySignalService:
             "payload": bundle,
         }
 
-    async def _persist_signal(
+    def _build_signal_row(
         self,
         *,
         signal_key: str,
@@ -626,7 +707,7 @@ class StrategySignalService:
         source: str,
         input_hash: str | None = None,
         bundle: dict | None = None,
-    ) -> None:
+    ) -> StrategySignal:
         primary = decision.get("primary_strategy") or {}
         model_version = str(
             config.get("model_versions", {}).get("strategy_model", "strategy-signal-v1.6")
@@ -638,9 +719,9 @@ class StrategySignalService:
             "entry_mode": primary.get("entry_mode") or decision.get("entry_mode"),
             "take_profit_2": _decimal(primary.get("take_profit_2")),
             "entry_conditions": primary.get("entry_conditions")
-            or primary.get("confirmation_criteria", []),
+            or decision.get("confirmation_criteria", []),
             "invalidation_rules": primary.get("invalidation_rules")
-            or primary.get("invalidation_criteria", []),
+            or decision.get("invalidation_criteria", []),
             "trigger_diagnostics": decision.get("trigger_diagnostics"),
         }
         if decision.get("active_setup"):
@@ -651,7 +732,7 @@ class StrategySignalService:
             metadata["input_hash"] = input_hash
         if bundle:
             metadata["payload"] = _jsonable(bundle)
-        signal = StrategySignal(
+        return StrategySignal(
             signal_key=signal_key,
             recommendation_id=None,
             template_key=primary.get("pattern_type"),
@@ -665,7 +746,7 @@ class StrategySignalService:
             entry_price=_decimal(primary.get("entry_price")),
             stop_loss_price=_decimal(primary.get("stop_price")),
             take_profit_price=_decimal(primary.get("take_profit_1")),
-            risk_reward_ratio=_decimal(primary.get("risk_reward_ratio")),
+            risk_reward_ratio=_decimal(decision.get("risk_reward_ratio")),
             position_size_pct=_decimal(primary.get("capital_pct")),
             signal_source=source,
             trigger_indicators_json=decision.get("entry_checklist", []),
@@ -684,8 +765,38 @@ class StrategySignalService:
             # JSON has no Decimal type; preserve exact numeric values as text.
             metadata_json=_jsonable(metadata),
         )
-        self.repository.session.add(signal)
-        await self.repository.session.flush()
+
+    async def _persist_signal(
+        self,
+        *,
+        signal_key: str,
+        instrument_id: str,
+        timeframe: str,
+        snapshot: dict,
+        decision: dict,
+        config: dict,
+        source: str,
+        input_hash: str | None = None,
+        bundle: dict | None = None,
+    ) -> None:
+        row = self._build_signal_row(
+            signal_key=signal_key,
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            snapshot=snapshot,
+            decision=decision,
+            config=config,
+            source=source,
+            input_hash=input_hash,
+            bundle=bundle,
+        )
+        if self.write_journal is not None:
+            self.write_journal.defer(
+                "signal_insert",
+                lambda repository: apply_signal_insert(repository, row, auto_save=False),
+            )
+            return
+        await apply_signal_insert(self.repository, row, auto_save=False)
 
     def _missing_payload(
         self,

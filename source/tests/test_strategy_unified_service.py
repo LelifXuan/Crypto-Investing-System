@@ -109,7 +109,7 @@ async def test_force_unified_loader_computes_missing_strategy_bundles(monkeypatc
             return _context(timeframe)
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -212,7 +212,7 @@ async def test_unified_loader_cold_read_does_not_compute_missing_strategy_bundle
             return context
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -277,7 +277,7 @@ async def test_unified_strategy_does_not_replace_missing_bundle_with_context_sco
             return context
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -324,7 +324,7 @@ async def test_force_unified_strategy_aborts_when_recompute_fails(
             return _context(timeframe)
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -372,7 +372,7 @@ async def test_unified_strategy_builds_short_term_short_long_term_long(monkeypat
             return _context(timeframe)
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -562,7 +562,7 @@ async def test_unified_strategy_reports_unavailability_when_core_cycles_missing(
             return context
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(
@@ -599,7 +599,7 @@ async def test_unified_strategy_event_lock_becomes_first_class_risk(monkeypatch)
             return _context(timeframe, event_status="event_locked")
 
     class FakeStrategyService:
-        def __init__(self, repository) -> None:  # noqa: ANN001
+        def __init__(self, repository, write_journal=None) -> None:  # noqa: ANN001
             self.repository = repository
 
         async def get_bundle(

@@ -236,13 +236,20 @@ class GoldExecutionPlanResponse(BaseModel):
 
 
 class GoldMarketStateResponse(BaseModel):
+    """XAUT 市场状态合同（xaut_market_state 输出）。
+
+    float 口径（app/core/float_caliber.py）：价格字段（price/xaut_price/
+    sma_50/sma_200）为 Decimal 合同值，JSON 序列化输出十进制字符串；无量纲
+    比率字段（ret/drawdown/natr/zscore/*_pct）保持 float 登记口径。
+    """
+
     instrument_id: str
     xaut_symbol: str
     source: str
     role: str
     timeframes: list[str]
 
-    price: float | None = None
+    price: Decimal | None = None
     ret_1d: float | None = None
     ret_7d: float | None = None
     ret_30d: float | None = None
@@ -255,10 +262,10 @@ class GoldMarketStateResponse(BaseModel):
     weekly_window: dict[str, Any] | None = None
     updated_at: str | None = None
 
-    xaut_price: float | None = None
+    xaut_price: Decimal | None = None
     xaut_change_7d_pct: float | None = None
-    sma_50: float | None = None
-    sma_200: float | None = None
+    sma_50: Decimal | None = None
+    sma_200: Decimal | None = None
     natr_pct: float | None = None
     distance_to_ma50_pct: float | None = None
     drawdown_pct: float | None = None

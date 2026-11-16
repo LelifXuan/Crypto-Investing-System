@@ -54,7 +54,11 @@ async def test_long_history_reaches_charts_without_changing_decision_window(
     assert chart["candles"][0]["source"] == "synthetic:gold"
 
     expected_market, expected_tech = gold._build_xaut_market_view(candles[-220:])
-    assert payload["technical_summary"]["ma50"] == pytest.approx(expected_market["sma_50"])
+    # ma50/sma200/price 是 Decimal 合同值（app/core/float_caliber.py），JSON 边界
+    # 输出十进制字符串；比较前转 float 保持 pytest.approx 容差语义。
+    assert float(payload["technical_summary"]["ma50"]) == pytest.approx(
+        float(expected_market["sma_50"])
+    )
     assert payload["technical_summary"]["rsi14"] == pytest.approx(expected_tech["rsi_14"])
     assert payload["technical_summary"]["ema20_distance"] == pytest.approx(
         expected_tech["ema20_distance"]

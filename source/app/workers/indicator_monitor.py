@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.db import db_manager
 from app.repositories.market_repository import MarketRepository
 from app.services.indicator_monitoring import IndicatorMonitoringService
+from app.services.macro.sync_pipeline import run_macro_sync
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -16,6 +17,9 @@ STALE_REFRESH_MAX_AGE = timedelta(days=1)
 # §九.4 锁跨度上界（2026-10-11 翻译提效批）：阶段内 provider 挂起（如
 # DefiLlama / 技术指标源无内层超时）时，wait_for 强制取消并释放 writer
 # session——写锁最久被单个阶段占用这么久，不会无限期饿死翻译/事件/策略写入。
+# 宏观阶段的兜底上限必须与 run_macro_sync 的整批超时
+# （settings.macro_sync_batch_timeout_seconds，默认 180s）对齐，防止外层
+# wait_for 比内层整批超时更早/更晚而产生口径漂移（I2 超时对齐）。
 MACRO_SYNC_PHASE_TIMEOUT_SECONDS = 180
 ONCHAIN_SYNC_PHASE_TIMEOUT_SECONDS = 120
 TECHNICAL_SYNC_PHASE_TIMEOUT_SECONDS = 90
@@ -95,8 +99,11 @@ class IndicatorMonitorWorker:
             try:
 
                 async def _macro_phase() -> None:
-                    async with db_manager.writer_session() as session:
-                        await IndicatorMonitoringService(MarketRepository(session)).sync_macro()
+                    # T1/I2：run_macro_sync 的 prepare 在无 writer 会话下取源，
+                    # 只有短 publish 事务落库——宏观网络外呼不再包在写锁内。
+                    # 整批由 macro_sync_batch_timeout_seconds 有界约束；取消、
+                    # 超时或数据库错误时不写入任何来源，全部保留旧快照。
+                    await run_macro_sync(database=db_manager)
 
                 await asyncio.wait_for(_macro_phase(), timeout=MACRO_SYNC_PHASE_TIMEOUT_SECONDS)
             except asyncio.TimeoutError:

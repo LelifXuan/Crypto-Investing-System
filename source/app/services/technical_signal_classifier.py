@@ -1,20 +1,52 @@
+"""技术信号分类（指标语义标签）。
+
+float 口径（T3 清偿，见 app/core/float_caliber.py）：价格量纲值（close、EMA、
+布林轨道、ATR、MACD 柱）一律 Decimal 承载，序列来源是 computed_dataset_cache
+的 decimal-text-v2 货币序列，不再经 float 往返；无量纲统计（RSI、ADX/DI、
+spread%、width%、%B、NATR）保留 float（登记项）。value_num 按指标量纲分维：
+价格维输出 Decimal，无量纲输出 float。
+"""
+
 from __future__ import annotations
 
+from decimal import Decimal
+
+from app.core.decimal_utils import DECIMAL_ZERO
 from app.services.indicator_judgement import attach_indicator_judgement
+
+_DECIMAL_ONE = Decimal("1")
+
+
+def _price(value: Decimal | str | int | float) -> Decimal:
+    """Decode a price-dimension value without a float round-trip.
+
+    Accepts Decimal / decimal-text / int / float (series carry decimal-text
+    or legacy JSON numbers); ``Decimal(str(value))`` keeps ``0.1``-style
+    decimal text exact instead of its binary float approximation.
+    """
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _coerce_close(value: Decimal | str | int | float | None) -> Decimal:
+    if not value:
+        return DECIMAL_ZERO
+    return _price(value)
 
 
 def classify_signals(candles: list, core_series: dict, secondary_series: dict) -> list[dict]:
     if not candles:
         return []
     signals: list[dict] = []
-    close = (
+    raw_close = (
         candles[-1].close
         if hasattr(candles[-1], "close")
-        else float(candles[-1]["close"])
+        else candles[-1]["close"]
         if isinstance(candles[-1], dict)
-        else 0
+        else None
     )
-    close = float(close) if close else 0
+    close = _coerce_close(raw_close)
 
     ema_structure = _classify_ema_structure(candles, core_series, close)
     if ema_structure:
@@ -61,16 +93,25 @@ def _get_series(series: dict, key: str) -> list:
 
 
 def _last(values: list, default: float = 0) -> float:
+    """Last dimensionless statistic as float (登记口径：无量纲)."""
     return float(values[-1]) if values else float(default)
 
 
-def _classify_ema_structure(candles: list, core_series: dict, close: float) -> dict | None:
+def _last_price(values: list, default: Decimal | float | int = 0) -> Decimal:
+    """Last price-dimension value as Decimal (合同口径：金额/价格/数量)."""
+    return _price(values[-1]) if values else _price(default)
+
+
+def _classify_ema_structure(
+    candles: list, core_series: dict, close: Decimal | float | int
+) -> dict | None:
+    close = _price(close) if close else DECIMAL_ZERO
     ema20 = _get_series(core_series, "ema_20")
     ema50 = _get_series(core_series, "ema_50")
     ema200 = _get_series(core_series, "ema_200")
-    e20 = _last(ema20, close)
-    e50 = _last(ema50, close)
-    e200 = _last(ema200, close)
+    e20 = _last_price(ema20, close)
+    e50 = _last_price(ema50, close)
+    e200 = _last_price(ema200, close)
 
     has_min = e20 > 0 and e50 > 0
     if not has_min:
@@ -88,7 +129,9 @@ def _classify_ema_structure(candles: list, core_series: dict, close: float) -> d
 
     bullish_order = e20 > e50 and e50 > e200
     bearish_order = e20 < e50 and e50 < e200
-    spread = abs(e20 - e200) / max(close, 1) * 100
+    # spread% = |EMA20-EMA200| / close * 100：价格/价格派生的无量纲比率。
+    # 价格运算在 Decimal 内完成，阈值与展示沿用 float 口径（登记项）。
+    spread = float(abs(e20 - e200) / max(close, _DECIMAL_ONE) * 100)
 
     if bullish_order:
         return {
@@ -295,8 +338,9 @@ def _classify_macd(core_series: dict) -> dict | None:
     macd_vals = [v for v in macd_vals if v is not None]
     if not macd_vals or len(macd_vals) < 2:
         return None
-    hist = float(macd_vals[-1])
-    prev = float(macd_vals[-2])
+    # MACD 柱是价格差量纲（货币序列 decimal-text-v2），按 Decimal 解码。
+    hist = _price(macd_vals[-1])
+    prev = _price(macd_vals[-2])
     slope = hist - prev
     if hist > 0 and slope > 0:
         return {
@@ -359,17 +403,19 @@ def _classify_macd(core_series: dict) -> dict | None:
     }
 
 
-def _classify_bollinger(core_series: dict, close: float) -> dict | None:
+def _classify_bollinger(core_series: dict, close: Decimal | float | int) -> dict | None:
+    close = _price(close) if close else DECIMAL_ZERO
     upper_v = _get_series(core_series, "bbands_upper")
     lower_v = _get_series(core_series, "bbands_lower")
     middle_v = _get_series(core_series, "bbands_middle")
     if not upper_v or not lower_v:
         return None
-    upper = _last(upper_v)
-    lower = _last(lower_v)
-    middle = _last(middle_v, close)
-    width_pct = (upper - lower) / max(middle, 1) * 100
-    percent_b = (close - lower) / max(upper - lower, 0.01)
+    upper = _last_price(upper_v)
+    lower = _last_price(lower_v)
+    middle = _last_price(middle_v, close)
+    # width% 与 %B 是无量纲比率：价格运算在 Decimal 内完成后转 float（登记项）。
+    width_pct = float((upper - lower) / max(middle, _DECIMAL_ONE) * 100)
+    percent_b = float((close - lower) / max(upper - lower, Decimal("0.01")))
     if percent_b > 1.0 and width_pct >= 8:
         return {
             "indicator_key": "bbands",
@@ -419,12 +465,14 @@ def _classify_bollinger(core_series: dict, close: float) -> dict | None:
     }
 
 
-def _classify_atr(core_series: dict, close: float) -> dict | None:
+def _classify_atr(core_series: dict, close: Decimal | float | int) -> dict | None:
+    close = _price(close) if close else DECIMAL_ZERO
     vals = _get_series(core_series, "atr_14")
-    atr = _last(vals)
+    atr = _last_price(vals)
     if not vals:
         return None
-    natr = (atr / close * 100) if close > 0 else 0
+    # NATR = ATR/close*100 是无量纲百分比（登记项）。
+    natr = float(atr / close * 100) if close > 0 else 0
     if natr >= 3.5:
         return {
             "indicator_key": "atr_14",

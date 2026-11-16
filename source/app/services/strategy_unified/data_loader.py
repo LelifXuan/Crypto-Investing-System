@@ -8,30 +8,45 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.timeframes import normalize_instrument_id, normalize_timeframe_for_cache
 from app.repositories.market_repository import MarketRepository
+from app.services.cache_registry import strategy_bundle_cache_key
 from app.services.market_context import MarketContextBuilder
 from app.services.strategy_signal.errors import StrategyInputUnavailable
 from app.services.strategy_signal.input_contract import is_usable_price
 from app.services.strategy_signal.service import StrategySignalService
 
 from .contracts import TIMEFRAME_SPECS, uniq
+from .write_journal import InputIdentityLedger, InputIdentityRecorder
 
 
 class UnifiedDataLoader:
-    def __init__(self, repository: MarketRepository) -> None:
+    def __init__(
+        self,
+        repository: MarketRepository,
+        write_journal: Any | None = None,
+        session_source: Any | None = None,
+    ) -> None:
         self.repository = repository
+        self.write_journal = write_journal
+        # T5：非空且 write_journal 非空时，每周期开独立只读 session（AGENTS
+        # §九.3：六周期读取独立 session、并发上限默认 3）；空时（precompute
+        # 兼容通道整体持 writer 会话）保持共享单 session 串行。
+        self.session_source = session_source
+        # 同一重算一份输入身份面：基础 repository 是 recorder 时共享它的 ledger，
+        # 否则退化到 loader 级共享 ledger。
+        self._ledger = getattr(repository, "ledger", None) or InputIdentityLedger()
         self.context_builder = MarketContextBuilder(repository)
-        self.strategy_service = StrategySignalService(repository)
+        self.strategy_service = StrategySignalService(repository, write_journal=write_journal)
 
     async def load(self, instrument_id: str, *, force: bool = False) -> dict[str, Any]:
         instrument = normalize_instrument_id(instrument_id)
         contexts: dict[str, Any] = {}
         bundles: dict[str, dict[str, Any]] = {}
         resolved_states: list[str] = []
-        # The loader shares one MarketRepository/AsyncSession across all
-        # horizon reads. SQLAlchemy AsyncSession is not safe for concurrent
-        # flushes; keep this serial until each horizon owns an independent
-        # session.
-        semaphore = asyncio.Semaphore(1)
+        independent_sessions = self.write_journal is not None and self.session_source is not None
+        # SQLAlchemy AsyncSession is not safe for concurrent flushes: the
+        # shared-session lane stays serial; the T5 lane bounds its independent
+        # per-horizon read sessions to 3 concurrent horizons.
+        semaphore = asyncio.Semaphore(3 if independent_sessions else 1)
         database_failed = False
 
         async def load_spec(spec) -> tuple[str, Any, dict[str, Any], str]:
@@ -41,27 +56,21 @@ class UnifiedDataLoader:
                 if database_failed:
                     return spec.logical, {}, self._missing_bundle(instrument, cache_tf), "error"
                 try:
-                    try:
-                        context = await self.context_builder.get_context(
+                    if independent_sessions:
+                        async with self.session_source.session() as session:
+                            context, bundle = await self._load_horizon(
+                                self._pinned(MarketRepository(session)),
+                                instrument,
+                                cache_tf,
+                                force=force,
+                            )
+                    else:
+                        context, bundle = await self._load_horizon(
+                            self.repository,
                             instrument,
                             cache_tf,
-                            cache_only=not force,
+                            force=force,
                         )
-                    except SQLAlchemyError:
-                        raise
-                    except Exception as exc:
-                        context = {
-                            "timeframe": cache_tf,
-                            "error": str(exc),
-                            "cache_meta": {"cache_state": "missing"},
-                        }
-
-                    bundle = await self._load_bundle(
-                        instrument,
-                        cache_tf,
-                        context,
-                        force=force,
-                    )
                 except SQLAlchemyError:
                     database_failed = True
                     raise
@@ -89,6 +98,53 @@ class UnifiedDataLoader:
             "refresh_limitations": self._refresh_limitations(force, resolved_states),
         }
 
+    def _pinned(self, repository: Any) -> Any:
+        """Wrap one horizon repository so its cache reads join the shared pin面。"""
+        return InputIdentityRecorder(repository, ledger=self._ledger)
+
+    async def _load_horizon(
+        self,
+        repository: Any,
+        instrument: str,
+        cache_tf: str,
+        *,
+        force: bool,
+    ) -> tuple[Any, dict[str, Any]]:
+        """Load one horizon's context and bundle on ``repository``."""
+        shared = repository is self.repository
+        context_builder = self.context_builder if shared else MarketContextBuilder(repository)
+        strategy_service = (
+            self.strategy_service
+            if shared
+            else StrategySignalService(repository, write_journal=self.write_journal)
+        )
+        try:
+            try:
+                context = await context_builder.get_context(
+                    instrument,
+                    cache_tf,
+                    cache_only=not force,
+                )
+            except SQLAlchemyError:
+                raise
+            except Exception as exc:
+                context = {
+                    "timeframe": cache_tf,
+                    "error": str(exc),
+                    "cache_meta": {"cache_state": "missing"},
+                }
+
+            bundle = await self._load_bundle(
+                instrument,
+                cache_tf,
+                context,
+                force=force,
+                strategy_service=strategy_service,
+            )
+        except SQLAlchemyError:
+            raise
+        return context, bundle
+
     async def _load_bundle(
         self,
         instrument: str,
@@ -96,9 +152,11 @@ class UnifiedDataLoader:
         _context: Any,
         *,
         force: bool,
+        strategy_service: Any | None = None,
     ) -> dict[str, Any]:
+        service = self.strategy_service if strategy_service is None else strategy_service
         try:
-            cached = await self.strategy_service.get_bundle(
+            cached = await service.get_bundle(
                 instrument,
                 timeframe,
                 enqueue_refresh=not force,
@@ -116,12 +174,16 @@ class UnifiedDataLoader:
                 )
             return cached
 
-        if hasattr(self.strategy_service, "build_bundle_uncached"):
+        if hasattr(service, "build_bundle_uncached"):
             # Rebuilding a horizon writes setup, outcome and audit data. Even a
             # non-database exception may follow a partial write, so the owning
             # writer must roll the entire rebuild back. The read endpoint can
             # continue serving the previously published snapshot separately.
-            computed = await self.strategy_service.build_bundle_uncached(
+            if self.write_journal is not None:
+                # 强制重算自己产出该周期的 bundle：缓存行被并发刷新只是输出
+                # 竞争，不是输入变化，跳过写入前的输入身份重查。
+                self.write_journal.mark_cache_key(strategy_bundle_cache_key(instrument, timeframe))
+            computed = await service.build_bundle_uncached(
                 instrument,
                 timeframe,
             )

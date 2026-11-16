@@ -63,9 +63,21 @@ def _make_fallback_dimension(key: str, label: str) -> "MarketDimension":  # noqa
 class UnifiedStrategyService:
     """Orchestrate the unified multi-horizon strategy stack."""
 
-    def __init__(self, repository: MarketRepository) -> None:
+    def __init__(
+        self,
+        repository: MarketRepository,
+        write_journal: Any | None = None,
+        session_source: Any | None = None,
+    ) -> None:
         self.repository = repository
-        self.loader = UnifiedDataLoader(repository)
+        # T5：非空时，重算阶段的事实写入（setup/signal/派生缓存/审计请求）全部
+        # 记入 journal，由 writer 阶段「输入身份重查 + 串行写入 + 发布」；
+        # 空时保持旧行为（precompute 兼容通道整体持 writer 会话）。
+        # session_source 非空时六周期读取各开独立只读 session（AGENTS §九.3）。
+        self.write_journal = write_journal
+        self.loader = UnifiedDataLoader(
+            repository, write_journal=write_journal, session_source=session_source
+        )
         self.structure_engine = MultiTimeframeStructureEngine()
         self.macro_engine = MacroRegimeEngine()
         self.capital_engine = CapitalFlowEngine()
@@ -353,6 +365,59 @@ class UnifiedStrategyService:
             logger.warning("shadow_validation_summary_failed: %s", exc, exc_info=True)
             return {"status": "collecting", "reason": type(exc).__name__}
 
+    @staticmethod
+    def _audit_rows(request: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str]:
+        """Build the active/shadow audit rows plus their shared input hash.
+
+        The pair is deterministic: ``decision_id`` derives from (input hash,
+        model version), so the deferred (journal) path can compute the same
+        identities before any write happens. That keeps ``payload_hash`` /
+        ``snapshot_key`` (发布身份) identical across lanes.
+        """
+        trade_decision = request["trade_decision"]
+        shadow_resolution = request["shadow_resolution"]
+        input_hash = payload_hash(dict(request["snapshot"]))
+        rows = [
+            {
+                "mode": "active",
+                "model_version": UNIFIED_MODEL_VERSION,
+                "action": str(trade_decision.get("status") or "NO_DIRECTION"),
+                "direction": str(trade_decision.get("side") or "NONE"),
+                "payload": {
+                    "unified_state": dict(request["active_state"]),
+                    "trade_decision": dict(trade_decision),
+                    "confidence_kind": "evidence_quality",
+                    "confidence_is_probability": False,
+                },
+                "conflicts": [],
+                "confidence": request["active_confidence"],
+            },
+            {
+                "mode": "shadow",
+                "model_version": "auditable-rules-v3-shadow",
+                "action": str(shadow_resolution.get("permission") or "observe"),
+                "direction": str(shadow_resolution.get("tactical_direction") or "NEUTRAL"),
+                "payload": {
+                    "direction_resolution": dict(shadow_resolution),
+                    "cross_validation": dict(request["cross_validation"]),
+                    "confidence_kind": "evidence_quality",
+                    "confidence_is_probability": False,
+                },
+                "conflicts": list(shadow_resolution.get("conflicts") or []),
+                "confidence": request["shadow_confidence"],
+            },
+        ]
+        return rows, input_hash
+
+    @staticmethod
+    def _decision_ids(request: Mapping[str, Any]) -> list[str]:
+        rows, input_hash = UnifiedStrategyService._audit_rows(request)
+        return [
+            f"strategy:{row['mode']}:"
+            f"{payload_hash({'input': input_hash, 'model': row['model_version']})[:24]}"
+            for row in rows
+        ]
+
     async def _persist_decision_facts(
         self,
         *,
@@ -371,42 +436,29 @@ class UnifiedStrategyService:
             for method in ("get_strategy_decision", "add_strategy_decision")
         ):
             return {"status": "not_available", "decision_ids": []}
+        request = {
+            "instrument": instrument,
+            "snapshot": dict(snapshot),
+            "active_state": dict(active_state),
+            "trade_decision": dict(trade_decision),
+            "shadow_resolution": dict(shadow_resolution),
+            "signals": list(signals),
+            "cross_validation": dict(cross_validation),
+            "active_confidence": active_confidence,
+            "shadow_confidence": shadow_confidence,
+        }
+        if self.write_journal is not None:
+            # T5：审计事实不进主发布事务——记入 journal，由独立 writer session
+            # 重放（AGENTS §九.4：主快照发布、策略审计分属不同 session）。
+            # 返回值先按确定性 decision_id 组装，发布身份与旧行为一致。
+            self.write_journal.record_audit(request)
+            return {"status": "recorded", "decision_ids": self._decision_ids(request)}
         # The decision fact is created now.  The market observation time remains in
         # ``snapshot_json``; using it as the decision time would let validation pick
         # candles that were already complete before the strategy was actually emitted.
         decision_ts = datetime.now(timezone.utc)
         current_price = self._decimal_or_none(snapshot.get("price"))
-        input_hash = payload_hash(dict(snapshot))
-        rows = [
-            {
-                "mode": "active",
-                "model_version": UNIFIED_MODEL_VERSION,
-                "action": str(trade_decision.get("status") or "NO_DIRECTION"),
-                "direction": str(trade_decision.get("side") or "NONE"),
-                "payload": {
-                    "unified_state": dict(active_state),
-                    "trade_decision": dict(trade_decision),
-                    "confidence_kind": "evidence_quality",
-                    "confidence_is_probability": False,
-                },
-                "conflicts": [],
-                "confidence": active_confidence,
-            },
-            {
-                "mode": "shadow",
-                "model_version": "auditable-rules-v3-shadow",
-                "action": str(shadow_resolution.get("permission") or "observe"),
-                "direction": str(shadow_resolution.get("tactical_direction") or "NEUTRAL"),
-                "payload": {
-                    "direction_resolution": dict(shadow_resolution),
-                    "cross_validation": dict(cross_validation),
-                    "confidence_kind": "evidence_quality",
-                    "confidence_is_probability": False,
-                },
-                "conflicts": list(shadow_resolution.get("conflicts") or []),
-                "confidence": shadow_confidence,
-            },
-        ]
+        rows, input_hash = self._audit_rows(request)
         decision_ids: list[str] = []
         try:
             for row in rows:
@@ -445,11 +497,21 @@ class UnifiedStrategyService:
                 )
         except Exception as exc:
             logger.warning("strategy_decision_audit_persist_failed: %s", exc, exc_info=True)
-            # The first fact may already have been flushed. The enclosing
-            # transaction must roll back the whole publication rather than
-            # commit an unmatched active/shadow audit pair.
+            # The first fact may already have been flushed. The owning
+            # transaction (precompute lane: the shared writer; T5 lane: the
+            # dedicated audit session) must roll back the whole batch rather
+            # than commit an unmatched active/shadow audit pair.
             raise
         return {"status": "recorded", "decision_ids": decision_ids}
+
+    async def replay_audit_request(self, request: Mapping[str, Any]) -> dict[str, Any]:
+        """Replay one journal-recorded audit request on this service's session.
+
+        T5 审计独立边界：由调用方在独立 writer session 里重放 active/shadow
+        决策对（pair 原子，失败整对回滚）。decision_id 由输入身份确定，重复
+        重放幂等（已存在则跳过）。
+        """
+        return await self._persist_decision_facts(**dict(request))
 
     @staticmethod
     def _shadow_confidence(signals: list[ModuleSignal]) -> float:

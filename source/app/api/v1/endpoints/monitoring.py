@@ -41,6 +41,7 @@ from app.services.cache_registry import (
 )
 from app.services.final_decision import FinalDecisionService
 from app.services.indicator_monitoring import IndicatorMonitoringService
+from app.services.macro.sync_pipeline import run_macro_sync
 from app.services.monitoring_dashboard import MonitoringDashboardService
 from app.services.precompute import precompute_service
 from app.services.risk import RiskEngine, RiskInput
@@ -513,13 +514,18 @@ async def list_macro_calendar(
     responses={503: {"description": "Macro sync failed; the previous snapshot remains available"}},
 )
 async def sync_macro(
-    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
-    service = IndicatorMonitoringService(MarketRepository(session))
+    # T1 / I2 (tech-debt-backlog I2): this endpoint used to run the whole macro
+    # batch — provider fetches included — inside a held writer session, while
+    # the client (refreshMacro) only waited 20s of the batch's 180s bound.
+    # ``run_macro_sync`` prepares every source with no writer held and
+    # publishes in short transactions: the batch is bounded
+    # (``macro_sync_batch_timeout_seconds``), cancellable (a client disconnect
+    # propagates and writes nothing) and every source keeps its previous
+    # snapshot on timeout or database failure — mapped to 503 below.
     try:
-        await service.seed_defaults()
-        runs = await service.sync_macro()
+        runs = await run_macro_sync()
     except (TimeoutError, SQLAlchemyError) as error:
         raise HTTPException(503, detail="macro_sync_unavailable") from error
     await shared_query_cache.invalidate_prefix("monitoring:macro_calendar:")

@@ -8,8 +8,10 @@ stale / 强制刷新统一包装成 targeted refresh job，返回稳定回执
 关键边界：
 - 同一品种的活动任务用稳定 dedupe key 去重，重复冷读 / 强制刷新返回
   同一份回执，不会叠加并发重建。
-- 构建会写入 setup / audit 事实，统一进入 writer gate，覆盖构建、发布与提交；
-  每个构建有 180 秒边界，扫描按品种串行执行，取消时完整回滚。
+- T5 写事务拆分（AGENTS §九.4）：重算（六周期准备 + 统一合成）在只读
+  session 完成，事实写入记入 write journal；writer 只做「输入身份重查 +
+  整批写入 + 发布」短事务，任何失败整批回滚、保留旧快照；策略审计对在
+  独立 writer session 落库。每个构建有 180 秒边界，取消时完整回滚。
 - 发布的是原始构建 payload，与 precompute worker 相同；价格新鲜度由
   读路径 price_guard 统一裁决，job 内不重复裁决也不据其再入队。
 - 任务生命周期由 RefreshJobService 持久化；进程重启后 queued/running
@@ -39,6 +41,11 @@ from app.services.strategy_signal.errors import StrategyInputUnavailable
 from app.services.strategy_unified.contracts import TIMEFRAME_SPECS
 from app.services.strategy_unified.publication import ensure_degraded_does_not_replace_lkg
 from app.services.strategy_unified.unified_service import UnifiedStrategyService
+from app.services.strategy_unified.write_journal import (
+    InputIdentityRecorder,
+    StrategyWriteJournal,
+    verify_inputs_unchanged,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +130,7 @@ async def _prepare_analysis_inputs(instrument: str) -> None:
 async def _rebuild_operation(
     instrument_id: str, *, reason: str, job_id: str | None = None
 ) -> dict[str, str]:
-    """Job body: rebuild the unified snapshot with its own sessions and publish it."""
+    """Job body: recompute outside the writer, then publish and audit in split sessions."""
     instrument = normalize_instrument_id(instrument_id)
     started = time.perf_counter()
     phase = "preparing_dependencies"
@@ -134,28 +141,41 @@ async def _rebuild_operation(
         if job_id:
             refresh_job_service.report(job_id, phase=phase, progress=progress)
 
-    # The builder persists setup and audit facts, so this is a write
-    # transaction even before the page snapshot is published. Hold the gate
-    # through commit/rollback, including cancellation and timeout.
+    # T5：重算出锁。六周期准备与统一合成为只读 + 纯计算（并发读 session、
+    # 输入身份固定），事实写入只记入 journal 不落库；writer 短事务做
+    # 「输入身份重查 + 整批写入 + 发布」，任一步失败整体回滚保旧快照。
     try:
         async with asyncio.timeout(REBUILD_TIMEOUT_SECONDS):
             report("preparing_dependencies", 5)
             await _prepare_dependencies()
             report("preparing_analysis", 10)
             await _prepare_analysis_inputs(instrument)
-            report("waiting_writer", 15)
-            async with db_manager.writer_session() as writer_session:
-                report("building_strategy", 25)
-                repository = MarketRepository(writer_session)
-                payload = await UnifiedStrategyService(repository).build_unified_strategy(
+            report("computing_strategy", 20)
+            journal = StrategyWriteJournal()
+            async with db_manager.session() as read_session:
+                recorder = InputIdentityRecorder(MarketRepository(read_session))
+                payload = await UnifiedStrategyService(
+                    recorder,
+                    write_journal=journal,
+                    session_source=db_manager,
+                ).build_unified_strategy(
                     instrument,
                     force=True,
                 )
-                cache_key = strategy_unified_cache_key(instrument)
+            cache_key = strategy_unified_cache_key(instrument)
+            report("waiting_writer", 55)
+            async with db_manager.writer_session() as writer_session:
+                repository = MarketRepository(writer_session)
+                report("verifying_inputs", 60)
+                await verify_inputs_unchanged(
+                    repository, recorder, skip_cache_keys=journal.written_cache_keys
+                )
                 await ensure_degraded_does_not_replace_lkg(repository, cache_key, payload)
+                report("writing_facts", 75)
+                await journal.apply(repository)
                 now = datetime.now(timezone.utc)
-                report("publishing_strategy", 95)
-                await MarketRepository(writer_session).upsert_page_snapshot_cache(
+                report("publishing_strategy", 90)
+                await repository.upsert_page_snapshot_cache(
                     cache_key=cache_key,
                     page_type="strategy_unified",
                     instrument_id=instrument,
@@ -171,6 +191,8 @@ async def _rebuild_operation(
                     cost_ms=int((time.perf_counter() - started) * 1000),
                     meta_json={"reason": reason, "lane": "refresh_job"},
                 )
+            report("recording_audit", 95)
+            await _replay_audit(journal)
     except TimeoutError as exc:
         message = (
             f"strategy_unified_rebuild_timeout: instrument={instrument} "
@@ -185,6 +207,21 @@ async def _rebuild_operation(
         payload.get("snapshot_key"),
     )
     return {"cache_key": cache_key, "snapshot_key": str(payload.get("snapshot_key") or "")}
+
+
+async def _replay_audit(journal: StrategyWriteJournal) -> None:
+    """Persist the strategy decision pair in its own writer session.
+
+    主发布与策略审计分属不同 session（AGENTS §九.4）：审计失败以明确错误
+    让 job 记 failed（可重试，decision_id 由输入身份确定、重放幂等），
+    已发布的快照不因审计边界失败而回滚。
+    """
+    request = journal.audit_request
+    if request is None:
+        return
+    async with db_manager.writer_session() as audit_session:
+        await UnifiedStrategyService(MarketRepository(audit_session)).replay_audit_request(request)
+    logger.info("strategy_audit_replayed: instrument=%s", request.get("instrument"))
 
 
 def enqueue_unified_rebuild(instrument_id: str, *, reason: str) -> RefreshReceipt:

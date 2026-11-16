@@ -602,8 +602,11 @@ def _compute_futures_risk(
 class StrategySnapshotBuilder:
     """Build market strategy inputs from existing page bundles only."""
 
-    def __init__(self, repository: MarketRepository) -> None:
+    def __init__(self, repository: MarketRepository, write_journal: Any | None = None) -> None:
         self.repository = repository
+        # T5：非空时派生快照缓存写入记入 journal，由统一重建的 writer 阶段
+        # 串行重放；空时保持旧行为（立即写调用方 session）。
+        self.write_journal = write_journal
 
     async def build(
         self,
@@ -1048,22 +1051,33 @@ class StrategySnapshotBuilder:
         """
 
         now = datetime.now(UTC)
-        await self.repository.upsert_page_snapshot_cache(
-            cache_key=strategy_snapshot_cache_key(instrument_id, timeframe),
-            page_type="strategy",
-            instrument_id=instrument_id,
-            timeframe=timeframe,
-            payload_json={"decision": snapshot},
-            status="ready",
-            cache_state="fresh",
-            snapshot_at=now,
-            data_ts=now,
-            expires_at=expires_at_for_strategy(timeframe, now),
-            source_updated_at=now,
-            source_version=CACHE_SOURCE_VERSION,
-            cost_ms=0,
-            meta_json={"source": "strategy_snapshot_builder"},
-        )
+        cache_key = strategy_snapshot_cache_key(instrument_id, timeframe)
+        values = {
+            "cache_key": cache_key,
+            "page_type": "strategy",
+            "instrument_id": instrument_id,
+            "timeframe": timeframe,
+            "payload_json": {"decision": snapshot},
+            "status": "ready",
+            "cache_state": "fresh",
+            "snapshot_at": now,
+            "data_ts": now,
+            "expires_at": expires_at_for_strategy(timeframe, now),
+            "source_updated_at": now,
+            "source_version": CACHE_SOURCE_VERSION,
+            "cost_ms": 0,
+            "meta_json": {"source": "strategy_snapshot_builder"},
+        }
+        if self.write_journal is not None:
+            # 派生快照缓存是本次重算的输出：标记自产自行，跳过输入重查，
+            # 并把 upsert 延后到 writer 阶段串行重放。
+            self.write_journal.mark_cache_key(cache_key)
+            self.write_journal.defer(
+                "snapshot_cache",
+                lambda repository: repository.upsert_page_snapshot_cache(**values),
+            )
+            return
+        await self.repository.upsert_page_snapshot_cache(**values)
 
     @staticmethod
     def _feature_components(
