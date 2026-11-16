@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from decimal import Decimal, getcontext
@@ -8,7 +9,14 @@ from decimal import Decimal, getcontext
 from app.core.config import settings
 from app.core.decimal_utils import D
 from app.db.models.market import IndicatorRefreshPolicy, IndicatorValue, MarketCandle
-from app.quant.indicators import bbands_series, ema_series, macd_series, rsi_wilder_series
+from app.quant.indicators import (
+    BBANDS_FORMULA_VERSION,
+    RSI_FORMULA_VERSION,
+    bbands_series,
+    ema_series,
+    macd_series,
+    rsi_wilder_series,
+)
 from app.repositories.market_repository import MarketRepository
 from app.services.market import MarketService
 
@@ -85,7 +93,19 @@ class IndicatorService:
                 ts_value,
                 self._series_payload(
                     rsi_wilder_series(closes, rsi_window),
-                    {"window": rsi_window, "source": source_preference, "price_kind": price_kind},
+                    {
+                        "window": rsi_window,
+                        "source": source_preference,
+                        "price_kind": price_kind,
+                        "formula_version": RSI_FORMULA_VERSION,
+                        "input_hash": hashlib.sha256(
+                            json.dumps(
+                                [[str(candle.ts_open), str(candle.close)] for candle in candles],
+                                separators=(",", ":"),
+                            ).encode()
+                        ).hexdigest(),
+                    },
+                    current_only=True,
                 ),
             ),
         ]
@@ -121,15 +141,32 @@ class IndicatorService:
                 "BBANDS",
                 ts_value,
                 {
+                    "formula_version": BBANDS_FORMULA_VERSION,
+                    "input_hash": hashlib.sha256(
+                        json.dumps(
+                            [[str(candle.ts_open), str(candle.close)] for candle in candles],
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest(),
                     "window": bbands_window,
                     "stddev": str(bbands_stddev),
                     "source": source_preference,
                     "price_kind": price_kind,
-                    "middle": str(bands.middle.value),
-                    "upper": str(bands.upper.value),
-                    "lower": str(bands.lower.value),
-                    "bandwidth": str(bands.bandwidth.value),
-                    "percent_b": str(bands.percent_b.value),
+                    "middle": str(bands.middle.current_value)
+                    if bands.middle.current_value is not None
+                    else None,
+                    "upper": str(bands.upper.current_value)
+                    if bands.upper.current_value is not None
+                    else None,
+                    "lower": str(bands.lower.current_value)
+                    if bands.lower.current_value is not None
+                    else None,
+                    "bandwidth": str(bands.bandwidth.current_value)
+                    if bands.bandwidth.current_value is not None
+                    else None,
+                    "percent_b": str(bands.percent_b.current_value)
+                    if bands.percent_b.current_value is not None
+                    else None,
                     "warmup": bands.middle.warmup,
                     "lookback_ready": bands.middle.lookback_ready,
                     "is_immature": bands.middle.is_immature,
@@ -231,9 +268,10 @@ class IndicatorService:
         return await self.repository.add_indicator_value(model)
 
     @staticmethod
-    def _series_payload(result, payload: dict) -> dict:
+    def _series_payload(result, payload: dict, *, current_only: bool = False) -> dict:
         enriched = dict(payload)
-        enriched["value"] = str(result.value)
+        value = result.current_value if current_only else result.value
+        enriched["value"] = str(value) if value is not None else None
         enriched["warmup"] = result.warmup
         enriched["lookback_ready"] = result.lookback_ready
         enriched["is_immature"] = result.is_immature
@@ -242,8 +280,8 @@ class IndicatorService:
     def ema(self, values: Sequence[Decimal], window: int) -> Decimal:
         return ema_series(values, window).value
 
-    def rsi(self, values: Sequence[Decimal], window: int) -> Decimal:
-        return rsi_wilder_series(values, window).value
+    def rsi(self, values: Sequence[Decimal], window: int) -> Decimal | None:
+        return rsi_wilder_series(values, window).current_value
 
     def macd(
         self, values: Sequence[Decimal], fast: int, slow: int, signal: int
@@ -253,6 +291,6 @@ class IndicatorService:
 
     def bollinger_bands(
         self, values: Sequence[Decimal], window: int, stddev: Decimal
-    ) -> tuple[Decimal, Decimal, Decimal]:
+    ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
         result = bbands_series(values, window, stddev)
-        return result.middle.value, result.upper.value, result.lower.value
+        return result.middle.current_value, result.upper.current_value, result.lower.current_value

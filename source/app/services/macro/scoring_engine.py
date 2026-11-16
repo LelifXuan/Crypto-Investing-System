@@ -9,11 +9,7 @@ from app.schemas.market import MacroOverviewIndicatorRead
 from app.services.macro.indicator_key_aliases import canonical_macro_key
 
 DEFAULT_REGISTRY_PATH = (
-    app_paths.resource_root
-    / "app"
-    / "monitoring"
-    / "configs"
-    / "macro_scoring_registry.v1.json"
+    app_paths.resource_root / "app" / "monitoring" / "configs" / "macro_scoring_registry.v1.json"
 )
 
 
@@ -154,10 +150,16 @@ class MacroScoringEngine:
 
         if formula == "event_window_penalty":
             state = str(item.value_text or item.signal_state or "").strip().lower()
+            # An unavailable feed is not a confirmed quiet event window.
+            # Keep it unknown instead of inventing the neutral default 50.
+            if state not in self.EVENT_SCORES:
+                return MacroScoreResult(
+                    orig_key, canonical_key, None, False, formula, "event_state_unavailable"
+                )
             return MacroScoreResult(
                 indicator_key=orig_key,
                 canonical_key=canonical_key,
-                score=self.EVENT_SCORES.get(state, 50),
+                score=self.EVENT_SCORES[state],
                 is_scored=True,
                 formula_id=formula,
             )

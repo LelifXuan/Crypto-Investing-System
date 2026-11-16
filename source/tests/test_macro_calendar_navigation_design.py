@@ -11,10 +11,10 @@ def test_month_navigation_uses_svg_and_visible_labels() -> None:
     assert 'class="calendar-month-button"' in PAGE
     assert 'aria-label="查看上个月"' in PAGE
     assert 'aria-label="查看下个月"' in PAGE
-    assert '<span>上个月</span>' in PAGE
-    assert '<span>下个月</span>' in PAGE
-    assert '>←</button>' not in PAGE
-    assert '>→</button>' not in PAGE
+    assert "<span>上个月</span>" in PAGE
+    assert "<span>下个月</span>" in PAGE
+    assert ">←</button>" not in PAGE
+    assert ">→</button>" not in PAGE
 
 
 def test_month_navigation_has_secondary_button_styling() -> None:

@@ -11,9 +11,7 @@ from app.core.paths import app_paths
 # Defense in depth: if a value of 0 sneaks in (e.g. uninitialised column,
 # ETL bug, etc.) the data layer marks the row as suspect_zero so the
 # UI never renders a misleading 0% unemployment rate.
-UNEMPLOYMENT_LIKE_KEYS = frozenset(
-    {"unemployment_rate", "us_unemployment_rate"}
-)
+UNEMPLOYMENT_LIKE_KEYS = frozenset({"unemployment_rate", "us_unemployment_rate"})
 PERCENT_UNITS = frozenset({"%", "percent"})
 
 DEFAULT_FRESHNESS_WINDOWS = {
@@ -58,9 +56,7 @@ def classify_scoring(
     if normalized in CONDITIONALLY_SCORABLE:
         windows = _freshness_windows().get(frequency, DEFAULT_FRESHNESS_WINDOWS["daily"])
         window_days = (
-            windows.get("extended", 30)
-            if normalized == "stale_cache"
-            else windows.get("seed", 45)
+            windows.get("extended", 30) if normalized == "stale_cache" else windows.get("seed", 45)
         )
         age = _age_days(latest_date)
         if age is not None and age <= window_days:
@@ -171,9 +167,7 @@ def _record_from_live(indicator_id: str, live_obs: Any | None) -> dict[str, Any]
     else:
         observation_ts = getattr(live_obs, "observation_ts", None)
         latest_date = (
-            observation_ts.isoformat()
-            if hasattr(observation_ts, "isoformat")
-            else observation_ts
+            observation_ts.isoformat() if hasattr(observation_ts, "isoformat") else observation_ts
         )
         value = getattr(live_obs, "value_num", None)
         source = getattr(live_obs, "source_provider", None) or "live"
@@ -192,8 +186,7 @@ def _record_from_live(indicator_id: str, live_obs: Any | None) -> dict[str, Any]
             "fallback_level": "suspect_zero",
             "status": "suspect_zero",
             "status_reason": (
-                "观测值落在该指标的无效域（失业率典型域 2-15%），"
-                "不参与评分，等待真实数据覆盖。"
+                "观测值落在该指标的无效域（失业率典型域 2-15%），不参与评分，等待真实数据覆盖。"
             ),
             "is_scored": False,
             "score_block_reason": "value=0 落在失业率无效域。",
@@ -209,9 +202,7 @@ def _record_from_live(indicator_id: str, live_obs: Any | None) -> dict[str, Any]
         "fallback_level": "live_api" if status in {"ok", "live"} else status,
         "status": status,
         "status_reason": (
-            "实时或本地观测值可用。"
-            if status in {"ok", "live"}
-            else _status_reason(status)
+            "实时或本地观测值可用。" if status in {"ok", "live"} else _status_reason(status)
         ),
         "is_scored": False,
         "score_block_reason": None,
@@ -263,8 +254,7 @@ def _freshness_windows() -> dict[str, dict[str, float]]:
     except (OSError, json.JSONDecodeError):
         return DEFAULT_FRESHNESS_WINDOWS
     return (
-        data.get("macro_never_empty", {}).get("freshness_windows_days")
-        or DEFAULT_FRESHNESS_WINDOWS
+        data.get("macro_never_empty", {}).get("freshness_windows_days") or DEFAULT_FRESHNESS_WINDOWS
     )
 
 
@@ -300,9 +290,7 @@ def _parse_date(value: Any | None) -> datetime | None:
         return None
     if isinstance(value, datetime):
         return (
-            value.astimezone(timezone.utc)
-            if value.tzinfo
-            else value.replace(tzinfo=timezone.utc)
+            value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
         )
     text = str(value)
     try:

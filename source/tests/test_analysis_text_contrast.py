@@ -16,9 +16,9 @@ def test_analysis_typography_uses_page_scoped_contrast_tokens() -> None:
 def test_analysis_values_and_supporting_copy_keep_a_clear_hierarchy() -> None:
     css = EDITORIAL_CSS.read_text(encoding="utf-8")
 
-    assert '#page-root :is(.live-price, .signal-value)' in css
-    assert ':is(#analysis-summary, .signal-copy, .realtime-card .mini-card span)' in css
-    assert ':is(.signal-label, .realtime-card .mini-card small)' in css
+    assert "#page-root :is(.live-price, .signal-value)" in css
+    assert ":is(#analysis-summary, .signal-copy, .realtime-card .mini-card span)" in css
+    assert ":is(.signal-label, .realtime-card .mini-card small)" in css
     assert ".realtime-card .mini-card strong" in css
     assert "color: var(--analysis-text-strong);" in css
     assert "color: var(--analysis-text-body);" in css

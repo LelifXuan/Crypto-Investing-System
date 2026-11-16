@@ -1,18 +1,16 @@
 import { api, invalidateCache } from "../core/api.js";
+import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {
   escapeHtml,
-  formatDateOnly,
   formatDateTime,
   formatNumber,
   impactChip,
-  knowledgeTooltip,
   setRoot,
-  tooltipWrap,
+  revealContentOnce,
 } from "../core/dom.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
 import { createWorkbenchState } from "../core/workbenchState.js?v=operator-core-1";
 import { mountWorkbenchUrlState } from "../core/workbenchUrlState.js";
-import { mountInspector } from "../ui/inspector.js?v=operator-core-1";
 import { markWorkbenchRelations } from "../ui/semanticMotion.js?v=operator-core-1";
 
 const MONTH_NAMES = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
@@ -21,9 +19,9 @@ const WEEKDAY_NAMES = ["一", "二", "三", "四", "五", "六", "日"];
 function macroDayId(dateLike) {
   const date = new Date(dateLike);
   if (Number.isNaN(date.getTime())) return "macro:day:unknown";
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `macro:day:${date.getFullYear()}-${month}-${day}`;
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `macro:day:${date.getUTCFullYear()}-${month}-${day}`;
 }
 
 function macroEventId(item) {
@@ -33,16 +31,16 @@ function macroEventId(item) {
 }
 
 function addMonths(date, count) {
-  return new Date(date.getFullYear(), date.getMonth() + count, 1);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + count, 1));
 }
 
 function monthStart(date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
 }
 
 function dayOnly(dateLike) {
   const date = new Date(dateLike);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
 function filterCalendarItems(items) {
@@ -58,35 +56,26 @@ function filterCalendarItems(items) {
 }
 
 function diffDirection(item) {
-  const isReleased = String(item.status || "").toLowerCase() === "released";
-  const hasActual = item.actual_value_num !== null && item.actual_value_num !== undefined;
-  if (!isReleased || !hasActual) {
-    return { kind: "", label: "", reason: "", diff: null };
+  const released = String(item.status || "").toLowerCase() === "released";
+  const actualMissing = item.actual_value_num === null || item.actual_value_num === undefined;
+  if (!released || actualMissing) {
+    const reason = macroReleaseState(item) === "missing"
+      ? "排期已过，发布结果待更新。"
+      : "按官方排期等待发布。";
+    return { kind: "", label: "", reason, diff: null };
   }
-  const actual = Number(item.actual_value_num ?? 0);
-  const consensus = Number(item.consensus_value_num ?? 0);
-  const diff = Number(item.surprise_num ?? (actual - consensus));
-  const key = String(item.event_key || "").toLowerCase();
-
-  if (["fomc", "treasury_refunding", "cn_mof_bond_issuance"].includes(key)) {
-    return { kind: "event", label: "事件型", reason: "这类事件更适合结合正文与市场定价判断。", diff };
+  const consensusMissing = item.consensus_value_num === null || item.consensus_value_num === undefined;
+  if (consensusMissing || item.surprise_num === null || item.surprise_num === undefined) {
+    return { kind: "event", label: "预期差待核验", reason: "缺少发布前预期或首发值。", diff: null };
   }
-  if (key.includes("cpi") || key.includes("ppi") || key.includes("pce")) {
-    if (diff < 0) return { kind: "bullish", label: "利多", reason: "通胀低于预期通常有利于风险资产。", diff };
-    if (diff > 0) return { kind: "bearish", label: "利空", reason: "通胀高于预期通常会压制风险资产。", diff };
-    return { kind: "neutral", label: "影响有限", reason: "与预期一致，额外冲击有限。", diff };
+  const actual = Number(item.actual_value_num);
+  const consensus = Number(item.consensus_value_num);
+  const diff = Number(item.surprise_num);
+  if (![actual, consensus, diff].every(Number.isFinite)) {
+    return { kind: "event", label: "数据待核验", reason: "发布值与预期需要核验。", diff: null };
   }
-  if (key.includes("nfp")) {
-    if (diff > 0 && diff <= 80) return { kind: "bullish", label: "利多", reason: "温和强于预期通常强化增长韧性。", diff };
-    if (diff < -50 || diff > 120) return { kind: "bearish", label: "利空", reason: "明显偏离预期会加剧利率或增长担忧。", diff };
-    return { kind: "neutral", label: "影响有限", reason: "偏离幅度有限。", diff };
-  }
-  if (key.includes("ism") || key.includes("pmi")) {
-    if (diff > 0) return { kind: "bullish", label: "利多", reason: "景气高于预期通常有利于风险偏好。", diff };
-    if (diff < 0) return { kind: "bearish", label: "利空", reason: "景气低于预期通常压制风险偏好。", diff };
-    return { kind: "neutral", label: "影响有限", reason: "与预期一致。", diff };
-  }
-  return { kind: "neutral", label: "影响有限", reason: "需要结合上下文判断。", diff };
+  const label = diff > 0 ? "高于预期" : diff < 0 ? "低于预期" : "符合预期";
+  return { kind: "event", label, reason: label, diff };
 }
 
 function renderMacroValue(value) {
@@ -96,6 +85,42 @@ function renderMacroValue(value) {
   return formatNumber(value, 2);
 }
 
+function macroReleaseState(item) {
+  if (String(item.status || "").toLowerCase() === "released") return "released";
+  if (item.payload_json?.provenance?.time_precision === "date") {
+    const day = item.payload_json.local_date || String(item.scheduled_at || "").slice(0, 10);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    return day >= today ? "scheduled" : "missing";
+  }
+  return new Date(item.scheduled_at).getTime() > Date.now() ? "scheduled" : "missing";
+}
+
+function renderCalendarEvent(item) {
+  const released = String(item.status || "").toLowerCase() === "released";
+  const dateOnly = item.payload_json?.provenance?.time_precision === "date";
+  const date = new Date(item.scheduled_at);
+  const time = dateOnly ? '<span>时间待定</span>'
+    : `<time datetime="${escapeHtml(date.toISOString())}">${date.toISOString().slice(11, 16)} UTC</time>`;
+  const status = released ? "已发布" : macroReleaseState(item) === "scheduled" ? "待发布" : "待更新";
+  const values = [
+    ["实际", released ? renderMacroValue(item.actual_value_num) : ""],
+    ["预期", renderMacroValue(item.consensus_value_num)],
+    ["前值", renderMacroValue(item.previous_value_num)],
+  ].filter(([, value]) => value !== "");
+  const direction = diffDirection(item);
+  const title = String(item.title || item.event_key || "宏观事件")
+    .replace(/，?时刻待核验/g, "").replace(/（\s*）/g, "");
+  return `
+    <article class="calendar-event" data-calendar-event-id="${escapeHtml(item.event_id || item.event_key || "event")}" data-release-state="${released ? "released" : "scheduled"}">
+      <div class="calendar-event-meta">${time}<span>${status}</span></div>
+      <span class="calendar-event-title">${escapeHtml(title)}</span>
+      ${values.length ? `<dl class="calendar-event-values">${values.map(([label, value]) =>
+        `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>` : ""}
+      ${direction.diff === null ? "" : `<span class="calendar-event-surprise">${escapeHtml(direction.label)} ${direction.diff > 0 ? "+" : ""}${escapeHtml(formatNumber(direction.diff, 2))}</span>`}
+    </article>
+  `;
+}
+
 function renderMonthGrid(items, activeMonth) {
   const start = monthStart(activeMonth);
   const end = addMonths(start, 1);
@@ -103,8 +128,8 @@ function renderMonthGrid(items, activeMonth) {
     const ts = new Date(item.scheduled_at);
     return ts >= start && ts < end;
   });
-  const offset = (new Date(start).getDay() + 6) % 7;
-  const daysInMonth = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+  const offset = (start.getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
   const cells = [];
 
   for (let i = 0; i < offset; i += 1) {
@@ -112,7 +137,7 @@ function renderMonthGrid(items, activeMonth) {
   }
 
   for (let day = 1; day <= daysInMonth; day += 1) {
-    const date = new Date(start.getFullYear(), start.getMonth(), day);
+    const date = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), day));
     const dayItems = monthItems.filter((item) => dayOnly(item.scheduled_at).getTime() === date.getTime());
     const dayId = macroDayId(date);
     const relatedIds = dayItems.map(macroEventId);
@@ -120,7 +145,7 @@ function renderMonthGrid(items, activeMonth) {
       inspectionRegistry.set(dayId, {
         id: dayId,
         type: "macro-day",
-        title: `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${day} 日`,
+        title: `${date.getUTCFullYear()} 年 ${date.getUTCMonth() + 1} 月 ${day} 日`,
         current: { label: "事件数量", value: String(dayItems.length) },
         interpretation: "选择当天事件行可查看已发布数据、预期与影响解读。",
         evidence: dayItems.map((item) => ({
@@ -129,23 +154,16 @@ function renderMonthGrid(items, activeMonth) {
           value: String(item.status || "scheduled").toLowerCase() === "released" ? "已发布" : "待发布",
           relatedIds: [macroEventId(item)],
         })),
-        sources: [{ name: "宏观日历", status: "unavailable", updatedAt: null }],
-        updatedAt: dayItems[0]?.scheduled_at || null,
+        sources: [],
+        updatedAt: null,
         relatedIds,
       });
     }
     cells.push(`
-      <div class="calendar-day"${dayItems.length ? ` data-workbench-id="${escapeHtml(dayId)}" data-workbench-selectable tabindex="0" role="button" aria-label="查看 ${date.getMonth() + 1} 月 ${day} 日宏观事件"` : ""}>
+      <div class="calendar-day"${dayItems.length ? ` data-workbench-id="${escapeHtml(dayId)}" data-workbench-selectable tabindex="0" role="button" aria-label="选择 ${date.getUTCMonth() + 1} 月 ${day} 日宏观事件"` : ""}>
         <strong>${day}</strong>
-        <div class="calendar-dot-list">
-          ${dayItems.slice(0, 3).map((item) =>
-            tooltipWrap(
-              '<span class="calendar-dot"></span>',
-              `${item.title} · ${formatDateOnly(item.scheduled_at)}`,
-              "tone-neutral",
-            ),
-          ).join("")}
-          ${dayItems.length > 3 ? `<span class="calendar-more">+${dayItems.length - 3}</span>` : ""}
+        <div class="calendar-event-list">
+          ${dayItems.map(renderCalendarEvent).join("")}
         </div>
       </div>
     `);
@@ -157,31 +175,50 @@ function renderMonthGrid(items, activeMonth) {
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4.5-5 5.5 5 5.5"/></svg>
         <span>上个月</span>
       </button>
-      <strong class="calendar-current-month" aria-live="polite">${activeMonth.getFullYear()} 年 ${MONTH_NAMES[activeMonth.getMonth()]}</strong>
+      <strong class="calendar-current-month" aria-live="polite">${activeMonth.getUTCFullYear()} 年 ${MONTH_NAMES[activeMonth.getUTCMonth()]}</strong>
       <button id="calendar-next-month" class="calendar-month-button" type="button" aria-label="查看下个月" title="下个月">
         <span>下个月</span>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.5 5 5.5-5 5.5"/></svg>
       </button>
     </div>
-    <div class="calendar-weekdays">${WEEKDAY_NAMES.map((name) => `<span>${name}</span>`).join("")}</div>
-    <div class="calendar-grid">${cells.join("")}</div>
+    <div class="calendar-month-scroll" role="region" aria-label="宏观月历，可左右滚动查看日期" tabindex="0">
+      <div class="calendar-weekdays">${WEEKDAY_NAMES.map((name) => `<span>${name}</span>`).join("")}</div>
+      <div class="calendar-grid">${cells.join("")}</div>
+    </div>
   `;
+}
+
+function macroScheduleDisplay(item) {
+  const provenance = item.payload_json?.provenance || {};
+  if (provenance.time_precision === "date") {
+    const day = item.payload_json?.local_date || String(item.scheduled_at || "").slice(0, 10);
+    return `${escapeHtml(day)}<small>仅有日期，未收录发布时间</small>`;
+  }
+  const date = new Date(item.scheduled_at);
+  return Number.isFinite(date.getTime()) ? `${date.toISOString().slice(0, 10)}<small>${date.toISOString().slice(11, 16)} UTC</small>` : "时间未收录";
+}
+
+function macroSourceLink(item) {
+  const scheduleSource = item.payload_json?.provenance?.schedule_source;
+  const source = scheduleSource || item.source_ref;
+  try {
+    const url = new URL(source);
+    // Match the backend's verified official schedule hosts. A general
+    // release/article source is not itself an official schedule link.
+    if (url.protocol !== "https:" || !["bls.gov", "www.bls.gov", "www.federalreserve.gov"].includes(url.hostname)) return "";
+    if (!scheduleSource && !url.pathname.startsWith("/schedule/") && !url.pathname.includes("fomccalendar")) return "";
+    return `<small><a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">官方排期</a></small>`;
+  } catch { return ""; }
 }
 
 function renderCalendarTable(items) {
   return `
-    <div class="section-head">
-      <div>
-        <p class="eyebrow">RELEASE BOARD</p>
-        <h2>宏观事件明细</h2>
-      </div>
-    </div>
     <div class="table-wrap">
-        <table>
+        <table aria-label="宏观事件明细">
           <thead>
             <tr>
               <th>事件</th>
-              <th>时间</th>
+              <th>发布时间（UTC）</th>
               <th>实际</th>
               <th>预期</th>
               <th>前值</th>
@@ -194,10 +231,12 @@ function renderCalendarTable(items) {
               const direction = diffDirection(item);
               const isReleased = String(item.status || "").toLowerCase() === "released";
               const actualDisplay = isReleased ? renderMacroValue(item.actual_value_num) : "";
-              const consensusDisplay = isReleased ? renderMacroValue(item.consensus_value_num) : "";
-              const previousDisplay = isReleased ? renderMacroValue(item.previous_value_num) : "";
+              const consensusDisplay = renderMacroValue(item.consensus_value_num);
+              const previousDisplay = renderMacroValue(item.previous_value_num);
               const diffDisplay = direction.diff === null ? "" : `${direction.diff > 0 ? "+" : ""}${formatNumber(direction.diff, 2)}`;
-              const statusDisplay = direction.kind ? impactChip(direction.kind, direction.reason) : "";
+              const releaseState = macroReleaseState(item);
+              const stateLabel = isReleased ? "已核验发布值" : releaseState === "missing" ? "尚未收录发布值" : "等待发布";
+              const statusDisplay = impactChip("neutral", direction.reason, direction.label || stateLabel);
               const id = macroEventId(item);
               const dayId = macroDayId(item.scheduled_at);
               const inspection = {
@@ -205,33 +244,32 @@ function renderCalendarTable(items) {
                 type: "macro-event",
                 title: item.title || item.event_key || "宏观事件",
                 current: direction.kind
-                  ? { label: "影响", value: direction.label, marketTone: direction.kind }
-                  : { label: "状态", value: isReleased ? "已发布" : "等待发布" },
+                  ? { label: "预期差", value: direction.label, marketTone: "neutral" }
+                  : { label: "状态", value: stateLabel },
                 interpretation: direction.reason || "等待事件发布后解读。",
                 evidence: isReleased ? [
                   { id: `${id}:actual`, label: "实际值", value: actualDisplay || "—" },
                   { id: `${id}:consensus`, label: "预期值", value: consensusDisplay || "—" },
                 ] : [],
-                sources: [{ name: "宏观日历", status: ["live", "stale", "degraded", "unavailable"].includes(item.source_status) ? item.source_status : "unavailable", updatedAt: item.updated_at || null }],
-                updatedAt: item.scheduled_at || null,
+                sources: [],
+                updatedAt: null,
                 relatedIds: [dayId],
               };
               inspectionRegistry.set(id, inspection);
               return `
-                <tr data-workbench-id="${id}" data-workbench-selectable tabindex="0" role="button"
-                    data-workbench-title="${(item.title || "").replace(/"/g, "&quot;")}"
-                    data-workbench-value="${(direction.label || (isReleased ? "已发布" : "等待发布")).replace(/"/g, "&quot;")}"
-                    data-workbench-tone="${direction.kind || ""}"
-                    data-workbench-interpretation="${(direction.reason || "").replace(/"/g, "&quot;")}"
-                    data-workbench-actual="${actualDisplay.replace(/"/g, "&quot;")}"
-                    data-workbench-consensus="${consensusDisplay.replace(/"/g, "&quot;")}"
-                    data-workbench-updated-at="${item.scheduled_at || ""}"
-                    aria-label="查看 ${item.title} 上下文">
+                <tr data-macro-release-state="${releaseState}" data-workbench-id="${escapeHtml(id)}" data-workbench-selectable tabindex="0" role="button"
+                    data-workbench-title="${escapeHtml(item.title || "")}"
+                    data-workbench-value="${escapeHtml(direction.label || stateLabel)}"
+                    data-workbench-tone="${escapeHtml(direction.kind || "")}"
+                    data-workbench-interpretation="${escapeHtml(direction.reason || "")}"
+                    data-workbench-actual="${escapeHtml(actualDisplay)}"
+                    data-workbench-consensus="${escapeHtml(consensusDisplay)}"
+                    aria-label="${escapeHtml(`查看 ${item.title || "宏观事件"} 上下文`)}">
                   <td>
-                    <strong>${item.title}</strong>
-                    <small>${String(item.event_key || "").toUpperCase().replaceAll("_", " ")}</small>
+                    <strong>${escapeHtml(String(item.title || "").replace(/，?时刻待核验/g, "").replace(/（\s*）/g, ""))}</strong>
+                    ${macroSourceLink(item)}
                   </td>
-                  <td>${formatDateOnly(item.scheduled_at)}</td>
+                  <td>${macroScheduleDisplay(item)}</td>
                   <td>${actualDisplay}</td>
                   <td>${consensusDisplay}</td>
                   <td>${previousDisplay}</td>
@@ -240,13 +278,13 @@ function renderCalendarTable(items) {
                 </tr>
               `;
             }).join("")}
-          </tbody>` : `<tbody class="macro-table-empty">
+          </tbody><tbody class="macro-filter-empty" hidden><tr><td colspan="7">当前读取范围暂无待发布事件。</td></tr></tbody>` : `<tbody class="macro-table-empty">
             <tr>
               <td colspan="7">
                 <div class="macro-empty-state">
                   <strong>当前没有可展示的宏观事件</strong>
-                  <span>可能是日历尚未同步或当前月份没有计划内事件。点击「更新日历」重新拉取；同步成功且确无事件时属正常状态。</span>
-                  <span class="macro-empty-updated">最近同步：${macroLastSyncedAt ? escapeHtml(formatDateTime(macroLastSyncedAt)) : "尚未同步"}</span>
+                  <span>当前范围暂无事件。系统会自动读取后续发布的排期。</span>
+
                 </div>
               </td>
             </tr>
@@ -256,28 +294,59 @@ function renderCalendarTable(items) {
   `;
 }
 
-let autoSyncedMacro = false;
+
 // 2026-09-04 (ui-audit P2#13): 空表明细需要真实同步时间,区分
 // 「尚未同步」与「同步成功但无事件」。
-let macroLastSyncedAt = null;
 let workbenchState = null;
 let workbenchUrl = null;
 let workbenchUnsubscribe = null;
 let workbenchInteractionController = null;
-let inspector = null;
 const inspectionRegistry = new Map();
 
-function ensureMacroWorkbench(root) {
+function captureMacroFocus(container) {
+  const active = document.activeElement;
+  if (!active || !container.contains(active)) return null;
+  const owner = active.closest("[data-workbench-id]");
+  const rows = [...container.querySelectorAll("tr[data-workbench-selectable]")].filter((row) => !row.hidden);
+  return {
+    id: active.id || null,
+    objectId: owner?.dataset.workbenchId || null,
+    sourceHref: active.matches("a[href]") ? active.getAttribute("href") : null,
+    filter: active.dataset.macroRecords || null,
+    rowIndex: rows.indexOf(owner),
+  };
+}
+
+function restoreMacroFocus(container, context, recordFilter) {
+  if (!context) return;
+  const visible = (element) => element?.isConnected && !element.closest("[hidden]") && !element.disabled;
+  let target = context.id && container.querySelector(`[id="${CSS.escape(context.id)}"]`);
+  if (!target && context.filter) target = container.querySelector(`[data-macro-records="${CSS.escape(context.filter)}"]`);
+  if (!target && context.objectId) {
+    target = container.querySelector(`[data-workbench-id="${CSS.escape(context.objectId)}"]`);
+    if (context.sourceHref && target) {
+      target = [...target.querySelectorAll("a[href]")].find((link) => link.getAttribute("href") === context.sourceHref) || target;
+    }
+  }
+  // A published/removed event can leave the pending list. Continue from the
+  // nearest remaining row, without changing the user's chosen record filter.
+  if (!visible(target) && context.rowIndex >= 0) {
+    const rows = [...container.querySelectorAll("tr[data-workbench-selectable]")].filter(visible);
+    target = rows[Math.min(context.rowIndex, rows.length - 1)];
+  }
+  if (!visible(target)) target = container.querySelector(`[data-macro-records="${CSS.escape(recordFilter)}"]`);
+  if (visible(target)) target.focus({ preventScroll: true });
+}
+
+function ensureMacroWorkbench(root, revealSelection = () => {}) {
   if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "macro-calendar" });
-  inspector?.destroy();
-  inspector = mountInspector(root.querySelector("#macro-inspector"), {
-    state: workbenchState,
-    returnFocus: () => root.querySelector("#macro-sync-button"),
-  });
   workbenchInteractionController?.abort();
   workbenchInteractionController = new AbortController();
   const signal = workbenchInteractionController.signal;
-  const selectable = (target) => target instanceof Element ? target.closest("[data-workbench-selectable]") : null;
+  // Official source links own their native click/Enter action. Row selection
+  // must not prevent keyboard navigation to those links.
+  const selectable = (target) => target instanceof Element && !target.closest("a[href]")
+    ? target.closest("[data-workbench-selectable]") : null;
   root.addEventListener("pointerover", (event) => {
     const element = selectable(event.target);
     const id = element?.dataset.workbenchId;
@@ -306,6 +375,7 @@ function ensureMacroWorkbench(root) {
     if (item) workbenchState.select(item, { trigger: element });
   }, { signal });
   root.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { workbenchState.clearSelection(); return; }
     if (event.key !== "Enter" && event.key !== " ") return;
     const element = selectable(event.target);
     if (!element) return;
@@ -315,7 +385,11 @@ function ensureMacroWorkbench(root) {
     if (item) workbenchState.select(item, { trigger: element });
   }, { signal });
   workbenchUnsubscribe?.();
+  let lastSelectionId = workbenchState.getSnapshot().selection?.id || null;
   workbenchUnsubscribe = workbenchState.subscribe((snapshot) => {
+    const id = snapshot.selection?.id || null;
+    if (id !== lastSelectionId) revealSelection(id);
+    lastSelectionId = id;
     markWorkbenchRelations(root, snapshot);
   });
 }
@@ -324,35 +398,14 @@ function ensureMacroWorkbench(root) {
 // 2026-08-19: market-events-style context bar — unified 3-column card with
 // title + inline metrics + actions, replacing the separate summary cards
 // and table toolbar. Mirrors the events-context-bar design language.
-function renderContextBar(items, isCalendarCollapsed) {
-  const released = items.filter((item) => item.status === "released").length;
-  const scheduled = items.filter((item) => item.status !== "released").length;
-  const fomc = items.filter((item) => String(item.event_key || "").includes("fomc")).length;
-  const core = items.filter((item) => ["us_cpi", "us_nfp", "ism_mfg", "ism_srv"].includes(item.event_key)).length;
+function renderContextBar(items, isCalendarCollapsed, recordFilter = "scheduled") {
+  const scheduled = items.filter((item) => macroReleaseState(item) === "scheduled").length;
   return `
     <div class="macro-calendar-head">
-      <div class="macro-context-copy">
-        <p class="eyebrow">CALENDAR</p>
-        <h2 class="page-display-title">宏观日历</h2>
+      <div class="macro-record-filters" role="group" aria-label="排期范围">
+        <button type="button" class="secondary" data-macro-records="scheduled" aria-pressed="${recordFilter === "scheduled"}">待发布 <small>${scheduled}</small></button>
+        <button type="button" class="secondary" data-macro-records="all" aria-pressed="${recordFilter === "all"}">全部记录 <small>${items.length}</small></button>
       </div>
-      <dl class="macro-metrics-grid">
-        <div class="macro-inline-metric">
-          <dt>已发布</dt>
-          <dd>${released}</dd>
-        </div>
-        <div class="macro-inline-metric">
-          <dt>待发布</dt>
-          <dd>${scheduled}</dd>
-        </div>
-        <div class="macro-inline-metric">
-          <dt>FOMC</dt>
-          <dd>${fomc}</dd>
-        </div>
-        <div class="macro-inline-metric">
-          <dt>核心发布</dt>
-          <dd>${core}</dd>
-        </div>
-      </dl>
       <div class="macro-context-actions">
         ${renderDisclosureToggle({
           id: "macro-calendar-toggle",
@@ -362,7 +415,6 @@ function renderContextBar(items, isCalendarCollapsed) {
           collapseLabel: "收起日历",
           className: "macro-calendar-toggle",
         })}
-        <button id="macro-sync-button" class="primary-button compact" type="button">更新日历</button>
       </div>
     </div>
   `;
@@ -375,13 +427,7 @@ function renderCalendarSkeleton() {
       <article class="card macro-calendar-card is-collapsed">
         <header class="macro-calendar-card-head">
           <div class="macro-calendar-head">
-            <div class="macro-context-copy"><p class="eyebrow">CALENDAR</p><h2 class="page-display-title">宏观日历</h2></div>
-            <dl class="macro-metrics-grid">
-              <div class="skeleton-cell" style="width:64px;height:32px"></div>
-              <div class="skeleton-cell" style="width:64px;height:32px"></div>
-              <div class="skeleton-cell" style="width:64px;height:32px"></div>
-              <div class="skeleton-cell" style="width:64px;height:32px"></div>
-            </dl>
+            <div class="macro-record-filters" role="group" aria-label="排期范围"><button type="button" class="secondary" disabled>待发布</button><button type="button" class="secondary" disabled>全部记录</button></div>
             <div class="macro-context-actions">
               ${renderDisclosureToggle({
                 controls: "macro-calendar-body",
@@ -391,7 +437,6 @@ function renderCalendarSkeleton() {
                 className: "macro-calendar-toggle",
                 disabled: true,
               })}
-              <button class="primary-button compact" type="button" disabled>更新日历</button>
             </div>
           </div>
         </header>
@@ -401,18 +446,17 @@ function renderCalendarSkeleton() {
         <article id="macro-calendar-detail" class="card macro-calendar-detail-card">
           <div class="skeleton-cell" style="height:200px"></div>
         </article>
-        <aside class="workbench-inspector" id="macro-inspector" hidden></aside>
       </div>
     </section>
   `;
 }
 
 // 宏观日历卡片：标题行 + 日历网格（标题行在卡片顶部，始终可见）
-function renderMacroCalendarCard(items, currentMonth, isCalendarCollapsed) {
+function renderMacroCalendarCard(items, currentMonth, isCalendarCollapsed, recordFilter) {
   return `
     <article class="card macro-calendar-card${isCalendarCollapsed ? " is-collapsed" : ""}">
       <header class="macro-calendar-card-head">
-        ${renderContextBar(items, isCalendarCollapsed)}
+        ${renderContextBar(items, isCalendarCollapsed, recordFilter)}
       </header>
       <div id="macro-calendar-body" class="macro-calendar-body" ${isCalendarCollapsed ? "hidden" : ""}>
         ${renderMonthGrid(items, currentMonth)}
@@ -441,30 +485,18 @@ function renderMacroDetailCard(items) {
 
 export async function renderMacroCalendar({ commands } = {}) {
   if (!workbenchState) workbenchState = createWorkbenchState({ scopeId: "macro-calendar" });
-  workbenchUrl = mountWorkbenchUrlState(workbenchState, inspectionRegistry, { fallbackId: "macro-sync-button" });
+  workbenchUrl = mountWorkbenchUrlState(workbenchState, inspectionRegistry, { fallbackId: "macro-calendar-toggle" });
   let currentMonth = monthStart(new Date());
   let isCalendarCollapsed = true;
+  let recordFilter = new URL(location.href).searchParams.has("inspect") ? "all" : "scheduled";
   let disposed = false;
   const pageController = new AbortController();
-  let loadRevision = 0;
-  let refreshInFlight = false;
-  let refreshCalendar = async () => {};
+  let loadRevision = 0, lastRenderSignature = null, lastRenderedMonth = null;
   let expandCalendar = () => {};
-  commands?.register({ id: "macro:refresh", label: "更新宏观日历", enabled: () => !disposed && !refreshInFlight && Boolean(document.getElementById("macro-sync-button")), run: () => refreshCalendar() });
   commands?.register({ id: "macro:expand", label: "展开宏观日历", run: () => expandCalendar(true) });
-  commands?.register({ id: "macro:close-inspector", label: "关闭当前 Inspector", enabled: () => Boolean(workbenchState?.getSnapshot().selection), run: () => workbenchState.clearSelection() });
+  commands?.register({ id: "macro:close-inspector", label: "取消事件选中", enabled: () => Boolean(workbenchState?.getSnapshot().selection), run: () => workbenchState.clearSelection() });
   let weekdaysScrollHandler = null;
   let fadeRaf = null;
-  let workbenchFocusTimer = null;
-
-  const restoreMacroWorkbenchFocus = () => {
-    if (workbenchFocusTimer) window.clearTimeout(workbenchFocusTimer);
-    workbenchFocusTimer = window.setTimeout(() => {
-      workbenchFocusTimer = null;
-      const target = document.getElementById("macro-sync-button");
-      if (target?.isConnected && !target.disabled) target.focus({ preventScroll: true });
-    }, 0);
-  };
   setRoot(renderCalendarSkeleton());
 
   const renderStatus = (message, tone = "neutral") => {
@@ -472,48 +504,77 @@ export async function renderMacroCalendar({ commands } = {}) {
     // Call sites are kept as no-ops so loading/error paths need no individual edits.
   };
 
-  async function load(force = false) {
+  async function load(force = false, signal = pageController.signal) {
     const revision = ++loadRevision;
     if (force) invalidateCache("/macro/calendar");
     if (force) renderStatus("正在同步宏观日历", "loading");
-    let payload = await api.getMacroCalendar(300, { signal: pageController.signal });
-    let items = filterCalendarItems(payload || []);
-    macroLastSyncedAt = new Date().toISOString();
-    if (false && !items.length && !force && !autoSyncedMacro) {
-      autoSyncedMacro = true;
-      renderStatus("正在同步宏观日历", "loading");
-      await api.refreshMacro();
-      invalidateCache("/macro/calendar");
-      payload = await api.getMacroCalendar(300);
-      items = filterCalendarItems(payload || []);
-      renderStatus(items.length ? "数据已就绪" : "同步完成，但暂无宏观事件", items.length ? "success" : "warning");
+    let payload, readError = false;
+    try { payload = await api.getMacroCalendar(300, { signal }); }
+    catch (error) {
+      if (signal.aborted || disposed) return;
+      const container = document.getElementById("macro-calendar-container");
+      container?.querySelector(".macro-read-status")?.remove();
+      container?.insertAdjacentHTML("afterbegin", '<p class="macro-read-status" role="status">日历暂不可读，系统将自动重读。</p>');
+      if (lastRenderSignature !== null) return false;
+      payload = []; readError = true;
     }
-    if (disposed || revision !== loadRevision) return;
+    let items = filterCalendarItems(payload || []);
 
+    if (disposed || signal.aborted || revision !== loadRevision) return;
+
+    const signature = JSON.stringify([items, items.map(macroReleaseState), currentMonth.toISOString()]);
+    if (!readError) document.querySelector(".macro-read-status")?.remove();
+    if (signature === lastRenderSignature) return !readError;
+    if (!readError) lastRenderSignature = signature;
     const container = document.getElementById("macro-calendar-container");
+    const focusContext = captureMacroFocus(container);
+    const monthKey = currentMonth.toISOString();
+    const scrollLeft = lastRenderedMonth === monthKey ? container.querySelector(".calendar-month-scroll")?.scrollLeft || 0 : 0;
+    lastRenderedMonth = monthKey;
     const selectedId = workbenchState?.getSnapshot().selection?.id || null;
+    workbenchUnsubscribe?.();
+    workbenchUnsubscribe = null;
+    workbenchState.clearPreview();
     inspectionRegistry.clear();
-    // Replace calendar + detail (inside workbench-layout); inspector stays
-    // mounted by ensureMacroWorkbench below.
+    // Keep date/row relations without duplicating their values in a sidebar.
     container.innerHTML = `
-      ${renderMacroCalendarCard(items, currentMonth, isCalendarCollapsed)}
+      ${renderMacroCalendarCard(items, currentMonth, isCalendarCollapsed, recordFilter)}
       <div class="workbench-page-layout macro-workbench-layout">
         ${renderMacroDetailCard(items)}
-        <aside class="workbench-inspector" id="macro-inspector" hidden></aside>
       </div>
     `;
-    ensureMacroWorkbench(document);
+    const applyRecordFilter = (next) => {
+      recordFilter = next;
+      let visible = 0;
+      container.querySelectorAll("tr[data-macro-release-state]").forEach((row) => {
+        row.hidden = next !== "all" && row.dataset.macroReleaseState !== "scheduled";
+        if (!row.hidden) visible += 1;
+      });
+      container.querySelectorAll("[data-macro-records]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.macroRecords === next)));
+      const empty = container.querySelector(".macro-filter-empty");
+      if (empty) empty.hidden = visible > 0;
+    };
+    applyRecordFilter(recordFilter);
+    container.querySelectorAll("[data-macro-records]").forEach((button) => button.addEventListener("click", () => {
+      workbenchState.clearSelection({ restoreFocus: false });
+      applyRecordFilter(button.dataset.macroRecords);
+    }));
+    revealContentOnce(container, { signal: pageController.signal });
     renderStatus(items.length ? "数据已就绪" : "当前范围暂无宏观事件", items.length ? "success" : "info");
     if (selectedId) {
       const updated = inspectionRegistry.get(selectedId);
-      if (updated) workbenchState.select(updated, { trigger: document.querySelector(`[data-workbench-id="${CSS.escape(selectedId)}"]`) });
-      else {
-        workbenchState.clearSelection({ restoreFocus: false });
-        restoreMacroWorkbenchFocus();
-      }
+      const target = container.querySelector(`[data-workbench-id="${CSS.escape(selectedId)}"]`);
+      if (updated && !target?.hidden) workbenchState.select(updated, { trigger: target });
+      else workbenchState.clearSelection({ restoreFocus: false });
     }
-
+    ensureMacroWorkbench(document, (id) => {
+      const row = id && container.querySelector(`tr[data-workbench-id="${CSS.escape(id)}"]`);
+      if (row?.hidden) applyRecordFilter("all");
+    });
     workbenchUrl?.dataReady();
+    const monthScroll = container.querySelector(".calendar-month-scroll");
+    if (monthScroll) monthScroll.scrollLeft = scrollLeft;
+    restoreMacroFocus(container, focusContext, recordFilter);
     if (weekdaysScrollHandler) {
       window.removeEventListener("scroll", weekdaysScrollHandler);
       weekdaysScrollHandler = null;
@@ -562,6 +623,7 @@ export async function renderMacroCalendar({ commands } = {}) {
         bindWeekdaysFade();
       }
     };
+    if (readError) container.insertAdjacentHTML("afterbegin", '<p class="macro-read-status" role="status">日历暂不可读，系统将自动重读。</p>');
     document.getElementById("macro-calendar-toggle")?.addEventListener("click", () => expandCalendar(isCalendarCollapsed));
 
     document.getElementById("calendar-prev-month").addEventListener("click", async () => {
@@ -574,35 +636,14 @@ export async function renderMacroCalendar({ commands } = {}) {
       currentMonth = addMonths(currentMonth, 1);
       await load();
     });
-    refreshCalendar = async () => {
-      if (disposed || refreshInFlight) return;
-      refreshInFlight = true;
-      const button = document.getElementById("macro-sync-button");
-      if (button) {
-        button.disabled = true;
-        button.textContent = "更新中";
-      }
-      try {
-        renderStatus("正在更新宏观日历", "loading");
-        await api.refreshMacro({ signal: pageController.signal });
-        if (disposed) return;
-        await load(true);
-        renderStatus("数据已就绪", "success");
-      } finally {
-        refreshInFlight = false;
-        if (button) {
-          button.disabled = false;
-          button.textContent = "更新日历";
-        }
-      }
-    };
-    document.getElementById("macro-sync-button").addEventListener("click", () => { void refreshCalendar().catch(() => { if (!disposed) renderStatus("更新失败，已保留日历", "warning"); }); }, { signal: pageController.signal });
+    return !readError;
   }
 
   const loadPromise = load().catch((error) => {
     if (!disposed) workbenchUrl?.dataReady();
     if (!disposed) console.error("macro-calendar:initial-load:error", error);
   });
+  const automatic = mountAutomaticRead(({signal}) => load(true, signal), {signal: pageController.signal});
   return {
     async unmount() {
       disposed = true;
@@ -617,17 +658,13 @@ export async function renderMacroCalendar({ commands } = {}) {
       workbenchUnsubscribe = null;
       workbenchInteractionController?.abort();
       workbenchInteractionController = null;
-      inspector?.destroy();
-      inspector = null;
       workbenchUrl?.destroy();
       workbenchUrl = null;
       workbenchState?.destroy();
       workbenchState = null;
-      if (workbenchFocusTimer) window.clearTimeout(workbenchFocusTimer);
-      workbenchFocusTimer = null;
       inspectionRegistry.clear();
     },
-    async pause() {},
-    async resume() {},
+    async pause() { automatic.pause(); },
+    async resume() { automatic.resume(); },
   };
 }

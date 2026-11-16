@@ -23,7 +23,9 @@ def test_api_source_configs_are_present() -> None:
 
     assert data_sources.exists()
     assert indicator_map.exists()
-    assert json.loads(data_sources.read_text(encoding="utf-8"))["version"] == "macro_data_sources_v2"
+    assert (
+        json.loads(data_sources.read_text(encoding="utf-8"))["version"] == "macro_data_sources_v2"
+    )
     assert (
         json.loads(indicator_map.read_text(encoding="utf-8"))["version"]
         == "macro_indicator_api_map_v1"

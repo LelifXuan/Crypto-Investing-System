@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
-from math import sqrt
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Sequence
 
 from app.core.decimal_utils import DECIMAL_ZERO
+from app.quant.directional import directional_series
+
+BBANDS_FORMULA_VERSION = "bollinger-population-decimal-v2"
+BBANDS_WORKING_PRECISION = 80
+RSI_FORMULA_VERSION = "rsi-wilder-flat-undefined-v2"
 
 
 def _to_decimal(value: Decimal | float | int | str) -> Decimal:
@@ -15,7 +19,7 @@ def _to_decimal(value: Decimal | float | int | str) -> Decimal:
 
 
 def _decimal_sqrt(value: Decimal) -> Decimal:
-    return Decimal(str(sqrt(float(value)))) if value > 0 else DECIMAL_ZERO
+    return value.sqrt() if value > 0 else DECIMAL_ZERO
 
 
 @dataclass(slots=True)
@@ -24,6 +28,11 @@ class IndicatorSeriesResult:
     warmup: int
     lookback_ready: bool
     is_immature: bool
+
+    @property
+    def current_value(self) -> Decimal | None:
+        """Current slot only: never borrow an older value or fabricate zero."""
+        return self.series[-1] if self.series else None
 
     @property
     def value(self) -> Decimal:
@@ -172,7 +181,10 @@ def rsi_wilder_series(
         else:
             current_gain = ((current_gain * Decimal(window - 1)) + gains[index]) / Decimal(window)
             current_loss = ((current_loss * Decimal(window - 1)) + losses[index]) / Decimal(window)
-        if current_loss == 0:
+        if current_gain == 0 and current_loss == 0:
+            # RSI = 100 * gain / (gain + loss); 0 / 0 is undefined.
+            series.append(None)
+        elif current_loss == 0:
             series.append(Decimal("100"))
         else:
             rs = current_gain / current_loss
@@ -317,8 +329,29 @@ def bbands_series(
     window: int = 20,
     stddev: Decimal | float | int = Decimal("2"),
 ) -> BBandsSeriesResult:
+    # Fixed working precision covers the 38-digit stored prices and their
+    # squared deviations; replay must not depend on a caller's Decimal context.
+    with localcontext() as context:
+        context.prec = BBANDS_WORKING_PRECISION
+        context.rounding = ROUND_HALF_EVEN
+        return _bbands_series_fixed_context(values, window, stddev)
+
+
+def _bbands_series_fixed_context(
+    values: Sequence[Decimal | float | int],
+    window: int,
+    stddev: Decimal | float | int,
+) -> BBandsSeriesResult:
+    if type(window) is not int or window < 1:
+        raise ValueError("bbands_window_invalid")
     prices = [_to_decimal(item) for item in values]
     multiplier = _to_decimal(stddev)
+    if (
+        any(not price.is_finite() for price in prices)
+        or not multiplier.is_finite()
+        or multiplier < 0
+    ):
+        raise ValueError("bbands_input_invalid")
     middles: list[Decimal | None] = []
     uppers: list[Decimal | None] = []
     lowers: list[Decimal | None] = []
@@ -338,8 +371,8 @@ def bbands_series(
         std = _decimal_sqrt(variance)
         upper = middle + (std * multiplier)
         lower = middle - (std * multiplier)
-        width = ((upper - lower) / middle) if middle else DECIMAL_ZERO
-        percent_b = ((sample[-1] - lower) / (upper - lower)) if upper != lower else DECIMAL_ZERO
+        width = ((upper - lower) / middle) if middle else None
+        percent_b = ((sample[-1] - lower) / (upper - lower)) if upper != lower else None
         middles.append(middle)
         uppers.append(upper)
         lowers.append(lower)
@@ -371,65 +404,20 @@ def adx_wilder_series(
     closes: Sequence[Decimal | float | int],
     window: int = 14,
 ) -> dict[str, IndicatorSeriesResult]:
-    high_values = [_to_decimal(item) for item in highs]
-    low_values = [_to_decimal(item) for item in lows]
-    close_values = [_to_decimal(item) for item in closes]
-    if len(close_values) < 2:
-        empty = IndicatorSeriesResult(
-            series=[None for _ in close_values],
-            warmup=window,
-            lookback_ready=False,
-            is_immature=True,
+    series = directional_series(
+        [_to_decimal(v) for v in highs],
+        [_to_decimal(v) for v in lows],
+        [_to_decimal(v) for v in closes],
+        window,
+    )
+    result = {}
+    for name, values in series.items():
+        minimum = 2 * window if name == "adx" else window + 1
+        ready = len(closes) >= minimum
+        result[name] = IndicatorSeriesResult(
+            values, warmup=window, lookback_ready=ready, is_immature=not ready
         )
-        return {"adx": empty, "plus_di": empty, "minus_di": empty, "dx": empty}
-    plus_dm_raw: list[Decimal] = [DECIMAL_ZERO]
-    minus_dm_raw: list[Decimal] = [DECIMAL_ZERO]
-    for index in range(1, len(close_values)):
-        up_move = high_values[index] - high_values[index - 1]
-        down_move = low_values[index - 1] - low_values[index]
-        plus_dm_raw.append(up_move if up_move > down_move and up_move > 0 else DECIMAL_ZERO)
-        minus_dm_raw.append(down_move if down_move > up_move and down_move > 0 else DECIMAL_ZERO)
-    tr = true_range_series(high_values, low_values, close_values)
-    tr_smooth = _wilder_smooth(tr, window)
-    plus_smooth = _wilder_smooth(plus_dm_raw, window)
-    minus_smooth = _wilder_smooth(minus_dm_raw, window)
-    plus_di_series: list[Decimal | None] = []
-    minus_di_series: list[Decimal | None] = []
-    dx_series: list[Decimal | None] = []
-    for index in range(len(close_values)):
-        atr_value = tr_smooth[index] if index < len(tr_smooth) else None
-        plus_value = plus_smooth[index] if index < len(plus_smooth) else None
-        minus_value = minus_smooth[index] if index < len(minus_smooth) else None
-        if atr_value in {None, DECIMAL_ZERO} or plus_value is None or minus_value is None:
-            plus_di_series.append(None)
-            minus_di_series.append(None)
-            dx_series.append(None)
-            continue
-        plus_di = (plus_value / atr_value) * Decimal("100")
-        minus_di = (minus_value / atr_value) * Decimal("100")
-        total = plus_di + minus_di
-        dx = (abs(plus_di - minus_di) / total) * Decimal("100") if total else DECIMAL_ZERO
-        plus_di_series.append(plus_di)
-        minus_di_series.append(minus_di)
-        dx_series.append(dx)
-    dx_numeric = [item if item is not None else DECIMAL_ZERO for item in dx_series]
-    adx_series = _wilder_smooth(dx_numeric, window)
-    di_ready, di_immature = _lookback_status(len(close_values), window + 1, window)
-    adx_ready, adx_immature = _lookback_status(len(close_values), (window * 2) - 1, window)
-    return {
-        "plus_di": IndicatorSeriesResult(
-            plus_di_series, warmup=window, lookback_ready=di_ready, is_immature=di_immature
-        ),
-        "minus_di": IndicatorSeriesResult(
-            minus_di_series, warmup=window, lookback_ready=di_ready, is_immature=di_immature
-        ),
-        "dx": IndicatorSeriesResult(
-            dx_series, warmup=window, lookback_ready=di_ready, is_immature=di_immature
-        ),
-        "adx": IndicatorSeriesResult(
-            adx_series, warmup=window, lookback_ready=adx_ready, is_immature=adx_immature
-        ),
-    }
+    return result
 
 
 def obv_series(

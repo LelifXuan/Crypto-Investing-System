@@ -20,7 +20,7 @@ export const analysisObjectId = (key) => `analysis:${key}`;
 
 export function buildAnalysisInspections({ analysis: a, cards, bundle, phase, direction, descriptions }) {
   const fields = {
-    'ema-trend': [['EMA 30', last(a.ema30)], ['EMA 60', last(a.ema60)], ['EMA 120', last(a.ema120)]],
+    'ema-trend': [['EMA 30', last(a.ema30)], ['EMA 60', last(a.ema60)], ['EMA 90', last(a.ema90)]],
     adx: [['ADX', last(a.adxValues.adxValues)], ['+DI', last(a.adxValues.plusDi)], ['-DI', last(a.adxValues.minusDi)]],
     macd: [['MACD 柱', last(a.macdValues.hist)], ['MACD', last(a.macdValues.line)], ['信号线', last(a.macdValues.signal)]],
     rsi: [['RSI 14', last(a.rsiValues)]],

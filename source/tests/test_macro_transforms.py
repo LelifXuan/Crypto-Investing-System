@@ -36,10 +36,7 @@ def _month(year: int, month: int) -> datetime:
 def _series(start_year: int, start_month: int, count: int, value):
     """Build a list of ``count`` consecutive monthly points starting at
     ``(start_year, start_month)`` all carrying the same ``value``."""
-    return [
-        (_month(start_year, start_month + i), value)
-        for i in range(count)
-    ]
+    return [(_month(start_year, start_month + i), value) for i in range(count)]
 
 
 class TestComputeYoyPct:

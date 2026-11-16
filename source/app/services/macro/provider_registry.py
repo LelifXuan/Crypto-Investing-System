@@ -46,7 +46,9 @@ class MacroProviderRegistry:
 
     def resolve(self, *, source_provider: str, source_kind: str):
         canonical = canonical_provider_key(source_provider)
-        aliases_to_try = [source_provider, canonical] if canonical != source_provider else [source_provider]
+        aliases_to_try = (
+            [source_provider, canonical] if canonical != source_provider else [source_provider]
+        )
         for sp in aliases_to_try:
             for provider in self._providers:
                 # 2026-07-23: skip stub providers (e.g. agushuju, tushare,

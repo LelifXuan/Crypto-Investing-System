@@ -28,12 +28,12 @@ def test_stale_mark_shows_true_age_in_warning_tone() -> None:
     assert "MARK_STALE_AFTER_MS" in ANALYSIS
     assert "applyMarkFreshness" in ANALYSIS
     assert "报价过期" in ANALYSIS
-    assert 'chip chip-warning' in ANALYSIS
+    assert "chip chip-warning" in ANALYSIS
     # the age label formats days/hours, not a fake "Live"
     assert '"实时"' in ANALYSIS
     assert 'statusChip("Live"' not in ANALYSIS
     start = ANALYSIS.index("applyMarkFreshness")
-    helper_block = ANALYSIS[start:start + 1500]
+    helper_block = ANALYSIS[start : start + 1500]
     assert '"chip-bullish"' not in helper_block
 
 
@@ -63,7 +63,7 @@ def test_display_latest_mark_refuses_overaged_bundle_payload() -> None:
     # latestDisplayedMark when the bundle payload exceeds the cutoff. The
     # placeholder "等待最新报价" copy is the user-visible signal.
     start = ANALYSIS.index("function displayLatestMark(")
-    block = ANALYSIS[start:start + 1500]
+    block = ANALYSIS[start : start + 1500]
     assert "fromBundle" in block
     assert "BUNDLE_MARK_STALE_AFTER_MS" in block
     assert "等待最新报价" in block
@@ -73,5 +73,5 @@ def test_display_latest_mark_keeps_strict_newer_than_previous_guard() -> None:
     # Pre-existing invariant: never let an older payload overwrite a newer
     # display. The new bundle-too-stale branch must not have weakened this.
     start = ANALYSIS.index("function displayLatestMark(")
-    block = ANALYSIS[start:start + 1500]
+    block = ANALYSIS[start : start + 1500]
     assert "timestamp >= Date.parse(latestDisplayedMark.ts_event)" in block

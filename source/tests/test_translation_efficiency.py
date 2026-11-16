@@ -100,8 +100,9 @@ async def test_translate_event_texts_translates_title_and_summary_in_parallel(mo
 
 
 @pytest.mark.asyncio
-async def test_provider_backoff_window_is_short():
+async def test_provider_backoff_window_is_short(monkeypatch):
     """429 退避 300s → 30s：一次限流不应停摆整个 provider 五分钟。"""
+    monkeypatch.setattr(MarketEventTranslationService, "_provider_backoff_until", {})
     service = MarketEventTranslationService(enabled=True, provider="tencent_tmt")
     marked = service._mark_provider_backoff("RequestLimitExceeded: QPS limit exceeded")
     assert marked

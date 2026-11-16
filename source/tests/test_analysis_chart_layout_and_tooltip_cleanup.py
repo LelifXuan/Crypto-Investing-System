@@ -27,35 +27,33 @@ def test_six_charts_use_the_requested_three_by_two_reading_order() -> None:
 
 
 def test_floating_surfaces_use_editorial_paper_tokens() -> None:
-    block = EDITORIAL[EDITORIAL.index("/* Floating surfaces use"):]
+    block = EDITORIAL[EDITORIAL.index("/* Floating surfaces use") :]
     assert ".tooltip-bubble," in block
     assert ".page-guide-panel" in block
     assert "background: var(--surface-elevated)" in block
     assert "color: var(--text-primary)" in block
     assert ".dropdown-popover {" in block
-    dropdown_block = block[block.index(".dropdown-popover {"):]
-    dropdown_block = dropdown_block[:dropdown_block.index("}")]
+    dropdown_block = block[block.index(".dropdown-popover {") :]
+    dropdown_block = dropdown_block[: dropdown_block.index("}")]
     assert "background: var(--surface)" in dropdown_block
 
 
 def test_market_regime_rail_uses_shared_section_spacing() -> None:
     root_rule = (
-        'body[data-page="market-analysis"] #page-root '
-        '{ display: grid; gap: var(--space-section); }'
+        'body[data-page="market-analysis"] #page-root { display: grid; gap: var(--space-section); }'
     )
     assert root_rule in EDITORIAL
-    assert ':is(.analysis-hero-grid, #analysis-signal-cards) { margin-bottom: 0; }' in EDITORIAL
-    assert '.status-mode-badge { margin-block: 0; }' in EDITORIAL
+    assert ":is(.analysis-hero-grid, #analysis-signal-cards) { margin-bottom: 0; }" in EDITORIAL
+    assert ".status-mode-badge { margin-block: 0; }" in EDITORIAL
 
 
 def test_mark_snapshot_returns_to_compact_right_rail_proportion() -> None:
     assert (
-        '.analysis-hero-grid { grid-template-columns: minmax(620px, 1fr) '
-        'minmax(300px, 0.34fr);'
+        ".analysis-hero-grid { grid-template-columns: minmax(620px, 1fr) minmax(300px, 0.34fr);"
     ) in EDITORIAL
     assert (
-        '@media (max-width: 1180px)' in EDITORIAL
-        and '.analysis-hero-grid { grid-template-columns: 1fr; }' in EDITORIAL
+        "@media (max-width: 1180px)" in EDITORIAL
+        and ".analysis-hero-grid { grid-template-columns: 1fr; }" in EDITORIAL
     )
 
 
@@ -74,5 +72,5 @@ def test_vwap_interpretation_uses_formula_not_prose_comparison() -> None:
 def test_analysis_status_does_not_render_inert_regime_buttons() -> None:
     assert "analysis-regime-objects" not in PAGE
     assert "analysis-regime-objects" not in EDITORIAL
-    assert 'analysis:volatility-phase' not in PAGE
-    assert 'analysis:directional-bias' not in PAGE
+    assert "analysis:volatility-phase" not in PAGE
+    assert "analysis:directional-bias" not in PAGE

@@ -136,12 +136,11 @@ def test_proxy_state_refreshes_after_ttl(monkeypatch, tmp_path) -> None:
 
 
 def test_volatility_source_proxy_policies_are_explicit() -> None:
-    assert proxy_detector.proxy_for_source(
-        "deribit_dvol", True, "http://127.0.0.1:7890"
-    ) == "http://127.0.0.1:7890"
-    assert proxy_detector.proxy_for_source(
-        "volmex", True, "http://127.0.0.1:7890"
-    ) is None
+    assert (
+        proxy_detector.proxy_for_source("deribit_dvol", True, "http://127.0.0.1:7890")
+        == "http://127.0.0.1:7890"
+    )
+    assert proxy_detector.proxy_for_source("volmex", True, "http://127.0.0.1:7890") is None
 
 
 def test_init_network_fast_path_under_500ms(monkeypatch, tmp_path) -> None:

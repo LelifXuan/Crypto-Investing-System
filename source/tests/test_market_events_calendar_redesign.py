@@ -34,9 +34,9 @@ def test_calendar_controls_use_compact_editorial_treatment() -> None:
     assert "--disclosure-fg: var(--white);" in EDITORIAL
 
 
-def test_event_stream_refresh_is_primary_and_translation_is_secondary() -> None:
+def test_event_stream_only_exposes_translation_preference() -> None:
     assert 'id="events-translate-toggle" class="ghost-button compact"' in PAGE
-    assert 'id="events-refresh" class="primary-button compact"' in PAGE
+    assert 'id="events-refresh"' not in PAGE
     assert 'body[data-page="market-events"] #events-translate-toggle {' in EDITORIAL
     assert 'body[data-page="market-events"] #events-refresh {' in EDITORIAL
 
@@ -46,7 +46,7 @@ def test_event_stream_actions_live_in_feed_without_a_summary_rail() -> None:
     assert "mountContextRail" not in PAGE
     assert '<section class="grid cols-4 events-metrics-grid"' not in PAGE
     assert 'class="events-feed-actions"' in PAGE
-    assert 'id="events-refresh"' in PAGE
+    assert 'id="events-refresh"' not in PAGE
     assert 'id="events-translate-toggle"' in PAGE
 
 

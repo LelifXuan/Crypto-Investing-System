@@ -22,7 +22,7 @@ def test_release_header_uses_frosted_glass_instead_of_beige_gradient() -> None:
 
 
 def test_release_rows_fade_before_crossing_the_sticky_header() -> None:
-    assert '#macro-calendar-detail .table-wrap::before {' in STYLES
+    assert "#macro-calendar-detail .table-wrap::before {" in STYLES
     assert "position: sticky" in STYLES
     assert "height: 16px" in STYLES
     assert "rgba(255, 255, 255, 0.98)" in STYLES

@@ -224,8 +224,15 @@ async def test_macro_overview_event_window_statuses(macro_overview_db) -> None:
                 surprise_num=None,
                 importance="high",
                 status="scheduled",
-                source_ref=None,
-                payload_json={},
+                source_ref="https://www.bls.gov/schedule/news_release/cpi.htm",
+                payload_json={
+                    "provenance": {
+                        "schedule_verified": True,
+                        "schedule_source": "https://www.bls.gov/schedule/news_release/cpi.htm",
+                        "verified_at": "2026-04-01T00:00:00Z",
+                        "time_precision": "minute",
+                    }
+                },
             )
         )
 
@@ -233,4 +240,5 @@ async def test_macro_overview_event_window_statuses(macro_overview_db) -> None:
 
     assert overview.event_window_status == "临近发布"
     assert overview.next_event_title == "US CPI (2026-04)"
-    assert overview.operation_bias == "observe"
+    assert overview.operation_bias == "unavailable"
+    assert overview.total_score is None

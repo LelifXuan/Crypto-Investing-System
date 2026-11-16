@@ -8,6 +8,7 @@ import socket
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -15,16 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def _backend_up() -> bool:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(0.3)
+def _backend_up(base_url: str) -> bool:
     try:
-        s.connect(("127.0.0.1", 8002))
-        return True
-    except (socket.error, socket.timeout):
+        parsed = urlsplit(base_url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        with socket.create_connection((parsed.hostname, port), timeout=0.3):
+            return True
+    except (OSError, ValueError):
         return False
-    finally:
-        s.close()
 
 
 @pytest.fixture
@@ -68,13 +67,13 @@ def _mock_mode_bundle(page, mode):
 
 def test_range_mode_badge_visible(base_url):
     """When the analysis payload reports mode='range', the status-bar badge is shown."""
-    if not _backend_up():
-        pytest.skip("backend not running on :8002")
+    if not _backend_up(base_url):
+        pytest.skip("configured backend not running")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1366, "height": 900})
+        ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = ctx.new_page()
         _mock_mode_bundle(page, "range")
         _open_analysis(page, base_url)
@@ -91,13 +90,13 @@ def test_range_mode_badge_visible(base_url):
 
 def test_transition_mode_badge_visible(base_url):
     """Transition badge gives a user-facing direction and execution plan."""
-    if not _backend_up():
-        pytest.skip("backend not running on :8002")
+    if not _backend_up(base_url):
+        pytest.skip("configured backend not running")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1366, "height": 900})
+        ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = ctx.new_page()
         _mock_mode_bundle(page, "transition")
         _open_analysis(page, base_url)
@@ -121,13 +120,13 @@ def test_focus_banner_removed_on_analysis_page(base_url):
     indicator page (2026-08-11 product decision — the content duplicates the
     AI strategy page; only the compact status-mode badge remains). Whatever the
     mode or ?focus= param, `.status-focus-banner` must not appear."""
-    if not _backend_up():
-        pytest.skip("backend not running on :8002")
+    if not _backend_up(base_url):
+        pytest.skip("configured backend not running")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1366, "height": 900})
+        ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = ctx.new_page()
         _open_analysis(page, base_url, "?focus=breakout")
         page.wait_for_timeout(2000)
@@ -149,13 +148,13 @@ def test_focus_banner_removed_on_analysis_page(base_url):
 def test_focus_banner_absent_without_param(base_url):
     """No `.status-focus-banner` is ever rendered on the analysis page (the
     wide banner was removed on 2026-08-11), regardless of URL params."""
-    if not _backend_up():
-        pytest.skip("backend not running on :8002")
+    if not _backend_up(base_url):
+        pytest.skip("configured backend not running")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1366, "height": 900})
+        ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = ctx.new_page()
         _open_analysis(page, base_url)
         page.wait_for_timeout(2000)
@@ -173,8 +172,9 @@ def test_mode_badge_markup_has_no_emoji_or_text_arrow():
     of platform-dependent emoji and textual arrows."""
     source = (ROOT / "app" / "static" / "pages" / "analysis.js").read_text(encoding="utf-8")
     start = source.index("function renderModeBadge")
-    end = source.index("function setRefreshBusy", start)
-    badge_block = source[start:end]
+    # Scope the check to the badge itself. The unrelated manual-refresh
+    # helper was retired when reading pages adopted automatic updates.
+    badge_block = source[start:].split("\nfunction ", 1)[0]
     assert "📊" not in badge_block, "Range badge must not use emoji"
     assert "⚡" not in badge_block, "Transition badge must not use emoji"
     assert "→" not in badge_block, "Status badge must not use textual arrow"
@@ -193,13 +193,13 @@ def test_focus_banner_never_renders_when_data_empty(base_url):
     Kept as a browser test rather than deleted so future re-introductions of
     the banner are reviewed against this decision.
     """
-    if not _backend_up():
-        pytest.skip("backend not running on :8002")
+    if not _backend_up(base_url):
+        pytest.skip("configured backend not running")
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
-        ctx = browser.new_context(viewport={"width": 1366, "height": 900})
+        ctx = browser.new_context(viewport={"width": 2560, "height": 1440})
         page = ctx.new_page()
 
         # Intercept the analysis bundle response and short-circuit

@@ -1,3 +1,9 @@
+import { mountAutomaticRead } from "../ui/automaticRead.js";
+import {referenceRsi,referenceKdj,referenceCci,applyReferenceMaturity,describeReferenceMacd,describeReferenceObv as obvInterpretation,describeReferenceCci as cciInterpretation} from "./analysisMaturity.js";
+import { bandwidthPercent, volatilityLevel } from "./analysisVolatility.js";
+import { referenceVegas } from "./analysisVegas.js";
+import { calculateDmi, DMI_FORMULA_VERSION } from "./analysisDmi.js";
+let automaticRead = null;
 let api;
 let invalidateCache;
 let appState;
@@ -13,6 +19,7 @@ let impactChip;
 let knowledgeTooltip;
 let setRoot;
 let revealStagger;
+let revealContentOnce;
 let skeletonPhaseStyle;
 let statusBanner;
 let statusChip;
@@ -70,6 +77,7 @@ async function ensureDeps() {
     knowledgeTooltip,
     setRoot,
     revealStagger,
+    revealContentOnce,
     skeletonPhaseStyle,
     statusBanner,
     statusChip,
@@ -173,27 +181,7 @@ function rollingStd(values, period) {
   return output;
 }
 
-function rsi(values, period = 14) {
-  const output = [50];
-  let avgGain = 0;
-  let avgLoss = 0;
-  for (let index = 1; index < values.length; index += 1) {
-    const delta = values[index] - values[index - 1];
-    const gain = Math.max(delta, 0);
-    const loss = Math.max(-delta, 0);
-    if (index <= period) {
-      avgGain += gain;
-      avgLoss += loss;
-      output.push(50);
-      continue;
-    }
-    avgGain = ((avgGain * (period - 1)) + gain) / period;
-    avgLoss = ((avgLoss * (period - 1)) + loss) / period;
-    const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
-    output.push(100 - (100 / (1 + rs)));
-  }
-  return output;
-}
+function rsi(values, period = 14) { return referenceRsi(values,period); }
 
 function macd(values) {
   const fast = ema(values, 12);
@@ -238,53 +226,9 @@ function vwap(highs, lows, closes, volumes, window = 50) {
   return output;
 }
 
-function kdj(highs, lows, closes, period = 9) {
-  const k = [];
-  const d = [];
-  const j = [];
-  let prevK = 50;
-  let prevD = 50;
-  for (let index = 0; index < closes.length; index += 1) {
-    const start = Math.max(0, index - period + 1);
-    const high = Math.max(...highs.slice(start, index + 1));
-    const low = Math.min(...lows.slice(start, index + 1));
-    const rsv = high === low ? 50 : ((closes[index] - low) / (high - low)) * 100;
-    const currentK = (2 * prevK + rsv) / 3;
-    const currentD = (2 * prevD + currentK) / 3;
-    const currentJ = 3 * currentK - 2 * currentD;
-    k.push(currentK);
-    d.push(currentD);
-    j.push(currentJ);
-    prevK = currentK;
-    prevD = currentD;
-  }
-  return { k, d, j };
-}
+function kdj(highs, lows, closes, period = 9) { return referenceKdj(highs,lows,closes,period); }
 
-function cci(highs, lows, closes, period = 20) {
-  const typical = closes.map((c, i) => (highs[i] + lows[i] + c) / 3);
-  const output = new Array(typical.length);
-  let sum = 0;
-  const ring = new Array(period);
-  let ringIdx = 0;
-  let ringCount = 0;
-  let devSum = 0;
-  for (let i = 0; i < typical.length; i++) {
-    sum += typical[i];
-    if (i >= period) sum -= typical[i - period];
-    const count = Math.min(period, i + 1);
-    const mean = sum / count;
-    const absDev = Math.abs(typical[i] - mean);
-    if (ringCount >= period) devSum -= ring[ringIdx];
-    ring[ringIdx] = absDev;
-    ringIdx = (ringIdx + 1) % period;
-    devSum += absDev;
-    if (ringCount < period) ringCount++;
-    const meanDev = devSum / (ringCount || 1);
-    output[i] = meanDev === 0 ? 0 : (typical[i] - mean) / (0.015 * meanDev);
-  }
-  return output;
-}
+function cci(highs, lows, closes, period = 20) { return referenceCci(highs,lows,closes,period); }
 
 function atr(highs, lows, closes, period = 14) {
   const ranges = highs.map((high, index) => {
@@ -295,80 +239,24 @@ function atr(highs, lows, closes, period = 14) {
       Math.abs(lows[index] - closes[index - 1]),
     );
   });
-  return sma(ranges, period);
-}
-
-function wilderSmooth(values, period) {
-  const output = [];
-  let smoothed = 0;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = Number(values[index] || 0);
-    if (index < period) {
-      smoothed += value;
-      output.push(index === period - 1 ? smoothed : 0);
-      continue;
-    }
-    smoothed = smoothed - (smoothed / period) + value;
-    output.push(smoothed);
+  // Match the published ATR: the first value is the mean of the first
+  // period true ranges, then Wilder's recursive smoothing (alpha = 1/n).
+  const output = Array(ranges.length).fill(null);
+  if (!Number.isInteger(period) || period <= 0 || ranges.length < period) return output;
+  const initial = ranges.slice(0, period);
+  if (!initial.every(Number.isFinite)) return output;
+  let value = initial.reduce((sum, range) => sum + range, 0) / period;
+  output[period - 1] = value;
+  for (let index = period; index < ranges.length; index += 1) {
+    if (!Number.isFinite(ranges[index])) break;
+    value = ((period - 1) * value + ranges[index]) / period;
+    output[index] = value;
   }
   return output;
 }
 
 function adx(highs, lows, closes, period = 14) {
-  const trueRanges = [];
-  const plusDm = [];
-  const minusDm = [];
-
-  for (let index = 0; index < closes.length; index += 1) {
-    if (index === 0) {
-      trueRanges.push(highs[index] - lows[index]);
-      plusDm.push(0);
-      minusDm.push(0);
-      continue;
-    }
-    const upMove = highs[index] - highs[index - 1];
-    const downMove = lows[index - 1] - lows[index];
-    trueRanges.push(Math.max(
-      highs[index] - lows[index],
-      Math.abs(highs[index] - closes[index - 1]),
-      Math.abs(lows[index] - closes[index - 1]),
-    ));
-    plusDm.push(upMove > downMove && upMove > 0 ? upMove : 0);
-    minusDm.push(downMove > upMove && downMove > 0 ? downMove : 0);
-  }
-
-  const smoothedTr = wilderSmooth(trueRanges, period);
-  const smoothedPlusDm = wilderSmooth(plusDm, period);
-  const smoothedMinusDm = wilderSmooth(minusDm, period);
-  const plusDi = smoothedPlusDm.map((value, index) => {
-    const trValue = smoothedTr[index] || 0;
-    return trValue === 0 ? 0 : (value / trValue) * 100;
-  });
-  const minusDi = smoothedMinusDm.map((value, index) => {
-    const trValue = smoothedTr[index] || 0;
-    return trValue === 0 ? 0 : (value / trValue) * 100;
-  });
-  const dx = plusDi.map((value, index) => {
-    const denominator = value + minusDi[index];
-    return denominator === 0 ? 0 : (Math.abs(value - minusDi[index]) / denominator) * 100;
-  });
-  const adxValues = [];
-  let prevAdx = 0;
-  for (let index = 0; index < dx.length; index += 1) {
-    if (index < (period * 2) - 2) {
-      adxValues.push(0);
-      continue;
-    }
-    if (index === (period * 2) - 2) {
-      const initial = dx.slice(period - 1, (period * 2) - 1);
-      prevAdx = initial.reduce((sum, value) => sum + value, 0) / initial.length;
-      adxValues.push(prevAdx);
-      continue;
-    }
-    prevAdx = ((prevAdx * (period - 1)) + dx[index]) / period;
-    adxValues.push(prevAdx);
-  }
-  return { adxValues, plusDi, minusDi };
+  return calculateDmi(highs, lows, closes, period);
 }
 
 function bbands(values, period = 20, multiplier = 2) {
@@ -376,7 +264,7 @@ function bbands(values, period = 20, multiplier = 2) {
   const std = rollingStd(values, period);
   const upper = middle.map((value, index) => value + (std[index] * multiplier));
   const lower = middle.map((value, index) => value - (std[index] * multiplier));
-  const width = upper.map((value, index) => value - lower[index]);
+  const width = upper.map((value, index) => Number.isFinite(value) && Number.isFinite(lower[index]) && middle[index]>0 ? (value-lower[index])/middle[index] : null);
   return { upper, middle, lower, width };
 }
 
@@ -389,44 +277,53 @@ function buildLabels(candles, timeframe) {
   });
 }
 
-function classifyEmaRegime({ closes, ema30, ema60, ema120, atrValues }) {
-  const c = closes.at(-1) || 0;
-  const e30 = ema30.at(-1) || 0;
-  const e60 = ema60.at(-1) || 0;
-  const e120 = ema120.at(-1) || 0;
-  const bullishOrder = e30 > e60 && e60 > e120;
-  const bearishOrder = e30 < e60 && e60 < e120;
-  const emaMax = Math.max(e30, e60, e120);
-  const emaMin = Math.min(e30, e60, e120);
+function classifyEmaRegime({ closes, ema30, ema60, ema90, atrValues, sampleCount }) {
+  if(sampleCount<90) return {state:"unavailable",tone:"neutral",label:"排列待确认",summary:"EMA30/60/90 完整周期不足，排列待确认。"};
+  const c = closes.at(-1);
+  const e30 = ema30.at(-1);
+  const e60 = ema60.at(-1);
+  const e90 = ema90.at(-1);
+  if (![c, e30, e60, e90].every((value) => Number.isFinite(value) && value > 0)) {
+    return {state:"unavailable",tone:"neutral",label:"排列待确认",summary:"最近收盘价或均线缺失，排列待确认。"};
+  }
+  const bullishOrder = e30 > e60 && e60 > e90;
+  const bearishOrder = e30 < e60 && e60 < e90;
+  const emaMax = Math.max(e30, e60, e90);
+  const emaMin = Math.min(e30, e60, e90);
   const spreadPct = c > 0 ? ((emaMax - emaMin) / c) * 100 : 0;
-  const atr = atrValues?.at(-1) || Math.abs(c - e30);
-  const distAtr = atr > 0 ? Math.abs(c - e30) / atr : 0;
-  const distPct = c > 0 ? Math.abs((c - e30) / c) * 100 : 0;
-  const extended = distAtr >= 1.5 || distPct >= 3.0;
+  const atr = atrValues?.at(-1);
+  const distAtr = Number.isFinite(atr) && atr > 0 ? Math.abs(c - e30) / atr : null;
+  // A price's percentage distance from EMA30 uses EMA30 as the reference.
+  const distPct = Math.abs((c - e30) / e30) * 100;
+  const extended = (distAtr !== null && distAtr >= 1.5) || distPct >= 3.0;
+  const atrDetail = distAtr === null ? "" : ` (${distAtr.toFixed(1)}x ATR)`;
 
   if (bullishOrder) {
-    if (extended) return { state: "risk_hot", tone: "event", label: "多头延续但追高风险", summary: `EMA 多头排列 · 价格偏离 EMA30 ${distPct.toFixed(1)}% (${distAtr.toFixed(1)}x ATR)，趋势延续但追价风险上升。` };
+    if (c < e30) return { state: "bullish_pullback", tone: "neutral", label: "多头排列但收盘回落", summary: `EMA 多头排列 · 最近收盘价低于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，上行结构面临回撤。` };
+    if (extended) return { state: "risk_hot", tone: "event", label: "多头延续但追高风险", summary: `EMA 多头排列 · 最近收盘价高于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，追高风险上升。` };
     if (spreadPct >= 0.8) return { state: "strong_bullish", tone: "bullish", label: "多头排列", summary: `EMA 多头排列 · 均线间距 ${spreadPct.toFixed(2)}%，趋势结构健康。` };
     return { state: "bullish", tone: "bullish", label: "多头排列", summary: `EMA 多头排列 · 均线间距偏窄 ${spreadPct.toFixed(2)}%，方向向上但动能温和。` };
   }
   if (bearishOrder) {
-    if (extended) return { state: "risk_cold", tone: "event", label: "空头延续但追空风险", summary: `EMA 空头排列 · 价格低于 EMA30 ${distPct.toFixed(1)}%，反弹仍受压制。` };
+    if (c > e30) return { state: "bearish_rebound", tone: "neutral", label: "空头排列但收盘反弹", summary: `EMA 空头排列 · 最近收盘价高于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，下行结构面临反弹。` };
+    if (extended) return { state: "risk_cold", tone: "event", label: "空头延续但追空风险", summary: `EMA 空头排列 · 最近收盘价低于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，追空风险上升。` };
     if (spreadPct >= 0.8) return { state: "strong_bearish", tone: "bearish", label: "空头排列", summary: `EMA 空头排列 · 均线间距 ${spreadPct.toFixed(2)}%，空头结构清晰。` };
     return { state: "bearish", tone: "bearish", label: "空头排列", summary: `EMA 空头排列 · 均线间距偏窄，空头结构但动能温和。` };
   }
 
-  if (spreadPct <= 0.6) return { state: "neutral", tone: "neutral", label: "均线纠缠", summary: `EMA 均线纠缠 · EMA30/60/120 间距仅 ${spreadPct.toFixed(2)}%，方向优势不足，等待收盘脱离成本带。` };
+  if (spreadPct <= 0.6) return { state: "neutral", tone: "neutral", label: "均线纠缠", summary: `EMA 均线纠缠 · EMA30/60/90 间距仅 ${spreadPct.toFixed(2)}%，方向优势不足，等待收盘脱离成本带。` };
   return { state: "neutral", tone: "neutral", label: "均线交错", summary: `EMA 均线交错 · 排列尚未形成一致，需等待方向确认。` };
 }
 
 function signalTone(text) {
-  if (text.startsWith("强趋势偏多") || text.startsWith("多头增强") || text.startsWith("偏多") || text.startsWith("中性偏多") || text.startsWith("强势扩张") || text.startsWith("超卖修复") || text.startsWith("趋势成形偏多") || text.startsWith("金叉")) return "bullish";
-  if (text.startsWith("强趋势偏空") || text.startsWith("空头增强") || text.startsWith("偏空") || text.startsWith("中性偏空") || text.startsWith("弱势扩张") || text.startsWith("死叉")) return "bearish";
+  if (text.startsWith("多头排列") || text.startsWith("强趋势偏多") || text.startsWith("多头增强") || text.startsWith("偏多") || text.startsWith("中性偏多") || text.startsWith("强势扩张") || text.startsWith("超卖修复") || text.startsWith("趋势成形偏多") || text.startsWith("金叉")) return "bullish";
+  if (text.startsWith("空头排列") || text.startsWith("强趋势偏空") || text.startsWith("空头增强") || text.startsWith("偏空") || text.startsWith("中性偏空") || text.startsWith("弱势扩张") || text.startsWith("死叉")) return "bearish";
   if (text.startsWith("超买风险") || text.startsWith("过热") || text.startsWith("事件型") || text.startsWith("多头延续但") || text.startsWith("空头延续但")) return "event";
   return "neutral";
 }
 
 function signalLabel(text) {
+  if (text.includes("待确认") || text.includes("窗口不足")) return "待确认";
   if (text.startsWith("强趋势偏多")) return "强趋势偏多";
   if (text.startsWith("强趋势偏空")) return "强趋势偏空";
   if (text.startsWith("趋势成形偏多")) return "趋势成形偏多";
@@ -459,68 +356,35 @@ function signalLabel(text) {
   return text.slice(0, 4);
 }
 
-function trendInterpretation(close, ema30Value, ema60Value, ema120Value, rsiValue) {
-  if (close > ema30Value && ema30Value > ema60Value && ema60Value > ema120Value) return "偏多，价格站在 EMA30/60/120 之上。";
-  if (close < ema30Value && ema30Value < ema60Value && ema60Value < ema120Value) return "偏空，价格位于均线体系下方。";
-  if (rsiValue >= 60) return "中性偏多，趋势仍偏向多头。";
-  if (rsiValue <= 40) return "中性偏空，结构尚未明显修复。";
-  return "整理状态，等待方向确认。";
+function trendInterpretation(close, ema30Value, ema60Value, ema90Value, sampleCount) {
+  if(sampleCount<90) return "EMA30/60/90 完整周期不足，排列待确认。";
+  if (![close,ema30Value,ema60Value,ema90Value].every(v=>Number.isFinite(v) && v>0)) return "EMA30/60/90 当前读数待确认。";
+  const position=close>ema30Value ? "上方" : close<ema30Value ? "下方" : "附近";
+  if (ema30Value > ema60Value && ema60Value > ema90Value) return `多头排列；价格在 EMA30 ${position}。`;
+  if (ema30Value < ema60Value && ema60Value < ema90Value) return `空头排列；价格在 EMA30 ${position}。`;
+  return "均线纠缠／交错，EMA30/60/90 尚未形成同向排列。";
 }
 
 function rsiInterpretation(value) {
+  if (!Number.isFinite(value)) return "RSI 读数待确认，需完整且有效的计算窗口。";
   if (value >= 75) return "超买风险，动量很强但追高回撤风险上升。";
   if (value >= 60) return "偏多，RSI 处于强势区但尚未极端。";
-  if (value > 45) return "中性，情绪未到极端区。";
+  if (value > 45) return "中性，RSI 位于45至60之间。";
   if (value > 30) return "偏空，反弹动能仍不足。";
   return "超卖修复，空头惯性较强但存在技术修复弹性。";
 }
 
-function macdInterpretation(histValue, lineValue, signalValue, previousHistValue = 0) {
-  const slope = histValue - previousHistValue;
-  if (histValue > 0 && lineValue > 0 && slope > 0) return "偏多，MACD 在零轴上方增强，多头动能占优。";
-  if (histValue > 0 && lineValue > signalValue) return "中性偏多，MACD 仍在零轴上方但柱状值扩张放缓。";
-  if (histValue < 0 && lineValue < 0 && slope < 0) return "偏空，MACD 在零轴下方增强，空头动能占优。";
-  if (histValue < 0 && slope > 0) return "中性偏空，零轴下方空头动能收敛，处于修复阶段。";
-  return "中性，动量切换尚不明确。";
+function macdInterpretation(histValue,lineValue,signalValue,previousHistValue=null) {
+  return describeReferenceMacd(histValue,lineValue,signalValue,previousHistValue);
 }
 
-function vegasInterpretation(close, ema12Value, fastLow, fastHigh, slowLow) {
-  if (close > fastHigh && ema12Value > fastHigh) return "偏多，价格与 EMA12 共同站上快轨。";
-  if (close < slowLow && ema12Value < fastLow) return "偏空，价格跌出慢轨下沿。";
-  if (close >= fastLow && close <= fastHigh) return "中性，价格回到快轨内部。";
-  return "观望，通道结构尚未形成一致方向。";
-}
 
-function volatilityInterpretation(widthPct, atrValue, close = 1) {
-  const natr = close > 0 ? (atrValue / close) * 100 : 0;
-  if (widthPct >= 12 || natr >= 3.5) return "事件型，波动明显扩张，仓位宜更保守。";
-  if (widthPct >= 9 || natr >= 2.5) return "扩张，波动高于常态，突破和假突破概率同时上升。";
-  if (widthPct <= 6 && natr <= 1.5) return "压缩，波动处于收敛区，等待方向释放。";
-  return "常态，波动处于正常区间。";
-}
 
 function adxInterpretation(adxValue, plusDiValue, minusDiValue) {
-  const spread = Math.abs(plusDiValue - minusDiValue);
-  if (adxValue >= 30 && plusDiValue > minusDiValue) return "强趋势偏多，ADX 高位且 +DI 明显占优。";
-  if (adxValue >= 30 && minusDiValue > plusDiValue) return "强趋势偏空，ADX 高位且 -DI 明显占优。";
-  if (adxValue >= 22 && plusDiValue > minusDiValue && spread >= 3) return "趋势成形偏多，+DI 领先但仍需价格确认。";
-  if (adxValue >= 22 && minusDiValue > plusDiValue && spread >= 3) return "趋势成形偏空，-DI 领先但仍需价格确认。";
-  if (adxValue < 18) return "趋势弱，ADX 偏低，当前更接近震荡。";
-  return "中性，趋势强度正在酝酿但方向不够清晰。";
-}
-
-function obvInterpretation(obvValues, closeValues) {
-  const latest = obvValues.at(-1) || 0;
-  const baseline = sma(obvValues, 20).at(-1) || latest;
-  const recent = obvValues.length > 6 ? latest - (obvValues.at(-6) || latest) : 0;
-  const priceRecent = closeValues.length > 6 ? (closeValues.at(-1) || 0) - (closeValues.at(-6) || 0) : 0;
-  if (latest > baseline && recent > 0 && priceRecent >= 0) return "偏多，量能与价格同步确认上行。";
-  if (latest < baseline && recent < 0 && priceRecent <= 0) return "偏空，量能与价格同步走弱。";
-  if (recent > 0 && priceRecent < 0) return "中性偏多，OBV 回升但价格尚未跟随，存在潜在吸筹。";
-  if (recent < 0 && priceRecent > 0) return "中性偏空，价格上行但 OBV 背离，追涨质量不足。";
-  if (recent > 0) return "中性偏多，OBV 短线回升但趋势仍需确认。";
-  if (recent < 0) return "中性偏空，OBV 短线走弱但尚未破坏主结构。";
-  return "中性，量能累积方向暂不明确。";
+  if (![adxValue,plusDiValue,minusDiValue].every(Number.isFinite)) return "当前尚未形成可用的趋势强度读数。";
+  const strength=adxValue<20 ? "ADX低于20，单向运动强度较弱" : adxValue<25 ? "ADX处于20至25之间" : "ADX不低于25，单向运动强度较高";
+  const side=plusDiValue>minusDiValue ? "正向DI高于负向DI" : minusDiValue>plusDiValue ? "负向DI高于正向DI" : "正负DI相同";
+  return `${strength}；${side}。`;
 }
 
 function volumeInterpretation(volumes) {
@@ -550,9 +414,10 @@ function volumeInterpretation(volumes) {
   return "成交量接近近期均量，暂未出现持续放量。";
 }
 
-function kdjInterpretation(kValue, dValue, jValue, prevKValue = kValue, prevDValue = dValue) {
-  const goldenCross = prevKValue <= prevDValue && kValue > dValue;
-  const deadCross = prevKValue >= prevDValue && kValue < dValue;
+function kdjInterpretation(kValue, dValue, jValue, prevKValue = null, prevDValue = null) {
+  if (![kValue,dValue,jValue].every(Number.isFinite)) return "KDJ 读数待确认，窗口不足或价格区间退化。";
+  const goldenCross = [prevKValue,prevDValue].every(Number.isFinite) && prevKValue <= prevDValue && kValue > dValue;
+  const deadCross = [prevKValue,prevDValue].every(Number.isFinite) && prevKValue >= prevDValue && kValue < dValue;
   if (jValue >= 95) return "超买风险，J 值极端偏高，短线追涨需谨慎。";
   if (jValue <= 5) return "超卖修复，J 值极端偏低，存在反弹弹性。";
   if (goldenCross && kValue >= 50) return "偏多，KDJ 金叉并进入强势区。";
@@ -562,26 +427,18 @@ function kdjInterpretation(kValue, dValue, jValue, prevKValue = kValue, prevDVal
   return "中性，KDJ 尚未形成明确动能方向。";
 }
 
-function cciInterpretation(value) {
-  if (value >= 200) return "过热回撤风险，价格偏离均值过远。";
-  if (value >= 100) return "强势扩张，价格处于偏多扩张区。";
-  if (value <= -200) return "超跌修复，价格偏离过深，反弹弹性上升。";
-  if (value <= -100) return "弱势扩张，价格处于偏空扩张区。";
-  return "中性，价格仍在常态波动范围内。";
-}
-
 function vwapInterpretation(close, vwap50, vwap100, slope10, spreadPct) {
   const has50 = Number.isFinite(vwap50);
   const has100 = Number.isFinite(vwap100);
-  if (!has50 || !has100) return "中性，VWAP 样本不足，等待更多成交量数据。";
+  if (!has50 || !has100) return "VWAP 成本读数待确认，需完整窗口与成交量。";
   if (close > vwap50 && vwap50 > vwap100 && slope10 > 0) {
     return "偏多：现价 > VWAP50 > VWAP100；VWAP50 斜率 > 0。";
   }
   if (close < vwap50 && vwap50 < vwap100 && slope10 < 0) {
     return "偏空：现价 < VWAP50 < VWAP100；VWAP50 斜率 < 0。";
   }
-  if (spreadPct >= 0.5) return "中性偏多：VWAP50 > VWAP100；现价关系尚未确认。";
-  if (spreadPct <= -0.5) return "中性偏空：VWAP50 < VWAP100；现价关系尚未确认。";
+  if (Number.isFinite(spreadPct) && spreadPct >= 0.5) return "中性偏多：VWAP50 > VWAP100；现价关系尚未确认。";
+  if (Number.isFinite(spreadPct) && spreadPct <= -0.5) return "中性偏空：VWAP50 < VWAP100；现价关系尚未确认。";
   return "中性，价格接近 VWAP 成本区，方向优势不足。";
 }
 
@@ -599,26 +456,33 @@ function useSeriesOrBuild(values, buildFallback, expectedLength) {
   return buildFallback();
 }
 
-function calcAnalysis(candles, bundle = null) {
+function calcAnalysis(candles,bundle=null) { return applyReferenceMaturity(rawCalcAnalysis(candles,bundle)); }
+
+function rawCalcAnalysis(candles, bundle = null) {
   const closes = candles.map((item) => toNumber(item.close));
   const highs = candles.map((item) => toNumber(item.high));
   const lows = candles.map((item) => toNumber(item.low));
   const volumes = candles.map((item) => toNumber(item.volume));
   const core = bundle?.core_indicator_series || {};
   const secondary = bundle?.secondary_indicator_series || {};
-  const hasFullBundle = core?.ema_12 && core?.rsi_14 && core?.macd_hist && secondary?.adx_14;
+  const validDmi = secondary._dmi_formula === DMI_FORMULA_VERSION
+    && [secondary.adx_14, secondary.plus_di, secondary.minus_di].every(v=>Array.isArray(v) && v.length===closes.length);
+  const dmi = validDmi ? {adxValues:sanitizeChartSeries(secondary.adx_14),
+    plusDi:sanitizeChartSeries(secondary.plus_di),minusDi:sanitizeChartSeries(secondary.minus_di)}
+    : adx(highs,lows,closes,14);
+  const hasFullBundle = core?.ema_12 && core?.rsi_14 && core?.macd_hist;
   if (hasFullBundle) {
     const vegas = ema(closes, 144);
     return {
-      closes, volumes,
+      closes, volumes, trendSampleCount:closes.length,
       ema12: sanitizeChartSeries(core.ema_12), ema30: sanitizeChartSeries(core.ema_30),
-      ema60: sanitizeChartSeries(core.ema_60), ema120: sanitizeChartSeries(core.ema_120),
+      ema60: sanitizeChartSeries(core.ema_60), ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
       vegasFastLow: vegas, vegasFastHigh: ema(closes, 169),
       vegasSlowLow: ema(closes, 576), vegasSlowHigh: ema(closes, 676),
       rsiValues: sanitizeChartSeries(core.rsi_14),
       macdValues: { line: sanitizeChartSeries(core.macd_line), signal: sanitizeChartSeries(core.macd_signal), hist: sanitizeChartSeries(core.macd_hist) },
       atrValues: sanitizeChartSeries(core.atr_14),
-      adxValues: { adxValues: sanitizeChartSeries(secondary.adx_14), plusDi: sanitizeChartSeries(secondary.plus_di), minusDi: sanitizeChartSeries(secondary.minus_di) },
+      adxValues: dmi,
       boll: { upper: sanitizeChartSeries(secondary.bbands_upper), middle: sanitizeChartSeries(secondary.bbands_middle), lower: sanitizeChartSeries(secondary.bbands_lower), width: sanitizeChartSeries(secondary.bbands_width), percentB: sanitizeChartSeries(secondary.percent_b) },
       obvValues: sanitizeChartSeries(secondary.obv),
       kdjValues: { k: sanitizeChartSeries(secondary.kdj_k), d: sanitizeChartSeries(secondary.kdj_d), j: sanitizeChartSeries(secondary.kdj_j) },
@@ -634,21 +498,20 @@ function calcAnalysis(candles, bundle = null) {
   }
   let computedMacd = null;
   let computedAtr = null;
-  let computedAdx = null;
   let computedBoll = null;
   let computedKdj = null;
   const ensureMacd = () => (computedMacd ||= macd(closes));
   const ensureAtr = () => (computedAtr ||= atr(highs, lows, closes, 14));
-  const ensureAdx = () => (computedAdx ||= adx(highs, lows, closes, 14));
   const ensureBoll = () => (computedBoll ||= bbands(closes, 20, 2));
   const ensureKdj = () => (computedKdj ||= kdj(highs, lows, closes, 9));
   return {
     closes,
     volumes,
+    trendSampleCount:closes.length,
     ema12: useSeriesOrBuild(core.ema_12, () => ema(closes, 12), closes.length),
     ema30: useSeriesOrBuild(core.ema_30, () => ema(closes, 30), closes.length),
     ema60: useSeriesOrBuild(core.ema_60, () => ema(closes, 60), closes.length),
-    ema120: useSeriesOrBuild(core.ema_120, () => ema(closes, 120), closes.length),
+    ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
     vegasFastLow: ema(closes, 144),
     vegasFastHigh: ema(closes, 169),
     vegasSlowLow: ema(closes, 576),
@@ -660,11 +523,7 @@ function calcAnalysis(candles, bundle = null) {
       hist: useSeriesOrBuild(core.macd_hist, () => ensureMacd().hist, closes.length),
     },
     atrValues: useSeriesOrBuild(core.atr_14, () => ensureAtr(), closes.length),
-    adxValues: {
-      adxValues: useSeriesOrBuild(secondary.adx_14, () => ensureAdx().adxValues, closes.length),
-      plusDi: useSeriesOrBuild(secondary.plus_di, () => ensureAdx().plusDi, closes.length),
-      minusDi: useSeriesOrBuild(secondary.minus_di, () => ensureAdx().minusDi, closes.length),
-    },
+    adxValues: dmi,
     boll: {
       upper: useSeriesOrBuild(secondary.bbands_upper, () => ensureBoll().upper, closes.length),
       middle: useSeriesOrBuild(secondary.bbands_middle, () => ensureBoll().middle, closes.length),
@@ -676,7 +535,7 @@ function calcAnalysis(candles, bundle = null) {
           const built = ensureBoll();
           return closes.map((value, index) => {
             const range = built.upper[index] - built.lower[index];
-            return range === 0 ? 0 : (value - built.lower[index]) / range;
+            return range === 0 ? null : (value - built.lower[index]) / range;
           });
         },
         closes.length,
@@ -693,7 +552,7 @@ function calcAnalysis(candles, bundle = null) {
           const slow = vwap(highs, lows, closes, volumes, 100);
           return fast.map((value, index) => {
             const base = slow[index] || 0;
-            return value === null || !base ? 0 : ((value - base) / base) * 100;
+            return value === null || !base ? null : ((value - base) / base) * 100;
           });
         },
         closes.length,
@@ -704,7 +563,7 @@ function calcAnalysis(candles, bundle = null) {
           const fast = vwap(highs, lows, closes, volumes, 50);
           return fast.map((value, index) => {
             const previous = index >= 10 ? fast[index - 10] : null;
-            return value === null || previous === null || !previous ? 0 : ((value - previous) / previous) * 100;
+            return value === null || previous === null || !previous ? null : ((value - previous) / previous) * 100;
           });
         },
         closes.length,
@@ -731,7 +590,7 @@ function sliceAnalysisForDisplay(analysis, limit) {
     ema12: sliceSeries(analysis.ema12, limit),
     ema30: sliceSeries(analysis.ema30, limit),
     ema60: sliceSeries(analysis.ema60, limit),
-    ema120: sliceSeries(analysis.ema120, limit),
+    ema90: sliceSeries(analysis.ema90, limit),
     vegasFastLow: sliceSeries(analysis.vegasFastLow, limit),
     vegasFastHigh: sliceSeries(analysis.vegasFastHigh, limit),
     vegasSlowLow: sliceSeries(analysis.vegasSlowLow, limit),
@@ -783,6 +642,7 @@ function normalizeOhlcCandles(candles) {
 
 function heroTemplate() {
   return `
+    <div class="analysis-overview">
     <section class="analysis-hero-grid">
       <article class="card analysis-hero-card">
         <div class="analysis-hero-top">
@@ -820,7 +680,7 @@ function heroTemplate() {
                 </svg>
               </span>
             </button>
-            <button id="analysis-refresh" class="primary-button compact">刷新分析</button>
+
           </div>
         </div>
         <div class="instrument-switcher">
@@ -836,7 +696,7 @@ function heroTemplate() {
         <div class="card-head-inline">
           <div>
             <p class="eyebrow">MARK SNAPSHOT</p>
-            <h2>标记价格 ${knowledgeTooltip("Mark / Index / Deviation", "tone-bullish", "每 15 秒更新报价，进入页面或切换品种立即读取。", { extra: "报价超过 60 秒未更新会标记为过期，历史价格仅供参考。" })}</h2>
+            <h2>标记价格 ${knowledgeTooltip("Mark / Index / Deviation", "tone-bullish", "每 5 分钟检查报价更新，进入页面或切换品种立即读取。", { extra: "报价超过 15 秒未更新会标记为过期，显示最近一次历史报价。" })}</h2>
           </div>
           <span class="chip chip-neutral" id="analysis-mark-freshness">报价快照</span>
         </div>
@@ -857,6 +717,7 @@ function heroTemplate() {
     </section>
     <section id="analysis-statusbar"></section>
     <section class="grid cols-3" id="analysis-signal-cards"></section>
+    </div>
     <section class="analysis-chart-grid">
       <article class="card analysis-chart-card analysis-chart-ema">
         <div class="section-head">
@@ -929,7 +790,13 @@ export function classifyVolatilityPhase(secondarySeries) {
   // compression is still deepening or has started to release.
   const series = secondarySeries?.bbands_width;
   if (!Array.isArray(series) || series.length < 5) return null;
-  const numeric = series.map((value) => Number(value)).filter((value) => Number.isFinite(value));
+  const raw=series.slice(-91);
+  const first=raw.findIndex(value=>value!==null && value!==undefined && value!=="");
+  if(first<0) return null;
+  // Leading warmup is allowed. A gap within the comparison window is not a
+  // zero-width observation and must not be bridged into a market transition.
+  const numeric=raw.slice(first).map(value=>value===null || value===undefined || value==="" ? NaN : Number(value));
+  if(numeric.some(value=>!Number.isFinite(value) || value<0)) return null;
   if (numeric.length < 7) return null;
   const window = Math.min(90, numeric.length - 1);
   const baselineWindow = numeric.slice(-1 - window, -1);
@@ -980,7 +847,8 @@ export function classifyDirectionalBias(input = {}) {
     close,
     ema30,
     ema60,
-    ema120,
+    ema90,
+    emaReady=true,
     rsi,
     macdHist,
     macdLine,
@@ -992,13 +860,20 @@ export function classifyDirectionalBias(input = {}) {
     obvLatest,
     obvBaseline,
   } = input;
+  const usable = (emaReady && [ema30,ema60,ema90].every(Number.isFinite))
+    || Number.isFinite(rsi) || [macdHist,macdLine].every(Number.isFinite)
+    || [vwap50,vwap100].every(Number.isFinite)
+    || [obvLatest,obvBaseline].every(Number.isFinite)
+    || [adx,plusDi,minusDi].every(Number.isFinite);
+  if (!usable) return {key:"unavailable",label:"待确认",score:null,
+    summary:"方向读数待确认，现有窗口不足以比较趋势与动量。",reasons:[]};
   const evidence = [];
   let score = 0;
 
-  if (ema30 > ema60 && ema60 > ema120) {
+  if (emaReady && ema30 > ema60 && ema60 > ema90) {
     score += 2;
     evidence.push({ side: "long", weight: 2, text: "均线结构向上" });
-  } else if (ema30 < ema60 && ema60 < ema120) {
+  } else if (emaReady && ema30 < ema60 && ema60 < ema90) {
     score -= 2;
     evidence.push({ side: "short", weight: 2, text: "均线结构向下" });
   }
@@ -1025,20 +900,20 @@ export function classifyDirectionalBias(input = {}) {
     score -= 1;
     evidence.push({ side: "short", weight: 1, text: "中期动量偏空" });
   }
-  if (rsi >= 55) {
+  if (Number.isFinite(rsi) && rsi >= 55) {
     score += 0.5;
     evidence.push({ side: "long", weight: 0.5, text: "短线动量偏强" });
-  } else if (rsi <= 45) {
+  } else if (Number.isFinite(rsi) && rsi <= 45) {
     score -= 0.5;
     evidence.push({ side: "short", weight: 0.5, text: "短线动量偏弱" });
   }
   if (Number.isFinite(obvLatest) && Number.isFinite(obvBaseline)) {
     if (obvLatest > obvBaseline) {
       score += 0.5;
-      evidence.push({ side: "long", weight: 0.5, text: "量能偏向流入" });
+      evidence.push({ side: "long", weight: 0.5, text: "OBV高于20根均值" });
     } else if (obvLatest < obvBaseline) {
       score -= 0.5;
-      evidence.push({ side: "short", weight: 0.5, text: "量能偏向流出" });
+      evidence.push({ side: "short", weight: 0.5, text: "OBV低于20根均值" });
     }
   }
 
@@ -1058,6 +933,7 @@ export function classifyDirectionalBias(input = {}) {
 
 export function buildUserTradeGuidance(phase, direction, mode = null) {
   if (!phase || !direction) return "数据更新中，暂不依据本模块开仓。";
+  if (direction.key === "unavailable") return "方向依据尚不完整，等待有效读数与价格结构核验。";
   if (mode === "range" && phase.key === "expansion_confirmed") {
     if (direction.key === "bullish") {
       return "方向偏多，但价格仍在区间内；等待收盘突破区间上沿后右侧做多，未突破前不在中部追涨。";
@@ -1110,7 +986,7 @@ function renderAnalysisStatus(message, tone = "neutral", mode = null, secondaryS
 function renderModeBadge(mode, secondarySeries = null, directionalBias = activeDirectionalBias) {
   const phase = classifyVolatilityPhase(secondarySeries);
   if (!phase || !directionalBias) {
-    return `<div class="status-mode-badge"><span>交易判断更新中</span></div>`;
+    return "";
   }
 
   const rc = activeRangeClassification || {};
@@ -1192,16 +1068,9 @@ function renderModeBadge(mode, secondarySeries = null, directionalBias = activeD
   return "";
 }
 
-function setRefreshBusy(isBusy, label = "刷新分析") {
-  const button = document.getElementById("analysis-refresh");
-  if (!button) return;
-  button.setAttribute("aria-busy", isBusy ? "true" : "false");
-  button.dataset.busy = isBusy ? "true" : "false";
-  button.setAttribute("aria-label", isBusy ? `${label}，请稍候` : "刷新分析");
-  // Keep the stable action label while work is running. The current task phase
-  // is rendered in the status strip; changing this text made the otherwise
-  // usable toolbar button disappear from text-based navigation and tests.
-  button.textContent = "刷新分析";
+function setReadPending(isBusy) {
+  const root = document.getElementById("page-root");
+  if (root) root.dataset.analysisFetchState = isBusy ? "reading" : "idle";
 }
 
 // 2026-08-15: when switching instrument/timeframe/viewWindow, the user
@@ -1247,7 +1116,7 @@ function beginAnalysisTransition(message = "正在准备目标标的与周期") 
     if (element) element.textContent = "—";
   });
   const next = document.getElementById("analysis-mark-next");
-  if (next) next.textContent = "等待后台快照";
+  if (next) next.textContent = "等待分析更新";
   const cards = document.getElementById("analysis-signal-cards");
   if (cards) cards.innerHTML = analysisLoadingCards();
   ["analysis-window-copy", "analysis-vegas-copy", "analysis-boll-copy", "analysis-rsi-copy", "analysis-volume-copy", "analysis-macd-copy"].forEach((id) => {
@@ -1306,6 +1175,28 @@ async function renderChartBatch(defs, token = activeRenderToken) {
     for (const [key, , config] of defs.slice(index, index + 1)) {
       const canvas = restoreAnalysisCanvas(`${key}-chart`);
       if (!canvas?.isConnected) continue;
+      if (key === "analysis-macd" || key === "analysis-rsi") {
+        const hasData = (config.data?.datasets || []).some((dataset) =>
+          (dataset.data || []).some((value) => value !== null && value !== undefined && Number.isFinite(Number(value))));
+        const wrap = canvas.closest(".chart-wrap");
+        let notice = wrap?.querySelector(".analysis-chart-empty");
+        const message = key === "analysis-rsi" ? "RSI 暂无可用数据" : "MACD 暂无可用数据";
+        if (!hasData) {
+          if (!notice && wrap) {
+            notice = document.createElement("div");
+            notice.className = "analysis-chart-empty";
+            notice.setAttribute("role", "status");
+            notice.textContent = message;
+            wrap.appendChild(notice);
+          }
+          config.options = { ...config.options, scales: { x: { display: false }, y: { display: false } },
+            plugins: { ...config.options?.plugins, annotation: { annotations: {} }, legend: { display: false } } };
+          canvas.setAttribute("aria-label", message);
+        } else {
+          notice?.remove();
+          canvas.setAttribute("aria-label", ANALYSIS_CHART_A11Y[`${key}-chart`]);
+        }
+      }
       const prepared = workbench ? workbench.chartConfig(key, config) : config;
       if (prepared) renderChart(key, canvas, prepared);
     }
@@ -1313,21 +1204,20 @@ async function renderChartBatch(defs, token = activeRenderToken) {
   }
 }
 
-async function loadAll(force = false, token = activeRenderToken) {
+async function loadAll(force = false, token = activeRenderToken, {background = false, signal: outerSignal} = {}) {
   if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
   void enhanceLatestMark(token, { preferLive: true });
   let bundleMode = null;
   let bundleSecondary = null;
-  activeRangeClassification = null;
-  activeDirectionalBias = null;
+  if (!background) { activeRangeClassification = null; activeDirectionalBias = null; }
   // 2026-08-15: fade chart panels + paint skeletons before kicking off
-  renderAnalysisStatus("正在读取缓存", "loading", bundleMode, bundleSecondary);
-  setRefreshBusy(true, force ? "计算中" : "读取中");
+  if (!background) renderAnalysisStatus("正在读取缓存", "loading", bundleMode, bundleSecondary);
+  setReadPending(true);
   analysisRequestPending = true;
   try {
     abortController?.abort();
     abortController = new AbortController();
-    const requestSignal = abortController.signal;
+    const requestSignal = outerSignal ? AbortSignal.any([abortController.signal, outerSignal]) : abortController.signal;
     let bundle = await api.getAnalysisBundle(
       appState.selectedInstrumentId,
       appState.selectedTimeframe,
@@ -1336,7 +1226,16 @@ async function loadAll(force = false, token = activeRenderToken) {
     );
     if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
 
-    const needsRefresh = force || ["missing", "stale", "refreshing", "error"].includes(bundle?.status);
+    const previousPublication = bundle?.publication_id;
+    const cached = analysisCache.get(`${appState.selectedInstrumentId}:${appState.selectedTimeframe}:${appState.selectedViewWindow}`);
+    if (background && !bundle.refresh_enqueued && !["missing","stale","refreshing","error"].includes(bundle.status)
+      && !["due", "expired", "missing"].includes(bundle.freshness_state)
+      && cached?.renderedKey === JSON.stringify(bundle)) {
+      return {status: "ready", data: bundle, refreshed: false, error: null};
+    }
+    const needsRefresh = force || bundle?.refresh_enqueued
+      || ["missing", "stale", "refreshing", "error"].includes(bundle?.status)
+      || ["due", "expired", "missing"].includes(bundle?.freshness_state);
     if (needsRefresh && bundle?.candles?.length) {
       await publishAnalysisBundle(bundle, token);
       if (!isRunActive(token)) return { status: "aborted" };
@@ -1360,13 +1259,28 @@ async function loadAll(force = false, token = activeRenderToken) {
         if (!isRunActive(token)) return { status: "aborted" };
         taskKey = receipt?.queued_keys?.[0] || null;
       }
-      if (!taskKey) throw new Error("后台未返回可跟踪的分析任务");
+      if (!taskKey) throw new Error("分析刷新任务未创建");
       renderAnalysisStatus(force ? "正在刷新当前分析快照" : "当前快照准备中", "loading");
-      setRefreshBusy(true, force ? "刷新中" : "计算中");
+      if (workbench?.hasData()) renderAnalysisStatus("交易判断更新中", "loading");
+      setReadPending(true);
+      let displayedEvidence = JSON.stringify([bundle.candles, bundle.core_indicator_series, bundle.secondary_indicator_series]);
       await waitForPrecomputeTask(taskKey, {
         signal: requestSignal,
         intervalMs: 1000,
         maxAttempts: 90,
+        onProgress: async (_status, attempt) => {
+          if (attempt % 3 !== 0 || !isRunActive(token)) return;
+          const evidence = await api.getAnalysisBundle(
+            appState.selectedInstrumentId, appState.selectedTimeframe, appState.selectedViewWindow,
+            { force: true, signal: requestSignal },
+          );
+          if (!isRunActive(token) || !evidence.candles?.length) return;
+          const signature = JSON.stringify([evidence.candles, evidence.core_indicator_series, evidence.secondary_indicator_series]);
+          if (signature === displayedEvidence) return;
+          await publishAnalysisBundle(evidence, token);
+          displayedEvidence = signature;
+          renderAnalysisStatus("交易判断更新中", "loading");
+        },
       });
       if (!isRunActive(token)) return { status: "aborted" };
       invalidateCache("/analysis/bundle");
@@ -1376,6 +1290,13 @@ async function loadAll(force = false, token = activeRenderToken) {
         appState.selectedViewWindow,
         { force: true, signal: requestSignal },
       );
+      if (bundle.decision_state === "pending") {
+        throw new Error("交易判断任务结束，但完整分析快照尚未发布");
+      }
+      if (bundle.candle_contract_version === "analysis-closed-decimal-v1"
+        && (!bundle.publication_id || previousPublication && bundle.publication_id === previousPublication)) {
+        throw new Error("分析任务结束，但新的完整快照尚未发布");
+      }
     }
 
     return await publishAnalysisBundle(bundle, token);
@@ -1393,12 +1314,12 @@ async function loadAll(force = false, token = activeRenderToken) {
       finishAnalysisTransition();
       return { status: "error", data: null, refreshed: false, error };
     }
-    document.getElementById("analysis-summary").textContent = "拉取失败，可手动重试";
-    displayLatestMark(null);
+    document.getElementById("analysis-summary").textContent = "分析暂不可读，系统将自动重读";
+      // Analysis availability must not erase an independently delivered quote.
     document.getElementById("analysis-signal-cards").innerHTML = errorState(errMsg);
     for (const id of ANALYSIS_CHART_IDS) {
       const wrap = document.querySelector(`[data-analysis-chart-id="${id}"]`);
-      if (wrap) wrap.innerHTML = '<div class="empty-state">分析快照暂不可用，请刷新重试。</div>';
+      if (wrap) wrap.innerHTML = '<div class="empty-state">分析快照暂不可用，系统将自动重读。</div>';
     }
     for (const key of ["window", "vegas", "boll", "rsi", "volume", "macd"]) {
       const copy = document.getElementById(`analysis-${key}-copy`);
@@ -1408,7 +1329,7 @@ async function loadAll(force = false, token = activeRenderToken) {
     finishAnalysisTransition();
     return { status: "error", data: null, refreshed: false, error };
   } finally {
-    if (isRunActive(token)) { analysisRequestPending = false; setRefreshBusy(false); }
+    if (isRunActive(token)) { analysisRequestPending = false; setReadPending(false); }
   }
 }
 
@@ -1428,7 +1349,7 @@ async function publishAnalysisBundle(bundle, token) {
     let markPayload = bundle.mark || null;
     let allCandles = normalizeOhlcCandles(candlesPayload.candles || []);
     if (!allCandles.length) {
-      throw new Error(bundle.status_message || "后台任务完成，但分析快照仍没有有效 K 线");
+      throw new Error(bundle.status_message || "本轮分析未取得有效K线");
     }
     const calcCandles = allCandles.slice(-profile.calcBars);
     const candles = calcCandles.slice(-profile.visibleBars);
@@ -1447,54 +1368,60 @@ async function publishAnalysisBundle(bundle, token) {
       closes: analysis.closes,
       ema30: analysis.ema30,
       ema60: analysis.ema60,
-      ema120: analysis.ema120,
+      ema90: analysis.ema90,
       atrValues: analysis.atrValues,
+      sampleCount:analysis.trendSampleCount,
     });
-    const trendText = trendInterpretation(close, analysis.ema30.at(-1), analysis.ema60.at(-1), analysis.ema120.at(-1), analysis.rsiValues.at(-1));
-    const rsiText = rsiInterpretation(analysis.rsiValues.at(-1) || 0);
+    const trendText = trendInterpretation(close, analysis.ema30.at(-1), analysis.ema60.at(-1), analysis.ema90.at(-1), analysis.trendSampleCount);
+    const rsiText = rsiInterpretation(analysis.rsiValues.at(-1) ?? null);
     const macdText = macdInterpretation(
-      analysis.macdValues.hist.at(-1) || 0,
-      analysis.macdValues.line.at(-1) || 0,
-      analysis.macdValues.signal.at(-1) || 0,
-      analysis.macdValues.hist.at(-2) || 0,
+      analysis.macdValues.hist.at(-1) ?? null,
+      analysis.macdValues.line.at(-1) ?? null,
+      analysis.macdValues.signal.at(-1) ?? null,
+      analysis.macdValues.hist.at(-2) ?? null,
     );
-    const adxValue = analysis.adxValues.adxValues.at(-1) || 0;
-    const plusDiValue = analysis.adxValues.plusDi.at(-1) || 0;
-    const minusDiValue = analysis.adxValues.minusDi.at(-1) || 0;
+    const adxValue = analysis.adxValues.adxValues.at(-1) ?? null;
+    const plusDiValue = analysis.adxValues.plusDi.at(-1) ?? null;
+    const minusDiValue = analysis.adxValues.minusDi.at(-1) ?? null;
     const adxText = adxInterpretation(adxValue, plusDiValue, minusDiValue);
-    const bollWidth = analysis.boll.width.at(-1) || 0;
-    const bollWidthPct = (bollWidth / (analysis.boll.middle.at(-1) || 1)) * 100;
-    const volText = volatilityInterpretation(bollWidthPct, analysis.atrValues.at(-1) || 0, close);
-    const vegasText = vegasInterpretation(close, analysis.ema12.at(-1) || 0, analysis.vegasFastLow.at(-1) || 0, analysis.vegasFastHigh.at(-1) || 0, analysis.vegasSlowLow.at(-1) || 0);
+    const bollWidthPct = bandwidthPercent(analysis.boll.width.at(-1));
+    const atrValue = analysis.atrValues.at(-1) ?? null;
+    const volReading = volatilityLevel(bollWidthPct, atrValue, close);
+    const volText = volReading.text;
+    const widthLabel = bollWidthPct === null ? "待确认" : bollWidthPct>0 && bollWidthPct<.01 ? "<0.01%" : `${formatNumber(bollWidthPct,2)}%`;
+    const atrLabel = Number.isFinite(atrValue) ? formatNumber(atrValue) : "待确认";
+    const vegasText = referenceVegas(analysis, candles.at(-1));
     const obvText = obvInterpretation(analysis.obvValues, analysis.closes);
     const vwap50 = analysis.vwapValues?.vwap50?.at(-1);
     const vwap100 = analysis.vwapValues?.vwap100?.at(-1);
-    const vwapSpread = analysis.vwapValues?.spreadPct?.at(-1) || 0;
-    const vwapSlope = analysis.vwapValues?.slope10?.at(-1) || 0;
-    const vwapText = vwapInterpretation(close, Number(vwap50), Number(vwap100), Number(vwapSlope), Number(vwapSpread));
-    const kValue = analysis.kdjValues.k.at(-1) || 0;
-    const dValue = analysis.kdjValues.d.at(-1) || 0;
-    const jValue = analysis.kdjValues.j.at(-1) || 0;
-    const kdjText = kdjInterpretation(kValue, dValue, jValue, analysis.kdjValues.k.at(-2) || kValue, analysis.kdjValues.d.at(-2) || dValue);
-    const cciValue = analysis.cciValues.at(-1) || 0;
+    const vwapSpread = analysis.vwapValues?.spreadPct?.at(-1) ?? null;
+    const vwapSlope = analysis.vwapValues?.slope10?.at(-1) ?? null;
+    const vwapText = vwapInterpretation(close, vwap50, vwap100, vwapSlope, vwapSpread);
+    const kValue = analysis.kdjValues.k.at(-1) ?? null;
+    const dValue = analysis.kdjValues.d.at(-1) ?? null;
+    const jValue = analysis.kdjValues.j.at(-1) ?? null;
+    const kdjText = kdjInterpretation(kValue, dValue, jValue, analysis.kdjValues.k.at(-2) ?? null, analysis.kdjValues.d.at(-2) ?? null);
+    const cciValue = analysis.cciValues.at(-1) ?? null;
     const cciText = cciInterpretation(cciValue);
     const latestCandle = candles.at(-1);
     activeDirectionalBias = classifyDirectionalBias({
       close,
       ema30: analysis.ema30.at(-1) || 0,
       ema60: analysis.ema60.at(-1) || 0,
-      ema120: analysis.ema120.at(-1) || 0,
-      rsi: analysis.rsiValues.at(-1) || 0,
-      macdHist: analysis.macdValues.hist.at(-1) || 0,
-      macdLine: analysis.macdValues.line.at(-1) || 0,
+      ema90: analysis.ema90.at(-1) || 0,
+      emaReady:analysis.trendSampleCount>=90,
+      rsi: analysis.rsiValues.at(-1) ?? null,
+      macdHist: analysis.macdValues.hist.at(-1) ?? null,
+      macdLine: analysis.macdValues.line.at(-1) ?? null,
       adx: adxValue,
       plusDi: plusDiValue,
       minusDi: minusDiValue,
-      vwap50: Number(vwap50),
-      vwap100: Number(vwap100),
+      vwap50: Number.isFinite(vwap50) ? vwap50 : null,
+      vwap100: Number.isFinite(vwap100) ? vwap100 : null,
       obvLatest: analysis.obvValues.at(-1),
       obvBaseline: sma(analysis.obvValues, 20).at(-1),
     });
+    if (bundle.decision_state === "pending") activeDirectionalBias = null;
 
     document.getElementById("analysis-summary").textContent = `${trendText.replace("。", "")} ${rsiText}`;
     document.getElementById("analysis-window-copy").textContent = emaRegime.summary;
@@ -1512,16 +1439,17 @@ async function publishAnalysisBundle(bundle, token) {
     // price level, a bounded score and a raw cumulative quantity are never
     // read as the same kind of number. OBV gets magnitude formatting instead
     // of a 14-digit raw integer.
+    const indicatorNumber=(value,digits=2)=>Number.isFinite(value) ? formatNumber(value,digits) : "待确认";
     const cards = [
       { key: "ema-trend", eyebrow: "TREND", title: "趋势信号", value: formatNumber(analysis.ema30.at(-1)), unit: "价格 · USDT", label: "EMA 30", desc: trendText, tone: signalTone(trendText), toneLabel: signalLabel(trendText) },
-      { key: "adx", eyebrow: "TREND", title: "趋势强度", value: `${formatNumber(adxValue, 1)} / ${formatNumber(plusDiValue, 1)} / ${formatNumber(minusDiValue, 1)}`, unit: "0–100 强度分", label: "ADX / +DI / -DI", desc: adxText, tone: signalTone(adxText), toneLabel: signalLabel(adxText) },
-      { key: "macd", eyebrow: "MOMENTUM", title: "MACD 柱状值", value: formatNumber(analysis.macdValues.hist.at(-1)), unit: "价差 · USDT", label: "MACD", desc: macdText, tone: signalTone(macdText), toneLabel: signalLabel(macdText) },
-      { key: "rsi", eyebrow: "MOMENTUM", title: "动量信号", value: formatNumber(analysis.rsiValues.at(-1)), unit: "0–100 水平分", label: "RSI", desc: rsiText, tone: signalTone(rsiText), toneLabel: signalLabel(rsiText) },
-      { key: "volatility", eyebrow: "VOLATILITY", title: "波动信号", value: `${formatNumber(bollWidthPct, 2)}% / ${formatNumber(analysis.atrValues.at(-1))}`, unit: "宽度 % / ATR USDT", label: "BOLL 宽度 / ATR", desc: volText, tone: signalTone(volText), toneLabel: signalLabel(volText) },
-      { key: "vwap", eyebrow: "VOLUME", title: "VWAP 成本", value: `${formatNumber(vwap50)} / ${formatNumber(vwap100)}`, unit: "价格 · USDT", label: "VWAP 50 / 100", desc: vwapText, tone: signalTone(vwapText), toneLabel: signalLabel(vwapText) },
-      { key: "obv", eyebrow: "VOLUME", title: "OBV 量能", value: formatMagnitude(analysis.obvValues.at(-1)), unit: "累计量能", label: "OBV", desc: obvText, tone: signalTone(obvText), toneLabel: signalLabel(obvText) },
-      { key: "kdj", eyebrow: "MOMENTUM", title: "KDJ 动能", value: `${formatNumber(kValue, 1)} / ${formatNumber(dValue, 1)} / ${formatNumber(jValue, 1)}`, unit: "0–100 水平分", label: "K / D / J", desc: kdjText, tone: signalTone(kdjText), toneLabel: signalLabel(kdjText) },
-      { key: "cci", eyebrow: "MOMENTUM", title: "CCI 偏离", value: formatNumber(cciValue, 1), unit: "偏离分 · 无固定区间", label: "CCI 20", desc: cciText, tone: signalTone(cciText), toneLabel: signalLabel(cciText) },
+      { key: "adx", eyebrow: "TREND", title: "趋势强度", value: [adxValue,plusDiValue,minusDiValue].map(v=>Number.isFinite(v)?formatNumber(v,1):"待确认").join(" / "), unit: "0–100 读数", label: "ADX / +DI / -DI", desc: adxText, tone: signalTone(adxText), toneLabel: ![adxValue,plusDiValue,minusDiValue].every(Number.isFinite) ? "待确认" : adxValue<20 ? "趋势弱" : adxValue<25 ? "强度过渡" : "趋势强" },
+      { key: "macd", eyebrow: "MOMENTUM", title: "MACD 柱状值", value: indicatorNumber(analysis.macdValues.hist.at(-1)), unit: "价差 · USDT", label: "MACD", desc: macdText, tone: signalTone(macdText), toneLabel: signalLabel(macdText) },
+      { key: "rsi", eyebrow: "MOMENTUM", title: "动量信号", value: indicatorNumber(analysis.rsiValues.at(-1)), unit: "0–100 水平分", label: "RSI", desc: rsiText, tone: signalTone(rsiText), toneLabel: signalLabel(rsiText) },
+      { key: "volatility", eyebrow: "VOLATILITY", title: "波动信号", value: `${widthLabel} / ${atrLabel}`, unit: "宽度 % / ATR USDT", label: "BOLL 宽度 / ATR", desc: volText, tone: "neutral", toneLabel: volReading.label },
+      { key: "vwap", eyebrow: "VOLUME", title: "VWAP 成本", value: `${indicatorNumber(vwap50)} / ${indicatorNumber(vwap100)}`, unit: "价格 · USDT", label: "VWAP 50 / 100", desc: vwapText, tone: signalTone(vwapText), toneLabel: signalLabel(vwapText) },
+      { key: "obv", eyebrow: "VOLUME", title: "OBV 量能", value: Number.isFinite(analysis.obvValues.at(-1)) ? formatMagnitude(analysis.obvValues.at(-1)) : "—", unit: "累计收盘方向量", label: "OBV", desc: obvText, tone: "neutral", toneLabel: obvText === "—" ? "—" : obvText.includes("分歧") ? "量价分歧" : obvText.includes("同步") ? "量价同向" : "量能变化" },
+      { key: "kdj", eyebrow: "MOMENTUM", title: "KDJ 动能", value: `${indicatorNumber(kValue, 1)} / ${indicatorNumber(dValue, 1)} / ${indicatorNumber(jValue, 1)}`, unit: "0–100 水平分", label: "K / D / J", desc: kdjText, tone: signalTone(kdjText), toneLabel: signalLabel(kdjText) },
+      { key: "cci", eyebrow: "MOMENTUM", title: "CCI 偏离", value: Number.isFinite(cciValue) ? indicatorNumber(cciValue, 1) : "—", unit: "偏离读数 · 无固定上下限", label: "CCI 20", desc: cciText, tone: "neutral", toneLabel: !Number.isFinite(cciValue) ? "—" : cciValue > 0 ? "正向偏离" : cciValue < 0 ? "负向偏离" : "均值位置" },
     ];
     updateAnalysisCards(cards);
 
@@ -1544,7 +1472,7 @@ async function publishAnalysisBundle(bundle, token) {
             // Short EMA = bright + thin; Long EMA = deep + thick (stable anchor).
             lineDataset("EMA30", analysis.ema30, getSeriesColor("EMA30"), { borderWidth: 1.6 }),
             lineDataset("EMA60", analysis.ema60, getSeriesColor("EMA60"), { borderWidth: 2.0 }),
-            lineDataset("EMA120", analysis.ema120, getSeriesColor("EMA120"), { borderWidth: 2.6 }),
+            lineDataset("EMA90", analysis.ema90, getSeriesColor("EMA90"), { borderWidth: 2.6 }),
             lineDataset("VWAP50", analysis.vwapValues.vwap50, getSeriesColor("VWAP50"), { borderDash: [2, 4], borderWidth: 1.5 }),
             lineDataset("VWAP100", analysis.vwapValues.vwap100, getSeriesColor("VWAP100"), { borderDash: [10, 5], borderWidth: 2.4 }),
           ],
@@ -1556,8 +1484,8 @@ async function publishAnalysisBundle(bundle, token) {
         data: {
           labels,
           datasets: [
-            // EMA12 = bright + thin (active 12-period crossover signal).
-            lineDataset("EMA12", analysis.ema12, getSeriesColor("EMA12"), { borderWidth: 1.6 }),
+            // EMA12 判定线：淡红、加粗、55% 不透明度；与主研究页一致。
+            lineDataset("EMA12", analysis.ema12, getSeriesColor("EMA12_signal"), { borderWidth: 3.2, opacity: .55 }),
             lineDataset("快轨", analysis.vegasFastLow, getSeriesColor("Vegas_Fast"), { borderWidth: 2.6 }),
             lineDataset("快轨", analysis.vegasFastHigh, getSeriesColor("Vegas_Fast"), { fill: "-1", backgroundColor: "rgba(110,155,148,0.12)", borderWidth: 2.6 }),
             lineDataset("慢轨", analysis.vegasSlowLow, getSeriesColor("Vegas_Slow"), { borderDash: [8, 5], borderWidth: 2.6 }),
@@ -1686,6 +1614,13 @@ async function publishAnalysisBundle(bundle, token) {
       bundleSecondary,
     );
     finishAnalysisTransition();
+    // Publication metadata can change while candles stay identical. Only skip
+    // a later paint after this complete bundle has actually rendered.
+    if (ANALYSIS_CHART_IDS.every(id => window.Chart?.getChart(document.getElementById(id)))) {
+      analysisCache.get(cacheKey).renderedKey = JSON.stringify(bundle);
+    }
+    revealContentOnce(document.getElementById("analysis-signal-cards"), { signal: pageController?.signal });
+    revealContentOnce(document.querySelector(".analysis-chart-grid"), { signal: pageController?.signal });
     return {
       status: bundle.status || "ready",
       data: { candles: candlesPayload.candles || [], mark: markPayload, bundle },
@@ -1699,6 +1634,8 @@ async function publishAnalysisBundle(bundle, token) {
 // Aligned with backend MarketService.LIVE_MARK_MAX_AGE_SECONDS (15s) so the
 // UI does not claim "实时" for data the service already considers stale.
 const MARK_STALE_AFTER_MS = 15 * 1000;
+const MARK_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const MARK_READBACK_ATTEMPTS = 12;
 // A bundle's `mark` may itself be old (cached analysis snapshot taken minutes
 // or days earlier). Showing that number on first paint — even for 200ms —
 // tells the user the wrong price. We refuse to render a bundle-derived mark
@@ -1706,15 +1643,19 @@ const MARK_STALE_AFTER_MS = 15 * 1000;
 // to fill the card instead.
 const BUNDLE_MARK_STALE_AFTER_MS = 30 * 1000;
 
+function isMarkFresh(markPayload) {
+  const ageMs = Date.now() - new Date(markPayload?.ts_event || "").getTime();
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < MARK_STALE_AFTER_MS;
+}
+
 function applyMarkFreshness(markPayload, { preferLive = false } = {}) {
   const freshnessEl = document.getElementById("analysis-mark-freshness");
   if (!freshnessEl) return;
-  const ageMs = Date.now() - new Date(markPayload?.ts_event || "").getTime();
-  const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs < MARK_STALE_AFTER_MS;
+  const fresh = isMarkFresh(markPayload);
   freshnessEl.textContent = fresh ? "实时" : "报价过期";
   freshnessEl.className = fresh ? "chip chip-neutral" : "chip chip-warning";
   const next = document.getElementById("analysis-mark-next");
-  if (next) next.textContent = fresh ? "每 15 秒更新" : "历史报价，仅供参考；正在重试";
+  if (next) next.textContent = fresh ? "每 5 分钟检查更新" : "历史报价 · 每 5 分钟重试";
 }
 
 function displayLatestMark(payload, options = {}) {
@@ -1749,10 +1690,36 @@ async function enhanceLatestMark(token = activeRenderToken, { preferLive = false
   const instrumentId = appState.selectedInstrumentId;
   displayLatestMark(null);
   try {
-    const markPayload = await api.getLatestMark(instrumentId, {
+    const readQuote = () => api.getLatestMark(instrumentId, {
       preferLive, persistLive: false, force: true,
       signal: controller.signal, timeoutMs: 8000,
     });
+    let markPayload = await readQuote();
+    if (!isRunActive(token) || controller.signal.aborted || markController !== controller
+        || appState.selectedInstrumentId !== instrumentId) return null;
+    displayLatestMark(markPayload, { preferLive });
+    if (preferLive && !isMarkFresh(markPayload)) {
+      const next = document.getElementById("analysis-mark-next");
+      if (next) next.textContent = "正在获取最新报价";
+    }
+    // The endpoint returns LKG immediately and fetches asynchronously. Read
+    // its completed result within this cycle, rather than displaying a quote
+    // that is always one five-minute interval behind. Each wait is abortable
+    // and bounded; the regular refresh timer remains five minutes.
+    for (let attempt = 0; preferLive && !isMarkFresh(markPayload) && attempt < MARK_READBACK_ATTEMPTS; attempt += 1) {
+      if (!isRunActive(token) || controller.signal.aborted) return null;
+      await new Promise((resolve) => {
+        const cancel = () => { window.clearTimeout(timer); resolve(); };
+        const timer = window.setTimeout(() => {
+          controller.signal.removeEventListener("abort", cancel);
+          resolve();
+        }, 1000);
+        controller.signal.addEventListener("abort", cancel, { once: true });
+        if (controller.signal.aborted) cancel();
+      });
+      if (!isRunActive(token) || controller.signal.aborted) return null;
+      markPayload = await readQuote();
+    }
     if (!isRunActive(token) || controller.signal.aborted || markController !== controller
         || appState.selectedInstrumentId !== instrumentId) return null;
     displayLatestMark(markPayload, { preferLive });
@@ -1761,7 +1728,7 @@ async function enhanceLatestMark(token = activeRenderToken, { preferLive = false
     if (!controller.signal.aborted && isRunActive(token) && markController === controller) {
       applyMarkFreshness(latestDisplayedMark);
       const next = document.getElementById("analysis-mark-next");
-      if (next) next.textContent = "报价更新失败，15 秒后重试";
+      if (next) next.textContent = "报价更新失败，5 分钟后重试";
       console.warn("analysis:latest-mark:enhance-failed", error);
     }
     return null;
@@ -1848,7 +1815,7 @@ function bindEventHandlers() {
     });
   }
 
-  document.getElementById("analysis-refresh").addEventListener("click", refreshAnalysis, { signal: pageController.signal });
+
 }
 
 async function refreshAnalysis() {
@@ -1897,7 +1864,7 @@ export async function renderAnalysis({ commands } = {}) {
       if (head) head.dataset.workbenchId = `analysis:${key}`;
     }
     bindEventHandlers();
-    markTimer = window.setInterval(refreshMarkOnly, 15000);
+    markTimer = window.setInterval(refreshMarkOnly, MARK_REFRESH_INTERVAL_MS);
     document.addEventListener("visibilitychange", refreshMarkOnly);
     isMounted = true;
   } else {
@@ -1917,6 +1884,11 @@ export async function renderAnalysis({ commands } = {}) {
     signal: warmupController.signal,
   });
 
+  automaticRead?.stop();
+  automaticRead = mountAutomaticRead(async ({signal}) => {
+    const result = await loadAll(false, ++activeRenderToken, {background: true, signal});
+    return result.status !== "error";
+  }, {signal: pageController.signal, isBusy: () => analysisRequestPending || Boolean(analysisDebounceTimer)});
   return {
     async unmount() {
       activeRenderToken += 1;
@@ -1942,8 +1914,9 @@ export async function renderAnalysis({ commands } = {}) {
       activeDirectionalBias = null;
       isMounted = false;
     },
-    async pause() {},
+    async pause() { automaticRead?.pause(); },
     async resume() {
+      automaticRead?.resume();
       await refreshMarkOnly();
     },
     ready: loadPromise,

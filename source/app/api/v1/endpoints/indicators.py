@@ -3,13 +3,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import CurrentUser, get_db_session, require_roles
+from app.api.dependencies import CurrentUser, get_db_session, get_db_writer_session, require_roles
 from app.core.config import settings
-from app.db.models.market import IndicatorRefreshPolicy
+from app.core.db import db_manager
+from app.db.models.market import IndicatorRefreshPolicy, IndicatorValue
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import (
+    AnalysisInputUnavailableRead,
     IndicatorCalculateRequest,
     IndicatorPoint,
     IndicatorQueryResponse,
@@ -19,6 +22,7 @@ from app.schemas.market import (
     PrecomputeHintRequest,
 )
 from app.services.analysis_bundle import AnalysisBundleService
+from app.services.analysis_reference_contract import AnalysisInputUnavailable
 from app.services.indicators import IndicatorService
 from app.services.precompute import precompute_service
 
@@ -26,20 +30,37 @@ UTC = timezone.utc
 router = APIRouter(prefix="/indicators", tags=["indicators"])
 
 
-@router.post("/calculate", response_model=list[IndicatorValueRead])
+@router.post(
+    "/calculate",
+    response_model=list[IndicatorValueRead],
+    responses={
+        503: {
+            "model": AnalysisInputUnavailableRead,
+            "description": "No closed analysis input; prior analysis remains available.",
+        }
+    },
+)
 async def calculate_indicators(
     payload: IndicatorCalculateRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     service = IndicatorService(MarketRepository(session))
     result = await service.calculate_all(**payload.model_dump())
-    await AnalysisBundleService(MarketRepository(session)).refresh_bundle(
-        payload.instrument_id,
-        payload.timeframe,
-        "default",
-        sync_inputs=False,
-    )
+    try:
+        await AnalysisBundleService(MarketRepository(session)).refresh_bundle(
+            payload.instrument_id,
+            payload.timeframe,
+            "default",
+            sync_inputs=False,
+        )
+    except AnalysisInputUnavailable as error:
+        return JSONResponse(
+            status_code=503,
+            content=AnalysisInputUnavailableRead(
+                code=error.code, message="尚无可核验的已收盘K线，保留上次分析。"
+            ).model_dump(),
+        )
     await precompute_service.enqueue_hint(
         PrecomputeHintRequest(
             current_page="market-analysis",
@@ -52,20 +73,37 @@ async def calculate_indicators(
     return result
 
 
-@router.post("/refresh", response_model=list[IndicatorValueRead])
+@router.post(
+    "/refresh",
+    response_model=list[IndicatorValueRead],
+    responses={
+        503: {
+            "model": AnalysisInputUnavailableRead,
+            "description": "No closed analysis input; prior analysis remains available.",
+        }
+    },
+)
 async def refresh_indicators(
     payload: IndicatorCalculateRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     service = IndicatorService(MarketRepository(session))
     result = await service.calculate_all(**payload.model_dump())
-    await AnalysisBundleService(MarketRepository(session)).refresh_bundle(
-        payload.instrument_id,
-        payload.timeframe,
-        "default",
-        sync_inputs=False,
-    )
+    try:
+        await AnalysisBundleService(MarketRepository(session)).refresh_bundle(
+            payload.instrument_id,
+            payload.timeframe,
+            "default",
+            sync_inputs=False,
+        )
+    except AnalysisInputUnavailable as error:
+        return JSONResponse(
+            status_code=503,
+            content=AnalysisInputUnavailableRead(
+                code=error.code, message="尚无可核验的已收盘K线，保留上次分析。"
+            ).model_dump(),
+        )
     await precompute_service.enqueue_hint(
         PrecomputeHintRequest(
             current_page="market-analysis",
@@ -96,7 +134,14 @@ async def list_indicators(
     )
 
 
-@router.get("", response_model=IndicatorQueryResponse)
+@router.get(
+    "",
+    response_model=IndicatorQueryResponse,
+    description=(
+        "Read stored indicators. When auto_calculate is enabled, the compatibility "
+        "calculation uses the SQLite writer transaction and may wait for a source."
+    ),
+)
 async def query_indicators(
     instrument_id: str = Query(...),
     timeframe: str = Query(...),
@@ -106,14 +151,23 @@ async def query_indicators(
     session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> IndicatorQueryResponse:
-    service = IndicatorService(MarketRepository(session))
-    values, refreshed = await service.ensure_indicator_data(
-        instrument_id=instrument_id,
-        timeframe=timeframe,
-        indicator_name=indicator_name,
-        limit=limit,
-        auto_calculate=auto_calculate,
-    )
+    async def read_values(active_session: AsyncSession) -> tuple[list[IndicatorValue], bool]:
+        return await IndicatorService(MarketRepository(active_session)).ensure_indicator_data(
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            indicator_name=indicator_name,
+            limit=limit,
+            auto_calculate=auto_calculate,
+        )
+
+    if auto_calculate:
+        # The compatibility option may persist candles and indicators. End
+        # the read transaction before waiting for the complete write boundary.
+        await session.rollback()
+        async with db_manager.writer_session() as writer:
+            values, refreshed = await read_values(writer)
+    else:
+        values, refreshed = await read_values(session)
     points = [
         IndicatorPoint(
             ts=int(item.ts_value.timestamp()),
@@ -146,7 +200,7 @@ async def query_indicators(
 @router.post("/policies", response_model=IndicatorRefreshPolicyRead)
 async def upsert_indicator_policy(
     payload: IndicatorRefreshPolicyCreate,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     repo = MarketRepository(session)
@@ -172,7 +226,7 @@ async def list_indicator_policies(
 @router.delete("/policies/{policy_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_indicator_policy(
     policy_id: int,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     deleted = await MarketRepository(session).delete_indicator_refresh_policy(policy_id)

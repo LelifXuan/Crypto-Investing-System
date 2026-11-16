@@ -12,6 +12,12 @@ from app.core.db import db_manager
 from app.db.models.market import MarketEvent
 from app.repositories.market_repository import MarketRepository
 from app.services.translation import MarketEventTranslationService
+from app.services.translation.cache import TranslationCacheStore
+from app.services.translation.normalizer import (
+    looks_like_english,
+    normalize_segment,
+    normalized_text_hash,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -99,12 +105,18 @@ class MarketEventTranslationWorker:
     async def _run_loop(self) -> None:
         while self._stopping is not None and not self._stopping.is_set():
             try:
-                batch = await self._collect_queued_batch(wait_for_first=True)
+                batch = await self._collect_queued_batch(wait_for_first=False)
                 if not batch:
                     batch = await self._load_backlog_batch()
+                if not batch:
+                    batch = await self._collect_queued_batch(wait_for_first=True)
                 if batch:
                     translated = await self._translate_event_ids(batch)
                     logger.info("market event translations processed %s items", translated)
+                    if translated == 0:
+                        # No progress during rate backoff must not turn the
+                        # immediate backlog drain into a tight database loop.
+                        await asyncio.sleep(1)
                 self._failure_streak = 0
             except asyncio.CancelledError:
                 raise
@@ -144,17 +156,24 @@ class MarketEventTranslationWorker:
         # writer session 只保留给真正的写入边界（§九.4）。
         async with db_manager.session() as session:
             repo = MarketRepository(session)
-            events = await repo.list_market_events(
-                limit=settings.market_events_translation_batch_size * 3
-            )
-        pending = [
-            event.event_id
-            for event in events
-            if translator.needs_translation(event.payload_json, event.title, event.summary)
-            and event.event_id not in self._queued_ids
-            and event.event_id not in self._inflight_ids
-        ]
-        return pending[: settings.market_events_translation_batch_size]
+            pending = []
+            cursor = None
+            page_size = max(50, settings.market_events_translation_batch_size * 3)
+            while len(pending) < settings.market_events_translation_batch_size:
+                events = await repo.list_translation_candidates(page_size, before=cursor)
+                for event in events:
+                    if (
+                        translator.needs_translation(event.payload_json, event.title, event.summary)
+                        and event.event_id not in self._queued_ids
+                        and event.event_id not in self._inflight_ids
+                    ):
+                        pending.append(event.event_id)
+                        if len(pending) == settings.market_events_translation_batch_size:
+                            return pending
+                if len(events) < page_size:
+                    break
+                cursor = (events[-1].ts_event, events[-1].event_id)
+        return pending
 
     async def _translate_event_ids(self, event_ids: list[str]) -> int:
         # 2026-10-11（翻译提效批）：读写分离 + 锁外翻译。
@@ -163,6 +182,8 @@ class MarketEventTranslationWorker:
         # 全应用写入。现在：批量读走读会话 → 翻译在锁外并发执行（共享
         # httpx client + 并发闸）→ 结果合并进一次短 writer session 落库。
         translator = MarketEventTranslationService(enabled=True)
+        started = time.perf_counter()
+        self._inflight_ids.update(event_ids)
         try:
             async with db_manager.session() as session:
                 repo = MarketRepository(session)
@@ -174,6 +195,26 @@ class MarketEventTranslationWorker:
                     ):
                         continue
                     events.append(event)
+                cache_store = TranslationCacheStore(repo)
+                for event in events:
+                    for value in (event.title, event.summary):
+                        normalized = normalize_segment(translator._clean_text(value))
+                        if not looks_like_english(normalized):
+                            continue
+                        key = normalized_text_hash(normalized)
+                        cached = await cache_store.get_segment(
+                            provider=translator.provider,
+                            source_language=translator.source_language,
+                            target_language=translator.target_language,
+                            normalized_text=normalized,
+                            normalized_hash=key,
+                        )
+                        if (
+                            cached is not None
+                            and cached.status == "translated"
+                            and cached.translated_text
+                        ):
+                            translator.segment_cache[key] = cached.translated_text
             if not events:
                 return 0
 
@@ -192,6 +233,10 @@ class MarketEventTranslationWorker:
             async with httpx.AsyncClient(
                 timeout=settings.market_events_translation_timeout_seconds
             ) as shared_client:
+                await translator.prefetch_segments(
+                    [value for event in events for value in (event.title, event.summary) if value],
+                    client=shared_client,
+                )
                 results = await asyncio.gather(
                     *(translate_one(event) for event in events), return_exceptions=True
                 )
@@ -203,8 +248,10 @@ class MarketEventTranslationWorker:
                     self._log_failure(result)
                     continue
                 _event, bundle = result
-                if bundle.translation_status == "translated":
-                    translated += 1
+                if bundle.translation_status == "pending" and not bundle.translated:
+                    continue  # Provider backoff; preserve the existing row without a no-op write.
+                if bundle.error:
+                    self._log_failure(RuntimeError(bundle.error))
                 updates.append(
                     MarketEvent(
                         event_id=event.event_id,
@@ -220,8 +267,59 @@ class MarketEventTranslationWorker:
             if updates:
                 async with db_manager.writer_session() as session:
                     repo = MarketRepository(session)
+                    cache_store = TranslationCacheStore(repo)
                     for item in updates:
-                        await repo.add_market_event(item)
+                        # Source content can change while the provider request
+                        # is in flight. Do not overwrite the newer event.
+                        current = await repo.get_market_event(item.event_id)
+                        if (
+                            current is None
+                            or current.title != item.title
+                            or current.summary != item.summary
+                        ):
+                            continue
+                        for field in ("title", "summary"):
+                            normalized = normalize_segment(
+                                translator._clean_text(getattr(item, field))
+                            )
+                            if not looks_like_english(normalized):
+                                continue
+                            key = normalized_text_hash(normalized)
+                            value = translator.segment_cache.get(key)
+                            if value:
+                                await cache_store.store_segment(
+                                    provider=translator.provider,
+                                    source_language=translator.source_language,
+                                    target_language=translator.target_language,
+                                    normalized_text=normalized,
+                                    normalized_hash=key,
+                                    translated_text=value,
+                                    status="translated",
+                                )
+                            await cache_store.mark_event_field(
+                                event_id=item.event_id,
+                                field_name=field,
+                                provider=translator.provider,
+                                source_language=translator.source_language,
+                                target_language=translator.target_language,
+                                normalized_hash=key,
+                                status="translated"
+                                if value
+                                else item.payload_json["translation_status"],
+                                translated_text=value,
+                                error_message=item.payload_json.get("translation_error"),
+                            )
+                        saved = await repo.add_market_event(item)
+                        if saved.payload_json.get("translation_status") == "translated":
+                            translated += 1
+            logger.info(
+                "market event translations published=%s segments_requested=%s "
+                "cache_hits=%s elapsed_ms=%s",
+                translated,
+                translator.prefetch_requested_segments,
+                translator.prefetch_cache_hits,
+                round((time.perf_counter() - started) * 1000),
+            )
             return translated
         finally:
             # inflight 回收覆盖全部输入 id：被 needs_translation 过滤掉的事件

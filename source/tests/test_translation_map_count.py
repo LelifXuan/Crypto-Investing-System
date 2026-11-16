@@ -121,12 +121,8 @@ async def test_count_filters_by_provider() -> None:
         )
         await session.commit()
 
-        tencent = await repo.count_market_event_translation_maps_by_status(
-            provider="tencent_tmt"
-        )
-        local = await repo.count_market_event_translation_maps_by_status(
-            provider="local_glossary"
-        )
+        tencent = await repo.count_market_event_translation_maps_by_status(provider="tencent_tmt")
+        local = await repo.count_market_event_translation_maps_by_status(provider="local_glossary")
 
         assert tencent["translated"] == 1
         assert tencent["total"] == 1

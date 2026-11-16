@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -43,7 +44,7 @@ from app.services.macro_overview import TRANSFORM_AFFECTED_KEYS  # noqa: E402
 # Index-level values are > 50 (CPI/PCE indices are 100-400 range); a
 # correctly-transformed percent is always in [-50, 50]. The threshold
 # 50 is a conservative cut-off so we never mis-stamp a real value.
-STALE_INDEX_VALUE_THRESHOLD = 50.0
+STALE_INDEX_VALUE_THRESHOLD = Decimal("50")
 STALE_REASON = "口径异常：未应用 transform 已标记 stale"
 
 
@@ -51,10 +52,15 @@ async def _find_candidates(session) -> list[IndicatorObservation]:
     stmt = select(IndicatorObservation).where(
         IndicatorObservation.indicator_key.in_(TRANSFORM_AFFECTED_KEYS),
         IndicatorObservation.value_num.is_not(None),
-        IndicatorObservation.value_num > STALE_INDEX_VALUE_THRESHOLD,
     )
-    result = await session.execute(stmt)
-    return list(result.scalars())
+    # ExactNumeric uses TEXT affinity on SQLite: SQL > would compare strings
+    # lexicographically, while CAST AS REAL would lose decimal boundary values.
+    # Stream the four affected keys and compare Decimal without conversion.
+    result = await session.stream_scalars(stmt.execution_options(yield_per=500))
+    try:
+        return [row async for row in result if row.value_num > STALE_INDEX_VALUE_THRESHOLD]
+    finally:
+        await result.close()
 
 
 async def mark_stale(dry_run: bool, auto_yes: bool, *, manage_lifecycle: bool = True) -> int:
@@ -73,10 +79,8 @@ async def mark_stale(dry_run: bool, auto_yes: bool, *, manage_lifecycle: bool = 
 
             print(f"Found {len(candidates)} stale row(s):")
             for key, rows in sorted(by_key.items()):
-                latest_value = max(float(r.value_num) for r in rows)
-                print(
-                    f"  {key:14s} {len(rows):>3} row(s), max value_num={latest_value:.2f}"
-                )
+                latest_value = max(r.value_num for r in rows)
+                print(f"  {key:14s} {len(rows):>3} row(s), max value_num={latest_value:.2f}")
 
             if dry_run:
                 print("\n--dry-run: no rows updated.")

@@ -1,18 +1,24 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
     CurrentUser,
     get_db_session,
-    get_db_writer_session,
     require_roles,
 )
+from app.core.db import db_manager
 from app.core.timeframes import normalize_timeframe_for_cache
 from app.repositories.market_repository import MarketRepository
-from app.schemas.market import AnalysisBundleRead, PrecomputeHintRequest
+from app.schemas.market import (
+    AnalysisBundleRead,
+    AnalysisInputUnavailableRead,
+    PrecomputeHintRequest,
+)
 from app.services.analysis_bundle import AnalysisBundleService
+from app.services.analysis_reference_contract import AnalysisInputUnavailable
 from app.services.precompute import precompute_service
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
@@ -50,18 +56,42 @@ async def get_analysis_bundle(
     return bundle
 
 
-@router.post("/refresh", response_model=AnalysisBundleRead)
+@router.post(
+    "/refresh",
+    response_model=AnalysisBundleRead,
+    responses={
+        503: {
+            "model": AnalysisInputUnavailableRead,
+            "description": "No verified closed input; published LKG is retained.",
+        }
+    },
+)
 async def refresh_analysis_bundle(
     instrument_id: str = Query(default="btc-usdt-perp"),
     timeframe: str = Query(default="1d"),
     view_window: str = Query(default="default"),
-    session: AsyncSession = Depends(get_db_writer_session),
+    session: AsyncSession = Depends(get_db_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ):
     normalized_timeframe = normalize_timeframe_for_cache(timeframe)
-    return await AnalysisBundleService(MarketRepository(session)).refresh_bundle(
-        instrument_id,
-        normalized_timeframe,
-        view_window,
-        sync_inputs=True,
-    )
+    try:
+        prepared = await AnalysisBundleService(MarketRepository(session)).prepare_inputs(
+            instrument_id, normalized_timeframe, view_window
+        )
+        # Release the read transaction before entering a new writer transaction.
+        await session.rollback()
+        async with db_manager.writer_session() as writer:
+            return await AnalysisBundleService(MarketRepository(writer)).refresh_bundle(
+                instrument_id,
+                normalized_timeframe,
+                view_window,
+                sync_inputs=True,
+                prepared_inputs=prepared,
+            )
+    except AnalysisInputUnavailable as error:
+        return JSONResponse(
+            status_code=503,
+            content=AnalysisInputUnavailableRead(
+                code=error.code, message="尚无可核验的已收盘K线，保留上次分析。"
+            ).model_dump(),
+        )

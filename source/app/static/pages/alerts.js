@@ -119,6 +119,7 @@ function alertExplain(item) {
 }
 
 function divergenceToneLabel(tone) {
+  if (tone === "unavailable") return "数据不足";
   if (tone === "bullish") return "机会";
   if (tone === "bearish") return "风险";
   if (tone === "event") return "过滤";
@@ -629,7 +630,7 @@ export async function renderAlerts() {
     const autoKey = `${appState.selectedInstrumentId}:${appState.selectedTimeframe}`;
     if (allowAutoRefresh && (bundle.status === "missing" || bundle.status === "stale" || chipMissing || divergenceMissing) && !autoRefreshKeys.has(autoKey)) {
       autoRefreshKeys.add(autoKey);
-      renderStatus(bundle.status_message || "后台正在准备最新数据", "loading");
+      renderStatus(bundle.status_message || "正在准备最新数据", "loading");
       await scheduleIdlePrecompute({
         page: "alert-center",
         instrumentId: appState.selectedInstrumentId,

@@ -88,9 +88,7 @@ def test_layer_contribution_scaled_by_indicator_coverage() -> None:
         _layer("liquidity_credit", 100, 2, 4),
         _layer("inflation", 85, 9, 9),
     ]
-    contributions = _layer_contributions(
-        {"liquidity_credit": 100, "inflation": 85}, layers
-    )
+    contributions = _layer_contributions({"liquidity_credit": 100, "inflation": 85}, layers)
     sparse = contributions["liquidity_credit"]
     # 50-point deviation at 50% coverage and 0.11 weight ≈ 2.75; a fully
     # covered 100-score layer would contribute ~5.5.
@@ -166,6 +164,7 @@ def test_confidence_capped_by_sparsest_scored_layer() -> None:
 # low confidence no matter how complete the underlying data was.
 # ---------------------------------------------------------------------------
 
+
 def _indicator(key: str, *, scored: bool, reason: str | None) -> MacroOverviewIndicatorRead:
     return MacroOverviewIndicatorRead(
         indicator_key=key,
@@ -188,9 +187,7 @@ def _layer_with_display_only(
 ) -> MacroOverviewLayerRead:
     """A layer whose unscored indicators are a mix of by-design (display_only)
     and genuine gaps (any other reason)."""
-    indicators = [
-        _indicator(f"{key}-s{i}", scored=True, reason=None) for i in range(scored)
-    ]
+    indicators = [_indicator(f"{key}-s{i}", scored=True, reason=None) for i in range(scored)]
     indicators += [
         _indicator(f"{key}-d{i}", scored=False, reason=DISPLAY_ONLY_REASON)
         for i in range(display_only)

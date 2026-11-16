@@ -9,6 +9,7 @@ gets real indicator_features for every (instrument, timeframe) pair.
 These tests verify the fan-out behavior end-to-end against a clean
 in-memory DB with 3 instruments.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -26,6 +27,7 @@ async def _setup_db_with_instruments(monkeypatch, tmp_path, instrument_ids):
     """
     db_path = tmp_path / "seed.db"
     from app.core import config as cfg
+
     monkeypatch.setattr(
         cfg.settings,
         "database_url",
@@ -37,30 +39,31 @@ async def _setup_db_with_instruments(monkeypatch, tmp_path, instrument_ids):
 
     async with db_manager.session() as session:
         from app.db.models.instrument import Instrument
+
         for iid in instrument_ids:
-            session.add(Instrument(
-                instrument_id=iid,
-                venue="GATEIO",
-                symbol=iid.upper(),
-                asset_class="PERP",
-                base_ccy=iid.split("-")[0].upper(),
-                quote_ccy="USDT",
-                settle_ccy="USDT",
-                tick_size="0.1",
-                lot_size="0.001",
-                contract_multiplier="1",
-                margin_model="ISOLATED",
-                metadata_json={"seeded": True},
-            ))
+            session.add(
+                Instrument(
+                    instrument_id=iid,
+                    venue="GATEIO",
+                    symbol=iid.upper(),
+                    asset_class="PERP",
+                    base_ccy=iid.split("-")[0].upper(),
+                    quote_ccy="USDT",
+                    settle_ccy="USDT",
+                    tick_size="0.1",
+                    lot_size="0.001",
+                    contract_multiplier="1",
+                    margin_model="ISOLATED",
+                    metadata_json={"seeded": True},
+                )
+            )
         await session.commit()
 
     return db_path
 
 
 @pytest.mark.asyncio
-async def test_seed_defaults_expands_policy_to_each_instrument(
-    monkeypatch, tmp_path
-) -> None:
+async def test_seed_defaults_expands_policy_to_each_instrument(monkeypatch, tmp_path) -> None:
     """Each technical candle YAML entry without explicit instrument_id
     should expand to a per-instrument policy row, not the legacy single
     btc-usdt-perp default.
@@ -68,6 +71,7 @@ async def test_seed_defaults_expands_policy_to_each_instrument(
     # Clear lru_cache on load_refresh_policies so the test sees the
     # current YAML contents (not whatever another test cached).
     from app.monitoring import loader as _loader
+
     _loader.load_refresh_policies.cache_clear()
 
     instruments = ["btc-usdt-perp", "eth-usdt-perp", "sol-usdt-perp"]
@@ -87,8 +91,7 @@ async def test_seed_defaults_expands_policy_to_each_instrument(
         # ema_20 has timeframes 1m, 4h, 1d (3). 3 instruments = 9 rows.
         # The original YAML had only 1m; we added 4h + 1d.
         assert len(ema_policies) == 9, (
-            f"expected 9 ema_20 policies (3 timeframes × 3 instruments), "
-            f"got {len(ema_policies)}"
+            f"expected 9 ema_20 policies (3 timeframes × 3 instruments), got {len(ema_policies)}"
         )
 
         # Verify ema_20 includes BOTH 4h and 1d (the new timeframes)
@@ -101,9 +104,7 @@ async def test_seed_defaults_expands_policy_to_each_instrument(
         for p in ema_policies:
             per_instrument.setdefault(p.instrument_id, set()).add(p.timeframe)
         for iid in instruments:
-            assert iid in per_instrument, (
-                f"no ema_20 policy for instrument {iid}"
-            )
+            assert iid in per_instrument, f"no ema_20 policy for instrument {iid}"
         # Each instrument should have 1m, 4h, 1d — the union of
         # original and new timeframes for ema_20.
         expected_timeframes = {"1m", "4h", "1d"}
@@ -116,10 +117,7 @@ async def test_seed_defaults_expands_policy_to_each_instrument(
         # btc-only assignment would mean per_instrument only has
         # 'btc-usdt-perp' key. Verify eth/sol also have entries.
         for iid in instruments:
-            assert any(
-                p.instrument_id == iid
-                for p in ema_policies
-            ), f"missing ema_20 for {iid}"
+            assert any(p.instrument_id == iid for p in ema_policies), f"missing ema_20 for {iid}"
     finally:
         await db_manager.disconnect()
 
@@ -131,6 +129,7 @@ async def test_seed_defaults_creates_global_policies_without_instrument_scope(
     """Non-instrument-scoped policies (macro/onchain) must remain
     global (no per-instrument fan-out)."""
     from app.monitoring import loader as _loader
+
     _loader.load_refresh_policies.cache_clear()
 
     instruments = ["btc-usdt-perp", "eth-usdt-perp"]
@@ -144,8 +143,7 @@ async def test_seed_defaults_creates_global_policies_without_instrument_scope(
 
         # Macro policies (e.g. us_dff) must have instrument_id=None
         macro_policies = [
-            p for p in policies
-            if p.indicator_key == "us_dff" or p.indicator_key == "vix"
+            p for p in policies if p.indicator_key == "us_dff" or p.indicator_key == "vix"
         ]
         assert macro_policies, "expected macro policies to be seeded"
         for p in macro_policies:
@@ -158,17 +156,17 @@ async def test_seed_defaults_creates_global_policies_without_instrument_scope(
 
 
 @pytest.mark.asyncio
-async def test_seed_defaults_idempotent_when_no_instruments(
-    monkeypatch, tmp_path
-) -> None:
+async def test_seed_defaults_idempotent_when_no_instruments(monkeypatch, tmp_path) -> None:
     """When the DB has zero instruments (cold-start before bootstrap),
     seed_defaults should still create at least one row per candle
     policy — using the default_instrument_id fallback."""
     from app.monitoring import loader as _loader
+
     _loader.load_refresh_policies.cache_clear()
 
     db_path = tmp_path / "seed_empty.db"
     from app.core import config as cfg
+
     monkeypatch.setattr(
         cfg.settings,
         "database_url",
@@ -180,9 +178,7 @@ async def test_seed_defaults_idempotent_when_no_instruments(
     try:
         async with db_manager.session() as session:
             service = IndicatorMonitoringService(MarketRepository(session))
-            await service.seed_defaults(
-                default_instrument_id="btc-usdt-perp"
-            )
+            await service.seed_defaults(default_instrument_id="btc-usdt-perp")
             repo = MarketRepository(session)
             policies = await repo.list_monitoring_policies(enabled_only=True)
 

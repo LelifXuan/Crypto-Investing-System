@@ -60,9 +60,7 @@ def _make_observation(
 @pytest.fixture()
 async def macro_db(tmp_path, monkeypatch):
     db_path = tmp_path / "macro_overview.db"
-    monkeypatch.setattr(
-        settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "monitoring_scheduler_enabled", False)
     await db_manager.disconnect()
     await db_manager.connect()
@@ -145,12 +143,8 @@ async def test_cpi_mom_applies_mom_transform(macro_db, monkeypatch) -> None:
             now=datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
         )
 
-    inflation = next(
-        layer for layer in overview.layers if layer.layer_key == "inflation"
-    )
-    cpi_mom = next(
-        item for item in inflation.indicators if item.indicator_key == "cpi_mom"
-    )
+    inflation = next(layer for layer in overview.layers if layer.layer_key == "inflation")
+    cpi_mom = next(item for item in inflation.indicators if item.indicator_key == "cpi_mom")
     assert cpi_mom.transform_applied == "mom_pct"
     assert cpi_mom.unit == "%"
     assert cpi_mom.value_num is not None
@@ -207,12 +201,8 @@ async def test_pce_yoy_applies_yoy_transform(macro_db, monkeypatch) -> None:
             now=datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
         )
 
-    inflation = next(
-        layer for layer in overview.layers if layer.layer_key == "inflation"
-    )
-    pce_yoy = next(
-        item for item in inflation.indicators if item.indicator_key == "pce_yoy"
-    )
+    inflation = next(layer for layer in overview.layers if layer.layer_key == "inflation")
+    pce_yoy = next(item for item in inflation.indicators if item.indicator_key == "pce_yoy")
     assert pce_yoy.transform_applied == "yoy_pct"
     assert pce_yoy.unit == "%"
     assert pce_yoy.value_num is not None
@@ -250,9 +240,7 @@ async def test_sync_stage_computes_and_persists_macro_transform(macro_db) -> Non
 
 
 @pytest.mark.asyncio
-async def test_transform_failure_falls_back_to_original_value(
-    macro_db, monkeypatch
-) -> None:
+async def test_transform_failure_falls_back_to_original_value(macro_db, monkeypatch) -> None:
     async with db_manager.session() as session:
         repo = MarketRepository(session)
         monitoring = IndicatorMonitoringService(repo)
@@ -269,6 +257,7 @@ async def test_transform_failure_falls_back_to_original_value(
         await session.commit()
 
     import importlib
+
     module = importlib.import_module("app.services.macro.providers.bls")
 
     async def raising_history(*_args, **_kwargs):
@@ -282,21 +271,15 @@ async def test_transform_failure_falls_back_to_original_value(
             now=datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
         )
 
-    inflation = next(
-        layer for layer in overview.layers if layer.layer_key == "inflation"
-    )
-    cpi_mom = next(
-        item for item in inflation.indicators if item.indicator_key == "cpi_mom"
-    )
+    inflation = next(layer for layer in overview.layers if layer.layer_key == "inflation")
+    cpi_mom = next(item for item in inflation.indicators if item.indicator_key == "cpi_mom")
     # no transform applied, original value preserved
     assert cpi_mom.transform_applied is None
     assert cpi_mom.value_num == original_value
 
 
 @pytest.mark.asyncio
-async def test_transform_does_not_affect_unrelated_indicators(
-    macro_db, monkeypatch
-) -> None:
+async def test_transform_does_not_affect_unrelated_indicators(macro_db, monkeypatch) -> None:
     """Sanity check: even when BLS fetch_history is mocked, indicators
     not in TRANSFORM_AFFECTED_KEYS keep their original behaviour."""
     async with db_manager.session() as session:
@@ -322,13 +305,8 @@ async def test_transform_does_not_affect_unrelated_indicators(
             now=datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
         )
 
-    rates = next(
-        layer for layer in overview.layers if layer.layer_key == "rates_policy"
-    )
-    effr_aliases = [
-        item for item in rates.indicators
-        if item.indicator_key in {"effr", "us_dff"}
-    ]
+    rates = next(layer for layer in overview.layers if layer.layer_key == "rates_policy")
+    effr_aliases = [item for item in rates.indicators if item.indicator_key in {"effr", "us_dff"}]
     assert effr_aliases, "expected effr or us_dff in rates_policy layer"
     item = effr_aliases[0]
     # Indicator key resolved via _find_observation + aliases; transform must not
@@ -339,9 +317,7 @@ async def test_transform_does_not_affect_unrelated_indicators(
 
 
 @pytest.mark.asyncio
-async def test_unemployment_rate_row_missing_uses_placeholder(
-    macro_db, monkeypatch
-) -> None:
+async def test_unemployment_rate_row_missing_uses_placeholder(macro_db, monkeypatch) -> None:
     """When the DB has no observation for unemployment_rate, the
     service surfaces an unavailable_placeholder instead of fabricating
     a value (0 or otherwise)."""
@@ -357,9 +333,7 @@ async def test_unemployment_rate_row_missing_uses_placeholder(
             now=datetime(2026, 5, 9, 8, 0, tzinfo=UTC)
         )
 
-    growth = next(
-        layer for layer in overview.layers if layer.layer_key == "growth_labor"
-    )
+    growth = next(layer for layer in overview.layers if layer.layer_key == "growth_labor")
     items = [item for item in growth.indicators if item.indicator_key == "unemployment_rate"]
     assert items, "unemployment_rate should still be in the growth_labor layer"
     item = items[0]

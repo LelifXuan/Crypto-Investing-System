@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import CurrentUser, get_db_session, require_roles
+from app.api.dependencies import CurrentUser, get_db_session, get_db_writer_session, require_roles
 from app.core.config import settings
 from app.db.models.market import MarketEvent, MarketEventTranslationMap
 from app.repositories.market_repository import MarketRepository
@@ -20,7 +20,9 @@ from app.schemas.market import (
     SupplyEventCalendarResponse,
 )
 from app.services.market import MarketService
-from app.services.translation.normalizer import looks_like_english
+from app.services.research_supply_schedule import BUILTIN_HYPE_SCHEDULE, schedule_id
+from app.services.translation.normalizer import is_legacy_glossary_result, looks_like_english
+from app.services.translation.payload import complete_translation
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -79,9 +81,34 @@ async def _queue_event_translations(
     return events
 
 
-def _event_payload_for_view(payload: dict[str, Any] | None, translate: bool) -> dict[str, Any]:
+def _event_payload_for_view(
+    payload: dict[str, Any] | None,
+    translate: bool,
+    title: str | None = None,
+    summary: str | None = None,
+) -> dict[str, Any]:
     view_payload = dict(payload or {})
     if translate:
+        same_language = (
+            view_payload.get(
+                "translation_target_language", settings.market_events_translation_target_lang
+            )
+            == settings.market_events_translation_target_lang
+        )
+        if (
+            title is not None
+            and view_payload.get("translation_status") == "translated"
+            and (not same_language or not complete_translation(view_payload, title, summary))
+        ):
+            view_payload["translation_status"] = "pending"
+            for field, original in (("title", title), ("summary", summary)):
+                value = view_payload.get(f"translated_{field}")
+                if value and (
+                    not same_language
+                    or value == original
+                    or is_legacy_glossary_result(original or "", value)
+                ):
+                    view_payload.pop(f"translated_{field}", None)
         return view_payload
     for key in (
         "translated_title",
@@ -98,7 +125,7 @@ def _event_payload_for_view(payload: dict[str, Any] | None, translate: bool) -> 
 @router.post("", response_model=MarketEventRead)
 async def create_market_event(
     payload: MarketEventCreate,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ) -> MarketEvent:
     service = MarketService(MarketRepository(session))
@@ -107,7 +134,14 @@ async def create_market_event(
     return await service.add_market_event(MarketEvent(**data), instrument_ids=instrument_ids)
 
 
-@router.get("", response_model=list[MarketEventRead])
+@router.get(
+    "",
+    response_model=list[MarketEventRead],
+    description=(
+        "Newly fetched items include payload_json.source_event_time_kind and, when "
+        "available, source_published_at. Historical items may lack these fields."
+    ),
+)
 async def list_market_events(
     limit: int = Query(default=50, le=500),
     translate: bool = Query(default=False),
@@ -127,7 +161,9 @@ async def list_market_events(
             source=event.source,
             reliability=event.reliability,
             ts_event=event.ts_event,
-            payload_json=_event_payload_for_view(event.payload_json, translate),
+            payload_json=_event_payload_for_view(
+                event.payload_json, translate, event.title, event.summary
+            ),
             instrument_ids=mapping.get(event.event_id, []),
             is_frozen=event.is_frozen,
         )
@@ -138,7 +174,7 @@ async def list_market_events(
 @marketevents_router.post("", response_model=MarketEventRead)
 async def create_market_event_alias(
     payload: MarketEventCreate,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ) -> MarketEventRead:
     service = MarketService(MarketRepository(session))
@@ -159,7 +195,18 @@ async def create_market_event_alias(
     )
 
 
-@marketevents_router.get("", response_model=MarketEventQueryResponse)
+@marketevents_router.get(
+    "",
+    response_model=MarketEventQueryResponse,
+    description=(
+        "Read stored events and cached translations. Incomplete legacy translations "
+        "are returned as pending and queued for repair; "
+        "presentation preserves durable translations. For newly fetched feed items, "
+        "payload_json.source_event_time_kind identifies whether ts_event is the "
+        "source's published or updated time; source_published_at is the original "
+        "publication time when available. Historical items may lack these fields."
+    ),
+)
 async def query_market_events(
     category: str | None = Query(default=None),
     instrument_id: str | None = Query(default=None),
@@ -189,7 +236,9 @@ async def query_market_events(
             source=event.source,
             reliability=event.reliability,
             ts_event=event.ts_event,
-            payload_json=_event_payload_for_view(event.payload_json, translate),
+            payload_json=_event_payload_for_view(
+                event.payload_json, translate, event.title, event.summary
+            ),
             instrument_ids=mapping.get(event.event_id, []),
             is_frozen=event.is_frozen,
         )
@@ -202,7 +251,7 @@ async def query_market_events(
 @router.post("/{event_id}/freeze")
 async def freeze_market_event(
     event_id: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ) -> dict:
     """冻结事件：管道抓取不会覆盖此事件。"""
@@ -217,7 +266,7 @@ async def freeze_market_event(
 @router.post("/{event_id}/unfreeze")
 async def unfreeze_market_event(
     event_id: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_db_writer_session),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst")),
 ) -> dict:
     """解冻事件：恢复管道正常更新。"""
@@ -268,7 +317,10 @@ async def get_translation_status(
 
     if not settings.market_events_translate_enabled:
         return {
-            "total": 0, "translated": 0, "pending": 0, "failed": 0,
+            "total": 0,
+            "translated": 0,
+            "pending": 0,
+            "failed": 0,
             "disabled": True,
             **base_response,
         }
@@ -370,17 +422,23 @@ async def list_supply_event_calendar(
 ) -> SupplyEventCalendarResponse:
     """Upcoming token releases with current local mark-price valuation.
 
-    Dated nodes stay read-only and come from immutable supply snapshots. Assets
+    Dated nodes stay read-only and come from immutable supply snapshots or the
+    owner's built-in HYPE calendar. Assets
     with a known locked balance but no verified future date are returned in
     ``coverage`` so the UI can disclose the gap without inventing an event.
     """
+    now = datetime.now(tz=UTC)
     repo = MarketRepository(session)
-    nodes = await repo.list_supply_calendar_nodes(limit=limit)
+    nodes = [
+        node
+        for node in await repo.list_supply_calendar_nodes(limit=limit, as_of=now)
+        if node.asset.upper() != "HYPE"
+    ]
     instrument_ids = {node.instrument_id for node in nodes}
     instrument_ids.add("bnb-usdt-perp")
+    instrument_ids.add("hype-usdt-perp")
     marks = {
-        instrument_id: await repo.latest_mark(instrument_id)
-        for instrument_id in instrument_ids
+        instrument_id: await repo.latest_mark(instrument_id) for instrument_id in instrument_ids
     }
 
     items: list[dict[str, Any]] = []
@@ -396,6 +454,9 @@ async def list_supply_event_calendar(
                 "asset": node.asset,
                 "node_type": node.node_type,
                 "event_at": node.event_at,
+                "event_time_precision": (
+                    "day" if payload.get("event_time_precision") == "day" else "timestamp"
+                ),
                 "snapshot_id": node.snapshot_id,
                 "allocation": payload.get("allocation"),
                 "unlock_quantity": quantity,
@@ -407,22 +468,46 @@ async def list_supply_event_calendar(
             }
         )
 
+    hype_mark = marks.get("hype-usdt-perp")
+    hype_price = _display_mark(hype_mark.mark_price if hype_mark else None)
+    for node in BUILTIN_HYPE_SCHEDULE.nodes:
+        if node.scheduled_date < now.date().isoformat():
+            continue
+        items.append(
+            {
+                "node_id": f"hype-fixed:{node.scheduled_date}",
+                "instrument_id": "hype-usdt-perp",
+                "asset": "HYPE",
+                "node_type": "scheduled_unlock",
+                # Midnight is a sorting anchor, not an asserted release time.
+                "event_at": datetime.fromisoformat(node.scheduled_date).replace(tzinfo=UTC),
+                "event_time_precision": "day",
+                "snapshot_id": schedule_id(BUILTIN_HYPE_SCHEDULE),
+                "allocation": "核心贡献者",
+                "unlock_quantity": node.quantity,
+                "mark_price": hype_price,
+                "market_value": _display_value(node.quantity, hype_price),
+                "price_as_of": hype_mark.ts_event if hype_mark else None,
+                "source": "用户固定计划 · Tokenomist",
+            }
+        )
+    items.sort(key=lambda item: (item["event_at"].replace(tzinfo=UTC), item["node_id"]))
+    items = items[:limit]
+
     bnb_mark = marks.get("bnb-usdt-perp")
     bnb_price = _display_mark(bnb_mark.mark_price if bnb_mark else None)
-    return SupplyEventCalendarResponse(
-        items=items,
-        coverage=[
-            {
-                "asset": "BNB",
-                "instrument_id": "bnb-usdt-perp",
-                "schedule_status": "no_verified_future_nodes",
-                "remaining_quantity": _BNB_UNSCHEDULED_QUANTITY,
-                "mark_price": bnb_price,
-                "market_value": _display_value(_BNB_UNSCHEDULED_QUANTITY, bnb_price),
-                "price_as_of": bnb_mark.ts_event if bnb_mark else None,
-                "source": _BNB_SCHEDULE_SOURCE,
-                "source_ref": _BNB_SCHEDULE_SOURCE_REF,
-                "note": "仍有未释放余额，但没有可核验的未来解锁日期；不生成推测节点。",
-            }
-        ],
-    )
+    coverage = [
+        {
+            "asset": "BNB",
+            "instrument_id": "bnb-usdt-perp",
+            "schedule_status": "no_verified_future_nodes",
+            "remaining_quantity": _BNB_UNSCHEDULED_QUANTITY,
+            "mark_price": bnb_price,
+            "market_value": _display_value(_BNB_UNSCHEDULED_QUANTITY, bnb_price),
+            "price_as_of": bnb_mark.ts_event if bnb_mark else None,
+            "source": _BNB_SCHEDULE_SOURCE,
+            "source_ref": _BNB_SCHEDULE_SOURCE_REF,
+            "note": "仍有未释放余额，但没有可核验的未来解锁日期；不生成推测节点。",
+        }
+    ]
+    return SupplyEventCalendarResponse(items=items, coverage=coverage)

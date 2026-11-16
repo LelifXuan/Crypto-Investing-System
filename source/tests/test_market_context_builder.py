@@ -157,7 +157,8 @@ async def test_market_context_cache_meta_tracks_source_pages_and_freshness(monke
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
 
     builder = MarketContextBuilder(SimpleNamespace())
@@ -206,7 +207,8 @@ async def test_market_context_reuses_monitoring_onchain_observations(monkeypatch
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
     monkeypatch.setattr(
         "app.services.onchain.providers.defillama.DefiLlamaProvider.fetch_snapshot",
@@ -252,7 +254,8 @@ async def test_market_context_marks_onchain_upstream_missing_without_provider_ca
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
     monkeypatch.setattr(
         "app.services.onchain.providers.defillama.DefiLlamaProvider.fetch_snapshot",
@@ -295,7 +298,8 @@ async def test_market_context_returns_low_confidence_on_chip_failure(monkeypatch
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
 
     builder = MarketContextBuilder(SimpleNamespace())
@@ -326,11 +330,10 @@ async def test_market_context_returns_empty_macro_on_failure(monkeypatch) -> Non
     async def fake_dashboard(*, force=False):  # noqa: ANN001
         raise RuntimeError("derivatives unavailable")
 
+    monkeypatch.setattr("app.services.market_context.ChipStructureService.analyze", fake_analyze)
     monkeypatch.setattr(
-        "app.services.market_context.ChipStructureService.analyze", fake_analyze
-    )
-    monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
 
     builder = MarketContextBuilder(SimpleNamespace())
@@ -369,14 +372,13 @@ async def test_market_context_returns_missing_onchain_on_failure(monkeypatch) ->
     async def fake_dashboard(*, force=False):  # noqa: ANN001
         raise RuntimeError("derivatives unavailable")
 
-    monkeypatch.setattr(
-        "app.services.market_context.ChipStructureService.analyze", fake_analyze
-    )
+    monkeypatch.setattr("app.services.market_context.ChipStructureService.analyze", fake_analyze)
     monkeypatch.setattr(
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
 
     builder = MarketContextBuilder(SimpleNamespace())
@@ -416,7 +418,8 @@ async def test_market_context_marks_stale_onchain_observations(monkeypatch) -> N
         "app.services.market_context.MacroOverviewService.build_overview", fake_macro
     )
     monkeypatch.setattr(
-        "app.services.market_context.btc_derivatives_live_service.dashboard", fake_dashboard
+        "app.services.market_context.btc_derivatives_live_service.read_published_dashboard",
+        fake_dashboard,
     )
 
     builder = MarketContextBuilder(Repo())
@@ -428,3 +431,30 @@ async def test_market_context_marks_stale_onchain_observations(monkeypatch) -> N
     assert context.onchain_features["data_status"] == "stale"
     assert context.onchain_features["source_age_seconds"] is not None
     assert context.data_quality["dependencies"]["onchain"]["cache_state"] == "stale"
+
+
+def test_closed_numeric_text_preserves_statistics_without_backfilling_current_missing():
+    values = [str(v) for v in range(30, 60)]
+    features, _ = MarketContextBuilder._technical_features(
+        {"core_indicator_series": {"rsi_14": values}}
+    )
+    assert features["rsi_14"] == "59" and features["history_points"] == 30
+    assert features["rsi_14_percentile"] > 0.95 and features["rsi_14_change"] == 1
+    features, _ = MarketContextBuilder._technical_features(
+        {"core_indicator_series": {"rsi_14": [*values, None]}}
+    )
+    assert "rsi_14" not in features and "rsi_14_percentile" not in features
+    assert "rsi_14_change" not in features and features["history_points"] == 0
+
+
+def test_text_history_gap_starts_new_comparison_window_and_zero_is_retained():
+    source = {"a": ["10", "11", None, "-1", "0"]}
+    assert MarketContextBuilder._series_values(source, "a") == [-1, 0]
+    assert MarketContextBuilder._series_change(source, "a") == 1
+    assert MarketContextBuilder._series_percentile(source, "a") is None
+    assert MarketContextBuilder._latest_series_value(source, "a") == "0"
+    assert (
+        MarketContextBuilder._latest_series_value({"a": [1, None], "alias": [9]}, "a", "alias")
+        is None
+    )
+    assert MarketContextBuilder._series_values({"a": ["NaN", "Infinity", None, "0"]}, "a") == [0]

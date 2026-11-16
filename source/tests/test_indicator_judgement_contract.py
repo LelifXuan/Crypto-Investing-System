@@ -338,9 +338,7 @@ def test_legacy_plan_without_usable_cap_inherits_platform_cap(legacy_cap: float 
 
 def test_leverage_cap_scans_all_same_side_legacy_plans() -> None:
     bundles = _bundles(max_leverage=0)
-    bundles["1d"] = {
-        "decision": {"short_plan": {**_bundles()["4h"]["decision"]["short_plan"]}}
-    }
+    bundles["1d"] = {"decision": {"short_plan": {**_bundles()["4h"]["decision"]["short_plan"]}}}
     decision = TradeDecisionEngine().build(
         nodes=[
             _node("1d", "SHORT"),

@@ -5,8 +5,9 @@ import html
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urljoin
@@ -41,6 +42,8 @@ class FeedEntry:
     reliability: str
     importance: str
     tags: list[str]
+    source_time_kind: str = "published"
+    source_published_at: datetime | None = None
 
 
 class MarketEventFeedService:
@@ -79,6 +82,13 @@ class MarketEventFeedService:
                     continue
                 if not entries:
                     continue
+                latest = max(entry.source_published_at or entry.published_at for entry in entries)
+                if datetime.now(timezone.utc) - latest > timedelta(days=7):
+                    logger.warning(
+                        "market event feed latest source time is older than seven days: %s %s",
+                        source.source_id,
+                        latest.isoformat(),
+                    )
                 saved_ids = await self._persist_entries(source, entries, instruments)
                 for event_id, payload_json, title, summary in saved_ids:
                     total += 1
@@ -111,6 +121,10 @@ class MarketEventFeedService:
                         "importance": entry.importance,
                         "tags": entry.tags,
                         "feed_url": source.entry_url,
+                        "source_event_time_kind": entry.source_time_kind,
+                        "source_published_at": entry.source_published_at.isoformat()
+                        if entry.source_published_at is not None
+                        else None,
                     },
                     entry.title,
                     entry.summary,
@@ -136,7 +150,9 @@ class MarketEventFeedService:
                         for item in self._match_instruments(entry, instruments)
                     ]
                 )
-                saved.append((saved_event.event_id, payload_json, entry.title, entry.summary))
+                saved.append(
+                    (saved_event.event_id, saved_event.payload_json, entry.title, entry.summary)
+                )
         return saved
 
     async def _fetch_feed(
@@ -178,6 +194,8 @@ class MarketEventFeedService:
         return "panews" in source.source_id.lower() or "panewslab" in source.entry_url.lower()
 
     def _parse_panews_html(self, text: str, source: MarketEventSource) -> list[FeedEntry]:
+        if source.item_limit <= 0:
+            return []
         script_match = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*)</script>', text, re.S)
         if not script_match:
             return []
@@ -199,19 +217,25 @@ class MarketEventFeedService:
             created_at = self._resolve_nuxt_ref(payload, item.get("createdAt"))
             if not title or not slug or not created_at:
                 continue
+            try:
+                published_at = self._parse_pub_date(created_at)
+            except ValueError as error:
+                logger.warning("market event skipped: source=%s %s", source.source_id, error)
+                continue
             category = self._infer_category(source, title, summary)
             entries.append(
                 FeedEntry(
                     title=self._clean_text(title),
                     summary=self._clean_text(summary),
                     link=urljoin(source.entry_url, f"/zh/articles/{slug}"),
-                    published_at=self._parse_pub_date(created_at),
+                    published_at=published_at,
                     source=source.provider_name,
                     source_id=source.source_id,
                     category=category,
                     reliability=source.reliability,
                     importance=self._infer_importance(title, summary),
                     tags=list(source.tags),
+                    source_published_at=published_at,
                 )
             )
             if len(entries) >= source.item_limit:
@@ -230,20 +254,34 @@ class MarketEventFeedService:
         root: ElementTree.Element,
         source: MarketEventSource,
     ) -> list[FeedEntry]:
-        return [
-            self._build_entry_from_rss_item(item, source)
-            for item in root.findall(".//item")[: source.item_limit]
-        ]
+        return self._parse_items(root.findall(".//item"), source, self._build_entry_from_rss_item)
 
     def _parse_atom_feed(
         self,
         root: ElementTree.Element,
         source: MarketEventSource,
     ) -> list[FeedEntry]:
-        return [
-            self._build_entry_from_atom_item(item, source)
-            for item in root.findall(".//{*}entry")[: source.item_limit]
-        ]
+        return self._parse_items(
+            root.findall(".//{*}entry"), source, self._build_entry_from_atom_item
+        )
+
+    def _parse_items(
+        self,
+        items: list[ElementTree.Element],
+        source: MarketEventSource,
+        build: Callable[[ElementTree.Element, MarketEventSource], FeedEntry],
+    ) -> list[FeedEntry]:
+        if source.item_limit <= 0:
+            return []
+        entries: list[FeedEntry] = []
+        for item in items:
+            try:
+                entries.append(build(item, source))
+            except ValueError as error:
+                logger.warning("market event skipped: source=%s %s", source.source_id, error)
+            if len(entries) >= source.item_limit:
+                break
+        return entries
 
     def _build_entry_from_rss_item(
         self,
@@ -252,17 +290,19 @@ class MarketEventFeedService:
     ) -> FeedEntry:
         title = self._clean_text(self._text(item, "title"))
         summary = self._clean_text(self._clean_html(self._text(item, "description")))
+        published_at = self._parse_pub_date(self._text(item, "pubDate"))
         return FeedEntry(
             title=title,
             summary=summary,
             link=self._text(item, "link"),
-            published_at=self._parse_pub_date(self._text(item, "pubDate")),
+            published_at=published_at,
             source=source.provider_name,
             source_id=source.source_id,
             category=self._infer_category(source, title, summary),
             reliability=source.reliability,
             importance=self._infer_importance(title, summary),
             tags=list(source.tags),
+            source_published_at=published_at,
         )
 
     def _build_entry_from_atom_item(
@@ -274,19 +314,37 @@ class MarketEventFeedService:
         summary = self._clean_text(
             self._clean_html(self._text_ns(item, "summary") or self._text_ns(item, "content"))
         )
+        updated = self._text_ns(item, "updated")
+        published = self._text_ns(item, "published")
+        try:
+            source_published_at = self._parse_pub_date(published) if published else None
+        except ValueError:
+            source_published_at = None
+        if updated:
+            try:
+                event_time = self._parse_pub_date(updated)
+                time_kind = "updated"
+            except ValueError:
+                if source_published_at is None:
+                    raise
+                event_time, time_kind = source_published_at, "published"
+        elif source_published_at is not None:
+            event_time, time_kind = source_published_at, "published"
+        else:
+            raise ValueError("event_time_missing_or_invalid")
         return FeedEntry(
             title=title,
             summary=summary,
             link=self._atom_link(item),
-            published_at=self._parse_pub_date(
-                self._text_ns(item, "updated") or self._text_ns(item, "published")
-            ),
+            published_at=event_time,
             source=source.provider_name,
             source_id=source.source_id,
             category=self._infer_category(source, title, summary),
             reliability=source.reliability,
             importance=self._infer_importance(title, summary),
             tags=list(source.tags),
+            source_time_kind=time_kind,
+            source_published_at=source_published_at,
         )
 
     @staticmethod
@@ -332,13 +390,16 @@ class MarketEventFeedService:
     @staticmethod
     def _parse_pub_date(value: str) -> datetime:
         if not value:
-            return datetime.now(timezone.utc)
+            raise ValueError("event_time_missing_or_invalid")
         try:
             parsed = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError("event_time_missing_or_invalid") from error
+        if parsed is None or parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("event_time_timezone_unknown")
         return parsed.astimezone(timezone.utc)
 
     def _infer_category(self, source: MarketEventSource, title: str, summary: str) -> str:

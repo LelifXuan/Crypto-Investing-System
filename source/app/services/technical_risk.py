@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
@@ -27,9 +28,9 @@ MICROSTRUCTURE_TERMS = {
 class DivergenceRisk:
     status: str
     evidence_level: str
-    direction: Direction
-    score: float
-    confidence: float
+    direction: Direction | None
+    score: float | None
+    confidence: float | None
     leaders: list[str]
     strategy_effect: StrategyEffect
     recommended_action: RecommendedAction
@@ -160,24 +161,39 @@ def build_divergence_risk(
     min_active_confidence: float = 0.15,
     strong_confidence: float = 0.45,
 ) -> dict[str, Any]:
-    if not divergence_summary:
+    overall = _get(divergence_summary, "overall", {}) or {}
+    signals = _get(divergence_summary, "signals", None)
+    unavailable_reason = overall.get("message") if isinstance(overall, dict) else None
+    try:
+        numeric = isinstance(overall, dict) and all(
+            not isinstance(overall.get(key), bool) and math.isfinite(float(overall.get(key)))
+            for key in ("score", "confidence")
+        )
+    except (TypeError, ValueError, OverflowError):
+        numeric = False
+    if (
+        not divergence_summary
+        or not numeric
+        or not isinstance(signals, list)
+        or not all(isinstance(signal, dict) for signal in signals)
+        or (
+            isinstance(unavailable_reason, str)
+            and unavailable_reason in {"insufficient_data", "insufficient_pivots"}
+        )
+    ):
         return DivergenceRisk(
-            status="none",
+            status="unavailable",
             evidence_level="technical_proxy",
-            direction="neutral",
-            score=0.0,
-            confidence=0.0,
+            direction=None,
+            score=None,
+            confidence=None,
             leaders=[],
             strategy_effect="none",
             recommended_action="observe",
-            summary="未发现有效背离风险。",
+            summary="背离数据不足，暂无法评估背离风险。",
             risk_reasons=[],
         ).to_dict()
 
-    overall = _get(divergence_summary, "overall", {}) or {}
-    signals = _get(divergence_summary, "signals", []) or []
-    if not isinstance(signals, list):
-        signals = []
     score = _as_float(overall.get("score"), 0.0)
     confidence = _as_float(overall.get("confidence"), 0.0)
     leaders = [str(item) for item in (overall.get("leaders") or [])]
@@ -237,13 +253,20 @@ def build_divergence_risk(
     ).to_dict()
 
 
-def score_divergence_for_snapshot(risk: dict[str, Any]) -> dict[str, float]:
+def score_divergence_for_snapshot(risk: dict[str, Any]) -> dict[str, float | None]:
+    if risk.get("status") not in {"active", "none"}:
+        return {
+            "technical_risk_availability": 0.0,
+            "divergence_support_long": None,
+            "divergence_support_short": None,
+            "opposite_divergence_risk_score": None,
+        }
     direction = str(risk.get("direction") or "neutral")
     confidence = max(0.0, min(1.0, _as_float(risk.get("confidence"), 0.0)))
     active = str(risk.get("status") or "") == "active"
     opposite = str(risk.get("strategy_effect") or "") == "opposes_strategy"
     return {
-        "technical_risk_availability": 100.0 if risk else 0.0,
+        "technical_risk_availability": 100.0,
         "divergence_support_long": round(confidence * 100, 2)
         if active and direction == "bullish"
         else 50.0,
@@ -253,6 +276,30 @@ def score_divergence_for_snapshot(risk: dict[str, Any]) -> dict[str, float]:
         "opposite_divergence_risk_score": round(confidence * 100, 2)
         if active and opposite
         else 0.0,
+    }
+
+
+def project_unavailable_divergence_summary(summary: Any) -> Any:
+    """Correct old insufficient-data summaries on a read copy; never rewrite facts."""
+    if not isinstance(summary, dict) or build_divergence_risk(summary)["status"] != "unavailable":
+        return summary
+    overall = summary.get("overall")
+    overall = overall if isinstance(overall, dict) else {}
+    reason = overall.get("availability_reason") or overall.get("message")
+    if reason not in ("insufficient_data", "insufficient_pivots"):
+        reason = "invalid_summary"
+    return {
+        **summary,
+        "overall": {
+            **overall,
+            "tone": "unavailable",
+            "title": "背离数据不足",
+            "score": None,
+            "confidence": None,
+            "leaders": [],
+            "message": "K 线或有效摆动点不足，暂无法评估背离。",
+            "availability_reason": reason,
+        },
     }
 
 

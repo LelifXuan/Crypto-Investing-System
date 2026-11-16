@@ -133,9 +133,7 @@ class FredMacroProvider:
         self, source_key: str, lookback_points: int
     ) -> list[MacroFetchPoint]:
         async with client_for_source("fred", timeout=15) as client:
-            response = await client.get(
-                settings.fred_public_csv_url, params={"id": source_key}
-            )
+            response = await client.get(settings.fred_public_csv_url, params={"id": source_key})
             response.raise_for_status()
         rows = list(csv.DictReader(StringIO(response.text)))
         if not rows:
@@ -170,9 +168,7 @@ class FredMacroProvider:
             date_value = row.get(date_field)
             if not date_value:
                 continue
-            observation_ts = datetime.fromisoformat(
-                f"{date_value}T00:00:00+00:00"
-            ).astimezone(UTC)
+            observation_ts = datetime.fromisoformat(f"{date_value}T00:00:00+00:00").astimezone(UTC)
             if not raw_value or raw_value == ".":
                 points.append(
                     MacroFetchPoint(observation_ts=observation_ts, value=None, status="missing")

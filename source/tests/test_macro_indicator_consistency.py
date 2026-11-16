@@ -122,10 +122,7 @@ def test_tga_weekly_diff_rolling_4w_transform_flat() -> None:
     from app.services.macro.transforms import compute_weekly_diff_rolling_4w
 
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    points = [
-        (base + timedelta(weeks=i), Decimal("1000"))
-        for i in range(8)
-    ]
+    points = [(base + timedelta(weeks=i), Decimal("1000")) for i in range(8)]
     result = compute_weekly_diff_rolling_4w(points, window=4)
     assert result is not None, "expected a result for 8 flat weekly points"
     value, ts = result
@@ -143,10 +140,7 @@ def test_tga_weekly_diff_rolling_4w_transform_rising() -> None:
     from app.services.macro.transforms import compute_weekly_diff_rolling_4w
 
     base = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    points = [
-        (base + timedelta(weeks=i), Decimal(str(1000 + 10 * i)))
-        for i in range(8)
-    ]
+    points = [(base + timedelta(weeks=i), Decimal(str(1000 + 10 * i))) for i in range(8)]
     result = compute_weekly_diff_rolling_4w(points, window=4)
     assert result is not None, "expected a result for 8 rising weekly points"
     value, ts = result

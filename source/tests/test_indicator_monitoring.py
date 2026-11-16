@@ -14,6 +14,7 @@ from app.db.models.market import IndicatorObservation, MarketCandle
 from app.main import create_app
 from app.repositories.market_repository import MarketRepository
 from app.services.indicator_monitoring import IndicatorMonitoringService
+from app.services.macro.providers.base import MacroFetchPoint
 
 
 def _stub_gateio_rwa_provider(service: IndicatorMonitoringService, monkeypatch) -> None:
@@ -73,6 +74,15 @@ def _stub_all_macro_providers(service: IndicatorMonitoringService, monkeypatch) 
             return "healthy", None
 
         monkeypatch.setattr(provider, "fetch_latest", fake_fetch_latest)
+        if hasattr(provider, "fetch_history"):
+
+            async def fake_fetch_history(symbol: str, **_kwargs):
+                return [
+                    MacroFetchPoint(datetime(2025, 4, 1, tzinfo=UTC), Decimal("100")),
+                    MacroFetchPoint(datetime(2026, 4, 1, tzinfo=UTC), Decimal("103")),
+                ]
+
+            monkeypatch.setattr(provider, "fetch_history", fake_fetch_history)
         if hasattr(provider, "healthcheck"):
             monkeypatch.setattr(provider, "healthcheck", fake_healthcheck)
 
@@ -303,8 +313,10 @@ async def test_sync_macro_creates_observations(monitoring_db, monkeypatch) -> No
 
         monkeypatch.setattr(service, "_fred_latest", fake_fred_latest)
         runs = await service.sync_macro()
-        observations = await MarketRepository(session).list_indicator_observations(
-            category="macro", limit=50
+        # More than 50 catalog observations may share a timestamp. Test each
+        # latest key, rather than arbitrary membership of the first global page.
+        observations = await MarketRepository(session).list_latest_observations_by_key(
+            category="macro"
         )
 
     assert runs
@@ -313,7 +325,7 @@ async def test_sync_macro_creates_observations(monitoring_db, monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_nfp_calendar_release_fetches_series_and_updates_calendar(
+async def test_nfp_series_observation_does_not_fabricate_an_original_release(
     monitoring_db, monkeypatch
 ) -> None:
     async with db_manager.session() as session:
@@ -364,10 +376,10 @@ async def test_nfp_calendar_release_fetches_series_and_updates_calendar(
     assert latest.source_provider == "fred"
     assert latest.value_json["transform"] == "mom_change"
     assert latest.value_json["policy_link"] == "NFP affects Fed rate-cut/hike expectations"
-    assert event is not None
-    assert event.actual_value_num == Decimal("150")
-    assert event.source_ref == "fred:PAYEMS"
-    assert event.payload_json["policy_sensitivity"] == "fed_rate_expectations"
+    # PAYEMS can be revised; its delta is not an original release print,
+    # and the observation month is not the announcement month.
+    assert event is None
+    assert all(item.actual_value_num is None for item in nfp_events)
 
 
 @pytest.mark.asyncio

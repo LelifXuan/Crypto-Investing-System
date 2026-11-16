@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from xml.etree import ElementTree
@@ -163,6 +164,125 @@ def test_parse_atom_feed_supports_updated_and_link() -> None:
     assert len(entries) == 1
     assert entries[0].link == "https://example.test/eth-etf"
     assert entries[0].category == "macro"
+
+
+def test_rss_skips_individually_invalid_dates_without_fabricating_now(caplog) -> None:
+    service = MarketEventFeedService(DummyRepo())
+    source = MarketEventSource(
+        source_id="test.rss",
+        provider_name="Test",
+        entry_url="https://example.test",
+        category="news",
+        item_limit=2,
+    )
+    root = ElementTree.fromstring(
+        """<rss><channel>
+          <item><title>missing</title></item>
+          <item><title>naive</title><pubDate>2026-04-05T05:00:00</pubDate></item>
+          <item><title>bad</title><pubDate>nonsense</pubDate></item>
+          <item><title>first</title><pubDate>Sun, 05 Apr 2026 13:00:00 +0800</pubDate></item>
+          <item><title>second</title><pubDate>2026-04-05T06:00:00Z</pubDate></item>
+          <item><title>over limit</title><pubDate>2026-04-05T07:00:00Z</pubDate></item>
+        </channel></rss>"""
+    )
+    entries = service._parse_rss_feed(root, source)
+    assert [entry.title for entry in entries] == ["first", "second"]
+    assert entries[0].published_at == datetime(2026, 4, 5, 5, tzinfo=UTC)
+    assert entries[0].source_published_at == entries[0].published_at
+    assert "event_time_timezone_unknown" in caplog.text
+    assert "event_time_missing_or_invalid" in caplog.text
+
+
+def test_atom_keeps_updated_identity_and_separately_records_publication_time() -> None:
+    service = MarketEventFeedService(DummyRepo())
+    source = MarketEventSource(
+        source_id="test.atom",
+        provider_name="Test",
+        entry_url="https://example.test",
+        category="news",
+        access_mode="atom",
+    )
+    root = ElementTree.fromstring(
+        """<feed xmlns="http://www.w3.org/2005/Atom">
+          <updated>2026-10-30T00:00:00Z</updated>
+          <entry><title>old publication</title>
+            <updated>2026-10-29T00:00:00Z</updated>
+            <published>2026-01-07T00:00:00Z</published>
+          </entry>
+          <entry><title>fallback</title>
+            <updated>bad</updated><published>2026-02-03T00:00:00Z</published>
+          </entry>
+          <entry><title>missing</title></entry>
+        </feed>"""
+    )
+    old, fallback = service._parse_atom_feed(root, source)
+    assert old.published_at == datetime(2026, 10, 29, tzinfo=UTC)
+    assert old.source_time_kind == "updated"
+    assert old.source_published_at == datetime(2026, 1, 7, tzinfo=UTC)
+    assert fallback.source_time_kind == "published"
+    assert fallback.published_at == fallback.source_published_at == datetime(2026, 2, 3, tzinfo=UTC)
+
+
+def test_panews_html_skips_bad_time_and_keeps_later_valid_item() -> None:
+    service = MarketEventFeedService(DummyRepo())
+    source = MarketEventSource(
+        source_id="crypto.panews",
+        provider_name="PANews",
+        entry_url="https://example.test",
+        category="news",
+        access_mode="html",
+    )
+    html = """<script id="__NUXT_DATA__">[
+      {"slug":"a","title":"old","desc":"x","createdAt":"bad"},
+      {"slug":"b","title":"valid","desc":"y","createdAt":"2026-04-05T06:00:00Z"}
+    ]</script>"""
+    entries = service._parse_html_feed(html, source)
+    assert [entry.title for entry in entries] == ["valid"]
+    assert entries[0].source_published_at == datetime(2026, 4, 5, 6, tzinfo=UTC)
+
+
+async def test_feed_persists_time_provenance_with_original_identity(monkeypatch) -> None:
+    from app.services.market_events_feed import db_manager
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+
+    @asynccontextmanager
+    async def writer_session():
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    monkeypatch.setattr(db_manager, "writer_session", writer_session)
+    service = MarketEventFeedService(DummyRepo())
+    source = MarketEventSource(
+        source_id="test.atom",
+        provider_name="Test",
+        entry_url="https://example.test",
+        category="news",
+        access_mode="atom",
+    )
+    root = ElementTree.fromstring(
+        """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Old news</title>
+          <updated>2026-10-29T00:00:00Z</updated><published>2026-01-07T00:00:00Z</published>
+          <link href="https://example.test/story" />
+        </entry></feed>"""
+    )
+    entry = service._parse_atom_feed(root, source)[0]
+    saved = await service._persist_entries(source, [entry], [])
+    async with factory() as session:
+        event = await session.get(MarketEvent, saved[0][0])
+        assert event.event_id == service._event_id(entry)
+        assert event.ts_event.replace(tzinfo=UTC) == datetime(2026, 10, 29, tzinfo=UTC)
+        assert event.payload_json["source_event_time_kind"] == "updated"
+        assert event.payload_json["source_published_at"] == "2026-01-07T00:00:00+00:00"
+    await engine.dispose()
 
 
 def test_parse_panews_html_feed_fallback() -> None:

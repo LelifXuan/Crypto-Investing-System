@@ -50,14 +50,18 @@ async def test_gateio_rwa_futures_ticker_uses_mark_price(monkeypatch) -> None:
 
     async def fake_fetch(candidate):
         calls.append(candidate)
-        return [
-            {
-                "contract": candidate["symbol"],
-                "last": "97.91",
-                "mark_price": "98.12",
-                "volume_24h_quote": "120000",
-            }
-        ], 3, False
+        return (
+            [
+                {
+                    "contract": candidate["symbol"],
+                    "last": "97.91",
+                    "mark_price": "98.12",
+                    "volume_24h_quote": "120000",
+                }
+            ],
+            3,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_ticker", fake_fetch)
 
@@ -76,13 +80,17 @@ async def test_gateio_rwa_accepts_canonical_wti_crude_key(monkeypatch) -> None:
     provider = GateioRwaMacroProvider()
 
     async def fake_fetch(candidate):
-        return [
-            {
-                "contract": candidate["symbol"],
-                "mark_price": "90.33",
-                "volume_24h_quote": "120000",
-            }
-        ], 3, False
+        return (
+            [
+                {
+                    "contract": candidate["symbol"],
+                    "mark_price": "90.33",
+                    "volume_24h_quote": "120000",
+                }
+            ],
+            3,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_ticker", fake_fetch)
 
@@ -97,15 +105,19 @@ async def test_gateio_rwa_tradfi_index_uses_mark_price(monkeypatch) -> None:
     provider = GateioRwaMacroProvider()
 
     async def fake_fetch(candidate):
-        return [
-            {
-                "contract": candidate["symbol"],
-                "last": "7500",
-                "index_price": "7498",
-                "mark_price": "7517.65",
-                "volume_24h_quote": "250000",
-            }
-        ], 2, False
+        return (
+            [
+                {
+                    "contract": candidate["symbol"],
+                    "last": "7500",
+                    "index_price": "7498",
+                    "mark_price": "7517.65",
+                    "volume_24h_quote": "250000",
+                }
+            ],
+            2,
+            False,
+        )
 
     monkeypatch.setattr(provider, "_fetch_ticker", fake_fetch)
 

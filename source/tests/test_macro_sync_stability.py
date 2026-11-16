@@ -4,6 +4,7 @@ Verifies the concurrency configuration exists and the timeout protection
 is wired correctly. Full hang-resistance is validated by the integration
 test in test_macro_api_sources.py (real providers with bounded timeouts).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -41,13 +42,13 @@ def test_concurrency_config_defaults():
 
 
 @pytest.mark.asyncio
-async def test_per_task_timeout_cancels_hung_task():
+async def test_per_task_timeout_cancels_hung_task(monkeypatch):
     """A single hung task must be cancelled after per-task timeout so its
     semaphore slot is freed for other tasks (the root cause of the
     full-concurrency deadlock)."""
-    settings.macro_sync_batch_timeout_seconds = 30
-    settings.macro_sync_task_timeout_seconds = 1
-    settings.macro_sync_concurrency = 2
+    monkeypatch.setattr(settings, "macro_sync_batch_timeout_seconds", 30)
+    monkeypatch.setattr(settings, "macro_sync_task_timeout_seconds", 1)
+    monkeypatch.setattr(settings, "macro_sync_concurrency", 2)
 
     call_count = {"n": 0}
 
@@ -71,8 +72,10 @@ async def test_per_task_timeout_cancels_hung_task():
         s.close = AsyncMock()
         yield s
 
-    with patch("app.core.db.db_manager.session", _session_ctx), \
-         patch.object(IndicatorMonitoringService, "run_policy", new=mock_run):
+    with (
+        patch("app.core.db.db_manager.session", _session_ctx),
+        patch.object(IndicatorMonitoringService, "run_policy", new=mock_run),
+    ):
         t0 = asyncio.get_event_loop().time()
         try:
             await asyncio.wait_for(
@@ -95,6 +98,9 @@ async def test_per_task_timeout_wired_in_sync_macro():
     single-writer lock and broke monkeypatched provider stubs); the
     hang-resistance defence that remains is per-policy ``wait_for``.
     """
-    src = inspect.getsource(IndicatorMonitoringService.sync_macro)
+    src = inspect.getsource(IndicatorMonitoringService._sync_macro_policies)
     assert "macro_sync_task_timeout_seconds" in src
     assert "wait_for" in src
+    assert "macro_sync_batch_timeout_seconds" in inspect.getsource(
+        IndicatorMonitoringService.sync_macro
+    )

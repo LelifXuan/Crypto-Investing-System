@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.core.ids import new_id
 from app.db.models.market import MarketEventTranslationMap, TranslationJob, TranslationTextCache
 from app.repositories.market_repository import MarketRepository
+from app.services.translation.normalizer import is_legacy_glossary_result
 
 UTC = timezone.utc
 
@@ -38,15 +39,20 @@ class TranslationCacheStore:
         )
         if entry is None:
             return None
-        entry.hit_count += 1
-        await self.repository.upsert_translation_text_cache(entry)
+        if entry.normalized_text != normalized_text:
+            return None
         if entry.status == "translated" and entry.translated_text:
+            if provider not in {
+                "local",
+                "local_glossary",
+                "glossary",
+            } and is_legacy_glossary_result(normalized_text, entry.translated_text):
+                return None
             return SegmentCacheResult(status="translated", translated_text=entry.translated_text)
-        if (
-            entry.status == "error"
-            and entry.retry_after
-            and entry.retry_after > datetime.now(timezone.utc)
-        ):
+        retry_after = entry.retry_after
+        if retry_after is not None and retry_after.tzinfo is None:
+            retry_after = retry_after.replace(tzinfo=UTC)
+        if entry.status == "error" and retry_after and retry_after > datetime.now(timezone.utc):
             return SegmentCacheResult(status="error", translated_text=None)
         return SegmentCacheResult(status=entry.status, translated_text=entry.translated_text)
 

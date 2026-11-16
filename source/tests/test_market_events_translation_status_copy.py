@@ -7,7 +7,11 @@ SOURCE = (ROOT / "app" / "static" / "pages" / "market_events.js").read_text(enco
 
 
 def test_completed_translation_has_no_per_event_badge() -> None:
-    mapping = SOURCE[SOURCE.index("function translationStatusLabel"):SOURCE.index("function translationChipMarkup")]
+    mapping = SOURCE[
+        SOURCE.index("function translationStatusLabel") : SOURCE.index(
+            "function translationChipMarkup"
+        )
+    ]
     assert 'translated: ""' in mapping
     assert "中文翻译完成" not in mapping
 

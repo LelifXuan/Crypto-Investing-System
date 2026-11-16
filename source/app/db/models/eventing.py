@@ -2,7 +2,17 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, Text, UniqueConstraint, func
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    func,
+    literal,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -25,6 +35,42 @@ class EventStore(Base):
     span_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+def indexed_event_text(key: str):
+    """Fixed JSON paths must match the expression index, values remain bound.
+
+    A bound JSON path hides the expression from SQLite's planner. Only these
+    code-owned keys can be literalized; never pass request data as a path.
+    """
+    if key not in {"asset", "metric"}:
+        raise ValueError("unsupported_indexed_event_path")
+    return EventStore.payload[
+        literal(key, type_=JSON.JSONStrIndexType, literal_execute=True)
+    ].as_string()
+
+
+RESEARCH_QUERY_INDEXES = (
+    Index(
+        "ix_research_event_partition_known",
+        EventStore.event_type,
+        EventStore.partition_key,
+        EventStore.ts_ingest.desc(),
+        EventStore.event_id,
+    ),
+    Index(
+        "ix_research_metric_event_known",
+        EventStore.event_type,
+        EventStore.source,
+        indexed_event_text("asset"),
+        indexed_event_text("metric"),
+        EventStore.ts_event.desc(),
+        EventStore.ts_ingest.desc(),
+        EventStore.event_id,
+        sqlite_where=EventStore.event_type == "research.evidence.v1",
+        postgresql_where=EventStore.event_type == "research.evidence.v1",
+    ),
+)
 
 
 class EventOutbox(Base):

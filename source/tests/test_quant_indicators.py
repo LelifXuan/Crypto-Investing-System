@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -74,6 +75,11 @@ def test_ema_rsi_macd_bbands_report_warmup() -> None:
     assert rsi.lookback_ready is True
     assert macd.histogram.lookback_ready is True
     assert bbands.middle.lookback_ready is True
+
+
+def test_ema_starts_from_first_observation() -> None:
+    result = ema_series([Decimal("100"), Decimal("102"), Decimal("98")], 3)
+    assert result.series == [Decimal("100"), Decimal("101"), Decimal("99.5")]
 
 
 @pytest.mark.parametrize("kind", ["up", "down", "flat"])
@@ -265,27 +271,44 @@ def test_rsi_matches_pandas_ta_when_available() -> None:
     except Exception as exc:  # pragma: no cover
         pytest.skip(f"pandas-ta unavailable: {exc}")
 
-    closes = [
-        100,
-        101,
-        100.5,
-        102,
-        103.2,
-        102.6,
-        104.1,
-        105.4,
-        104.8,
-        106,
-        107.5,
-        106.3,
-        108.2,
-        109,
-        108.5,
-        110,
-    ]
+    # pandas-ta starts its smoothing differently; compare once seeds converge.
+    closes = [float(item.close) for item in _ohlcv_factory("mixed", length=500)]
     ours = float(rsi_wilder_series(_decimal_series(closes), 14).value)
-    expected = float(pta.rsi(pd.Series(closes), length=14).dropna().iloc[-1])
+    expected = float(pta.rsi(pd.Series(closes), length=14, talib=False).dropna().iloc[-1])
     assert abs(ours - expected) < 1e-6
+
+
+def test_rsi_wilder_uses_simple_mean_seed_before_recursion() -> None:
+    closes = _decimal_series(
+        [
+            100,
+            101,
+            100.5,
+            102,
+            103.2,
+            102.6,
+            104.1,
+            105.4,
+            104.8,
+            106,
+            107.5,
+            106.3,
+            108.2,
+            109,
+            108.5,
+            110,
+        ]
+    )
+    delta = [Fraction(b - a) for a, b in zip(closes, closes[1:], strict=False)]
+    gain = sum(max(x, 0) for x in delta[:14]) / 14
+    loss = sum(max(-x, 0) for x in delta[:14]) / 14
+    expected_initial = 100 * gain / (gain + loss)
+    gain = (gain * 13 + max(delta[14], 0)) / 14
+    loss = (loss * 13 + max(-delta[14], 0)) / 14
+    expected_next = 100 * gain / (gain + loss)
+    actual = rsi_wilder_series(closes, 14).series
+    assert abs(Fraction(actual[14]) - expected_initial) < Fraction(1, 10**24)
+    assert abs(Fraction(actual[15]) - expected_next) < Fraction(1, 10**24)
 
 
 def test_rsi_matches_talib_when_available() -> None:
@@ -324,7 +347,8 @@ def test_indicator_suite_matches_talib_when_available() -> None:
     except Exception as exc:  # pragma: no cover
         pytest.skip(f"TA-Lib unavailable: {exc}")
 
-    candles = _ohlcv_factory("mixed", length=120)
+    # EMA/MACD seed conventions differ; compare after the initialization decays.
+    candles = _ohlcv_factory("mixed", length=500)
     highs = np.array([float(item.high) for item in candles], dtype=float)
     lows = np.array([float(item.low) for item in candles], dtype=float)
     closes = np.array([float(item.close) for item in candles], dtype=float)
@@ -384,7 +408,8 @@ def test_indicator_suite_matches_talib_when_available() -> None:
                     _decimal_series(closes.tolist()), _decimal_series(volumes.tolist())
                 ).value
             )
-            - float(talib.OBV(closes, volumes)[-1])
+            # This implementation begins at zero; TA-Lib starts with first volume.
+            - float(talib.OBV(closes, volumes)[-1] - volumes[0])
         )
         < 1e-6
     )

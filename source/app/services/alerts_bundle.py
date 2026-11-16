@@ -4,6 +4,11 @@ import logging
 import time
 from datetime import datetime, timezone
 
+from app.core.timeframes import (
+    bucket_limit,
+    normalize_instrument_id,
+    normalize_timeframe_for_provider,
+)
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import (
     AlertEventRead,
@@ -14,6 +19,11 @@ from app.schemas.market import (
 from app.services.cache_registry import CACHE_SOURCE_VERSION, source_freshness
 from app.services.final_decision import FinalDecisionService
 from app.services.indicator_matrix import IndicatorMatrixService
+from app.services.market_candle_refresh import (
+    CandleRefreshUnavailable,
+    PreparedCandleRefresh,
+    apply_candle_refresh,
+)
 from app.services.market_data_bundle import MarketDataBundleService
 from app.services.page_snapshot_cache import (
     alerts_bundle_cache_key,
@@ -21,7 +31,10 @@ from app.services.page_snapshot_cache import (
     cache_status,
     expires_at_for_page,
 )
-from app.services.technical_risk import build_divergence_risk
+from app.services.technical_risk import (
+    build_divergence_risk,
+    project_unavailable_divergence_summary,
+)
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -58,14 +71,9 @@ class AlertsBundleService:
             alerts_bundle_cache_key(instrument_id, timeframe)
         )
         status = cache_status(cache)
-        if allow_refresh and cache is None:
-            try:
-                return await self.refresh_bundle(instrument_id, timeframe)
-            except Exception:
-                logger.warning("alerts bundle auto-refresh failed", exc_info=True)
         refresh_enqueued = False
         refresh_task_key = None
-        if allow_refresh and cache is not None and status in {"stale", "error", "updating"}:
+        if allow_refresh and (cache is None or status in {"stale", "error", "updating"}):
             try:
                 from app.services.precompute import precompute_service
 
@@ -74,7 +82,9 @@ class AlertsBundleService:
                         current_page="alerts",
                         instrument_id=instrument_id,
                         timeframe=timeframe,
-                        reason="alerts_bundle_stale_read",
+                        reason="alerts_bundle_cold_read"
+                        if cache is None
+                        else "alerts_bundle_stale_read",
                         visible=True,
                         candidates=["alerts"],
                         priority=3,
@@ -85,6 +95,17 @@ class AlertsBundleService:
             except Exception:
                 logger.warning("alerts bundle background refresh enqueue failed", exc_info=True)
         payload = cache.payload_json if cache is not None else {}
+        divergence_summary = project_unavailable_divergence_summary(
+            payload.get("divergence_summary")
+        )
+        technical_risk = payload.get("technical_risk")
+        if divergence_summary is not None or technical_risk is not None:
+            projected_risk = build_divergence_risk(divergence_summary, timeframe=timeframe)
+            if projected_risk["status"] == "unavailable":
+                technical_risk = {
+                    **(technical_risk if isinstance(technical_risk, dict) else {}),
+                    "divergence": projected_risk,
+                }
         freshness = source_freshness(
             cache.source_updated_at if cache is not None else None,
             timeframe,
@@ -94,8 +115,8 @@ class AlertsBundleService:
                 "instrument_id": instrument_id,
                 "timeframe": timeframe,
                 "chip_structure": payload.get("chip_structure"),
-                "divergence_summary": payload.get("divergence_summary"),
-                "technical_risk": payload.get("technical_risk"),
+                "divergence_summary": divergence_summary,
+                "technical_risk": technical_risk,
                 "alert_events": payload.get("alert_events", []),
                 "final_decision": payload.get("final_decision", {}),
                 "contract_snapshot": payload.get("contract_snapshot", {}),
@@ -116,15 +137,31 @@ class AlertsBundleService:
             }
         )
 
-    async def refresh_bundle(self, instrument_id: str, timeframe: str) -> AlertsBundleRead:
+    async def refresh_bundle(
+        self,
+        instrument_id: str,
+        timeframe: str,
+        *,
+        prepared_inputs: PreparedCandleRefresh | None = None,
+    ) -> AlertsBundleRead:
         started = time.perf_counter()
         now = datetime.now(UTC)
+        source_options = {"allow_stale": False, "refresh": prepared_inputs is None}
+        if prepared_inputs is not None:
+            if (
+                prepared_inputs.instrument_id != normalize_instrument_id(instrument_id)
+                or prepared_inputs.timeframe != normalize_timeframe_for_provider(timeframe)
+                or prepared_inputs.limit != bucket_limit(220)
+            ):
+                raise CandleRefreshUnavailable("prepared_input_scope_mismatch")
+            persisted = await apply_candle_refresh(self.repository, prepared_inputs)
+            source_options["bypass_cache"] = True
+            source_options["prepared_candles"] = tuple(persisted)
         market_bundle = await MarketDataBundleService(self.repository).get_bundle(
             instrument_id=instrument_id,
             timeframe=timeframe,
             limit=220,
-            allow_stale=False,
-            refresh=True,
+            **source_options,
         )
         normalized_timeframe = market_bundle.get("cache_timeframe", timeframe)
         candles = market_bundle.get("candles", [])
@@ -216,30 +253,13 @@ class AlertsBundleService:
         *,
         indicator_matrix: dict,
     ) -> dict:
-        try:
-            from app.services.divergence import DivergenceService
+        from app.services.divergence import DivergenceService
 
-            return DivergenceService().analyze(
-                instrument_id,
-                timeframe,
-                candles,
-                indicator_matrix=indicator_matrix,
-            )
-        except Exception as exc:
-            logger.warning("divergence payload fetch failed: %s", exc)
-            return {
-                "instrument_id": instrument_id,
-                "timeframe": timeframe,
-                "overall": {
-                    "tone": "neutral",
-                    "title": "背离分析暂不可用",
-                    "score": 0.0,
-                    "confidence": 0.0,
-                    "leaders": [],
-                    "message": "未发现有效背离风险。",
-                },
-                "signals": [],
-                "filters": [],
-                "trend_context": None,
-                "generated_at": datetime.now(UTC),
-            }
+        # A calculation failure is not evidence that risk is absent. Let the
+        # task owner roll back, report failure, and retain the last publication.
+        return DivergenceService().analyze(
+            instrument_id,
+            timeframe,
+            candles,
+            indicator_matrix=indicator_matrix,
+        )

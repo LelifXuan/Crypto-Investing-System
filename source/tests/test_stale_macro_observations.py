@@ -60,9 +60,7 @@ async def script_db(tmp_path, monkeypatch):
     from app.core.config import settings
     from app.core.db import db_manager
 
-    monkeypatch.setattr(
-        settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    )
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_path.as_posix()}")
     monkeypatch.setattr(settings, "monitoring_scheduler_enabled", False)
     await db_manager.disconnect()
     await db_manager.connect()
@@ -102,9 +100,7 @@ async def test_marks_cpi_mom_index_rows_as_stale(script_db, monkeypatch) -> None
         )
         await session.commit()
 
-    updated = await script.mark_stale(
-        dry_run=False, auto_yes=True, manage_lifecycle=False
-    )
+    updated = await script.mark_stale(dry_run=False, auto_yes=True, manage_lifecycle=False)
     assert updated == 2
 
     from sqlalchemy import select
@@ -141,9 +137,7 @@ async def test_dry_run_does_not_modify_rows(script_db) -> None:
         )
         await session.commit()
 
-    updated = await script.mark_stale(
-        dry_run=True, auto_yes=True, manage_lifecycle=False
-    )
+    updated = await script.mark_stale(dry_run=True, auto_yes=True, manage_lifecycle=False)
     assert updated == 0
 
     async with script_db.session() as session:
@@ -175,9 +169,7 @@ async def test_does_not_touch_small_values(script_db) -> None:
         )
         await session.commit()
 
-    updated = await script.mark_stale(
-        dry_run=False, auto_yes=True, manage_lifecycle=False
-    )
+    updated = await script.mark_stale(dry_run=False, auto_yes=True, manage_lifecycle=False)
     assert updated == 0
 
     async with script_db.session() as session:
@@ -216,9 +208,7 @@ async def test_does_not_touch_unrelated_indicators(script_db) -> None:
         )
         await session.commit()
 
-    updated = await script.mark_stale(
-        dry_run=False, auto_yes=True, manage_lifecycle=False
-    )
+    updated = await script.mark_stale(dry_run=False, auto_yes=True, manage_lifecycle=False)
     assert updated == 0
 
     async with script_db.session() as session:
@@ -231,7 +221,34 @@ async def test_does_not_touch_unrelated_indicators(script_db) -> None:
 @pytest.mark.asyncio
 async def test_no_candidates_returns_zero(script_db) -> None:
     script = _load_script()
-    updated = await script.mark_stale(
-        dry_run=False, auto_yes=True, manage_lifecycle=False
-    )
+    updated = await script.mark_stale(dry_run=False, auto_yes=True, manage_lifecycle=False)
     assert updated == 0
+
+
+@pytest.mark.asyncio
+async def test_candidate_comparison_is_numeric_and_preserves_exact_threshold(script_db):
+    from app.repositories.market_repository import MarketRepository
+    from app.services.indicator_monitoring import IndicatorMonitoringService
+
+    script = _load_script()
+    values = ["5", "9", "49.999999999999999999", "50", "50.000000000000000001", "100", "500"]
+    async with script_db.writer_session() as session:
+        await IndicatorMonitoringService(MarketRepository(session)).seed_defaults()
+        for index, value in enumerate(values):
+            session.add(
+                _make_observation(
+                    indicator_key="cpi_mom",
+                    value_num=Decimal(value),
+                    observation_id=f"exact-{index}",
+                    dedupe_key=f"exact-{index}",
+                )
+            )
+    async with script_db.session() as session:
+        rows = await script._find_candidates(session)
+        assert {row.observation_id for row in rows} == {"exact-4", "exact-5", "exact-6"}
+        assert {row.value_num for row in rows} == {
+            Decimal("50.000000000000000001"),
+            Decimal("100"),
+            Decimal("500"),
+        }
+        assert all(row.signal_state == "ok" for row in rows)

@@ -41,9 +41,7 @@ from app.services.macro import transforms  # noqa: E402
 from app.services.macro.provider_registry import MacroProviderRegistry  # noqa: E402
 from app.services.macro_overview import TRANSFORM_AFFECTED_KEYS  # noqa: E402
 
-API_MAP_PATH = (
-    ROOT / "app" / "monitoring" / "configs" / "macro_indicator_api_map.v1.json"
-)
+API_MAP_PATH = ROOT / "app" / "monitoring" / "configs" / "macro_indicator_api_map.v1.json"
 SANITY_BANDS = {
     "yoy_pct": (-20.0, 50.0),
     "mom_pct": (-5.0, 5.0),
@@ -75,9 +73,7 @@ async def _audit_one(
     if not primary:
         return {"key": key, "ok": False, "reason": "no primary source configured"}
     source_provider, series_symbol = primary
-    provider = registry.resolve(
-        source_provider=source_provider, source_kind="raw_series"
-    )
+    provider = registry.resolve(source_provider=source_provider, source_kind="raw_series")
     if provider is None:
         return {
             "key": key,
@@ -98,9 +94,7 @@ async def _audit_one(
             "ok": False,
             "reason": f"fetch_history raised: {exc!r}",
         }
-    points = [
-        (p.observation_ts, p.value) for p in history if p.observation_ts is not None
-    ]
+    points = [(p.observation_ts, p.value) for p in history if p.observation_ts is not None]
     if transform == "yoy_pct":
         result = transforms.compute_yoy_pct(points)
     else:
@@ -131,9 +125,7 @@ async def _audit_one(
 async def audit(allow_network: bool, json_output: bool) -> int:
     api_map = _load_api_map()
     indicators = api_map.get("indicators", {})
-    candidates = {
-        key: item for key, item in indicators.items() if _is_transform_only(item)
-    }
+    candidates = {key: item for key, item in indicators.items() if _is_transform_only(item)}
     if not json_output:
         print(f"Auditing {len(candidates)} transform-only macro key(s)...")
     registry = MacroProviderRegistry()
@@ -170,9 +162,7 @@ async def audit(allow_network: bool, json_output: bool) -> int:
             else:
                 line = f"  {mark} {r['key']:14s} reason: {r['reason']}"
             print(line)
-        print(
-            f"\n{len(results) - len(failed)} passed, {len(failed)} failed."
-        )
+        print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed.")
     return 1 if failed else 0
 
 

@@ -1,0 +1,475 @@
+{
+  "schema_version": 1,
+  "note": "Verified publication schedules only. No actual, forecast, previous or surprise values are seeded. Date-only meetings are excluded from intraday event gates.",
+  "sources": [
+    {
+      "provider": "bls",
+      "source_url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+      "timezone": "America/New_York",
+      "verified_at": "2026-10-19T01:29:23.578725+00:00",
+      "retrieval_method": "official_page_read_via_browser_search_tool; application_direct_and_proxy_HTTP_403",
+      "events": [
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2026-10）",
+          "reference_month": "2026-10",
+          "local_date": "2026-11-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2026-11）",
+          "reference_month": "2026-11",
+          "local_date": "2026-12-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2026-12）",
+          "reference_month": "2026-12",
+          "local_date": "2027-01-13",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-01）",
+          "reference_month": "2027-01",
+          "local_date": "2027-02-11",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-02）",
+          "reference_month": "2027-02",
+          "local_date": "2027-03-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-03）",
+          "reference_month": "2027-03",
+          "local_date": "2027-04-13",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-04）",
+          "reference_month": "2027-04",
+          "local_date": "2027-05-12",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-05）",
+          "reference_month": "2027-05",
+          "local_date": "2027-06-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-06）",
+          "reference_month": "2027-06",
+          "local_date": "2027-07-14",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-07）",
+          "reference_month": "2027-07",
+          "local_date": "2027-08-11",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-08）",
+          "reference_month": "2027-08",
+          "local_date": "2027-09-14",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-09）",
+          "reference_month": "2027-09",
+          "local_date": "2027-10-14",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-10）",
+          "reference_month": "2027-10",
+          "local_date": "2027-11-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_cpi",
+          "title": "美国 CPI（2027-11）",
+          "reference_month": "2027-11",
+          "local_date": "2027-12-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        }
+      ]
+    },
+    {
+      "provider": "bls",
+      "source_url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+      "timezone": "America/New_York",
+      "verified_at": "2026-10-19T01:29:23.578725+00:00",
+      "retrieval_method": "official_page_read_via_browser_search_tool; application_direct_and_proxy_HTTP_403",
+      "events": [
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2026-10）",
+          "reference_month": "2026-10",
+          "local_date": "2026-11-06",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2026-11）",
+          "reference_month": "2026-11",
+          "local_date": "2026-12-04",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2026-12）",
+          "reference_month": "2026-12",
+          "local_date": "2027-01-08",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-01）",
+          "reference_month": "2027-01",
+          "local_date": "2027-02-05",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-02）",
+          "reference_month": "2027-02",
+          "local_date": "2027-03-05",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-03）",
+          "reference_month": "2027-03",
+          "local_date": "2027-04-02",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-04）",
+          "reference_month": "2027-04",
+          "local_date": "2027-05-07",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-05）",
+          "reference_month": "2027-05",
+          "local_date": "2027-06-04",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-06）",
+          "reference_month": "2027-06",
+          "local_date": "2027-07-02",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-07）",
+          "reference_month": "2027-07",
+          "local_date": "2027-08-06",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-08）",
+          "reference_month": "2027-08",
+          "local_date": "2027-09-03",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-09）",
+          "reference_month": "2027-09",
+          "local_date": "2027-10-08",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-10）",
+          "reference_month": "2027-10",
+          "local_date": "2027-11-05",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_nfp",
+          "title": "美国非农就业报告（2027-11）",
+          "reference_month": "2027-11",
+          "local_date": "2027-12-03",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        }
+      ]
+    },
+    {
+      "provider": "bls",
+      "source_url": "https://www.bls.gov/schedule/news_release/ppi.htm",
+      "timezone": "America/New_York",
+      "verified_at": "2026-10-19T01:29:23.578725+00:00",
+      "retrieval_method": "official_page_read_via_browser_search_tool; application_direct_and_proxy_HTTP_403",
+      "events": [
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2026-10）",
+          "reference_month": "2026-10",
+          "local_date": "2026-11-13",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2026-11）",
+          "reference_month": "2026-11",
+          "local_date": "2026-12-15",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2026-12）",
+          "reference_month": "2026-12",
+          "local_date": "2027-01-14",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-01）",
+          "reference_month": "2027-01",
+          "local_date": "2027-02-12",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-02）",
+          "reference_month": "2027-02",
+          "local_date": "2027-03-12",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-03）",
+          "reference_month": "2027-03",
+          "local_date": "2027-04-14",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-04）",
+          "reference_month": "2027-04",
+          "local_date": "2027-05-13",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-05）",
+          "reference_month": "2027-05",
+          "local_date": "2027-06-11",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-06）",
+          "reference_month": "2027-06",
+          "local_date": "2027-07-15",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-07）",
+          "reference_month": "2027-07",
+          "local_date": "2027-08-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-08）",
+          "reference_month": "2027-08",
+          "local_date": "2027-09-10",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-09）",
+          "reference_month": "2027-09",
+          "local_date": "2027-10-15",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-10）",
+          "reference_month": "2027-10",
+          "local_date": "2027-11-12",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        },
+        {
+          "event_key": "us_ppi",
+          "title": "美国 PPI（2027-11）",
+          "reference_month": "2027-11",
+          "local_date": "2027-12-15",
+          "local_time": "08:30",
+          "time_precision": "minute"
+        }
+      ]
+    },
+    {
+      "provider": "federal_reserve",
+      "source_url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "timezone": "America/New_York",
+      "verified_at": "2026-10-19T01:29:23.578725+00:00",
+      "retrieval_method": "HTTP_200_direct_and_proxy; official_calendar_meeting_end_date_only",
+      "source_sha256": "b3b0798e521a0ae4f9c0bf1f64b65d5284ebb8fd09c5d85e1899945469ade6d2",
+      "events": [
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-01-28，时刻待核验）",
+          "local_date": "2026-01-28",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-03-18，时刻待核验）",
+          "local_date": "2026-03-18",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-04-29，时刻待核验）",
+          "local_date": "2026-04-29",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-06-17，时刻待核验）",
+          "local_date": "2026-06-17",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-07-29，时刻待核验）",
+          "local_date": "2026-07-29",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-09-16，时刻待核验）",
+          "local_date": "2026-09-16",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-10-28，时刻待核验）",
+          "local_date": "2026-10-28",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2026-12-09，时刻待核验）",
+          "local_date": "2026-12-09",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-01-27，时刻待核验）",
+          "local_date": "2027-01-27",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-03-17，时刻待核验）",
+          "local_date": "2027-03-17",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-04-28，时刻待核验）",
+          "local_date": "2027-04-28",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-06-09，时刻待核验）",
+          "local_date": "2027-06-09",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-07-28，时刻待核验）",
+          "local_date": "2027-07-28",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-09-15，时刻待核验）",
+          "local_date": "2027-09-15",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-10-27，时刻待核验）",
+          "local_date": "2027-10-27",
+          "time_precision": "date"
+        },
+        {
+          "event_key": "fomc",
+          "title": "FOMC 会议结束日（2027-12-08，时刻待核验）",
+          "local_date": "2027-12-08",
+          "time_precision": "date"
+        }
+      ]
+    }
+  ]
+}

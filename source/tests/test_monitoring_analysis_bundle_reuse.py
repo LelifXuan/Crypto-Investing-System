@@ -11,7 +11,6 @@ from app.services.monitoring_dashboard import MonitoringDashboardService
 
 ROOT = Path(__file__).resolve().parents[2]
 _MONITORING_PAGE = ROOT / "source/app/static/pages/monitoring.js"
-_GOVERNANCE_LEDGER = ROOT / "source/app/static/ui/governanceLedger.js"
 _STYLES = ROOT / "source/app/static/styles.css"
 
 BAD_TEXT_TOKENS = ("????", "\ufffd", "\u951f", "\u934b", "\u7039", "\u93c6")
@@ -119,19 +118,9 @@ def test_monitoring_source_status_is_structured_and_has_no_glassnode() -> None:
 
 def test_monitoring_frontend_layout_and_copy_are_clean() -> None:
     content = _MONITORING_PAGE.read_text(encoding="utf-8")
-    shared = _GOVERNANCE_LEDGER.read_text(encoding="utf-8")
 
     assert "monitoring-surface" in content
-    # 2026-08-27 §13.2 #3: the "数据源状态" h2 now lives in
-    # ui/governanceLedger.js (GOVERNANCE_VARIANTS.monitoring.title).
-    # monitoring.js delegates via renderGovernanceLedger({ variant: "monitoring" }).
-    assert "renderGovernanceLedger" in content
-    assert 'variant: "monitoring"' in content
-    assert "数据源状态" in shared
-    # The .monitoring-governance JS/CSS hook (extraClass in the shared
-    # contract) is now owned by ui/governanceLedger.js GOVERNANCE_VARIANTS
-    # instead of the page JS.
-    assert "monitoring-governance" in shared
+    assert "renderGovernanceLedger" not in content
     assert "monitoring-topbar" in content
     assert "monitoring-snapshot-grid" in content
     assert "renderTerminalSummary(data)" in content
@@ -142,10 +131,11 @@ def test_monitoring_frontend_layout_and_copy_are_clean() -> None:
     assert "monitoring-right-stack" not in content
     assert "monitoring-snapshot-grid-full" in content
     assert "全局市场摘要" in content
-    assert "全局摘要暂不可用" in content
+    assert "摘要暂不可用" in content
     assert "macroTitle(item)" in content
     assert "item?.label" in content
-    assert "未获取指标" in content
+    assert "未获取指标" not in content
+    assert "缺数据原因" not in content
     assert "INVALID_TEXT_VALUES" in content
     assert "validMacroIndicator(item)" in content
     assert "!item?.is_scored && !hasIndicatorValue" not in content

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import hashlib
+import json
 import logging
 import time as time_module
 from calendar import monthrange
@@ -13,10 +14,12 @@ from io import StringIO
 from zoneinfo import ZoneInfo
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.core.decimal_utils import DECIMAL_ZERO, D
 from app.core.ids import new_id
+from app.core.macro_provenance import verified_schedule
 from app.db.models.market import (
     IndicatorAlertEvent,
     IndicatorAlertRule,
@@ -24,7 +27,6 @@ from app.db.models.market import (
     IndicatorMonitoringPolicy,
     IndicatorObservation,
     IndicatorRun,
-    MacroEventCalendar,
     MacroSourceHealth,
 )
 from app.monitoring.loader import (
@@ -32,7 +34,10 @@ from app.monitoring.loader import (
     load_indicator_catalog,
     load_refresh_policies,
 )
+from app.quant.directional import DMI_FORMULA_VERSION
 from app.quant.indicators import (
+    BBANDS_FORMULA_VERSION,
+    RSI_FORMULA_VERSION,
     adx_wilder_series,
     atr_ema_series,
     atr_wilder_series,
@@ -51,6 +56,7 @@ from app.services.macro.indicator_key_aliases import (
     canonical_provider_key,
 )
 from app.services.macro.provider_registry import MacroProviderRegistry
+from app.services.macro_calendar import official_calendar_events
 from app.services.market import MarketService
 from app.services.microstructure import (
     TradeSample,
@@ -73,8 +79,14 @@ MICROSTRUCTURE_KEYS = {
 
 
 FRESHNESS_DAYS_BY_FREQUENCY = {
-    "intraday": 0.5, "daily": 3, "weekly": 14,
-    "monthly": 45, "quarterly": 120, "fomc": 60, "irregular": 30, "event": 60,
+    "intraday": 0.5,
+    "daily": 3,
+    "weekly": 14,
+    "monthly": 45,
+    "quarterly": 120,
+    "fomc": 60,
+    "irregular": 30,
+    "event": 60,
 }
 
 FALLBACK_SYMBOLS = {
@@ -198,11 +210,7 @@ class IndicatorMonitoringService:
         # multi-instrument scan has real indicator_features for every
         # (instrument, timeframe) pair, not just btc-usdt-perp.
         instruments = await self.repository.list_instruments()
-        instrument_ids = [
-            i.instrument_id
-            for i in instruments
-            if getattr(i, "instrument_id", None)
-        ]
+        instrument_ids = [i.instrument_id for i in instruments if getattr(i, "instrument_id", None)]
         if not instrument_ids:
             instrument_ids = [default_instrument_id]
 
@@ -335,6 +343,10 @@ class IndicatorMonitoringService:
                 rows_written=len(observations),
                 observations=observations,
             )
+        except SQLAlchemyError:
+            # The enclosing session must roll back and close; a failed flush
+            # cannot safely be followed by another write on the same session.
+            raise
         except Exception as exc:
             await self.repository.finish_indicator_run(
                 run.run_id,
@@ -348,6 +360,11 @@ class IndicatorMonitoringService:
             raise
 
     async def sync_macro(self) -> list[SyncResult]:
+        """Bound the entire batch as well as each individual provider request."""
+        async with asyncio.timeout(settings.macro_sync_batch_timeout_seconds):
+            return await self._sync_macro_policies()
+
+    async def _sync_macro_policies(self) -> list[SyncResult]:
         """Sequentially sync all enabled macro policies.
 
         Serial on purpose (2026-08-18): the previous concurrent rewrite ran
@@ -359,34 +376,29 @@ class IndicatorMonitoringService:
         - every policy that wrote contended on the SQLite single-writer lock,
           the same write-storm the opportunity scanner hit.
 
-        We keep the useful defenses: per-policy timeout (a stuck provider is
-        cancelled instead of blocking the loop forever) and health records via
-        a fresh session (a failed run_policy leaves the shared session in
-        PendingRollback, so it cannot be reused for the health write).
+        A timeout or database error ends the transaction so its owner can
+        roll back and close it. Ordinary provider failures can record health
+        in the still-healthy transaction without contending with themselves.
         """
-        from app.core.db import db_manager
-
         policies = await self.repository.list_monitoring_policies(
             enabled_only=True, category="macro"
         )
         results: list[SyncResult] = []
 
-        async def _record_health_fresh(policy, exc) -> None:
-            # 用独立的新 session 记健康 —— run_policy 失败的 session 可能已
-            # PendingRollback，不能复用来写。
+        async def _record_provider_failure(policy, exc) -> None:
             try:
-                async with db_manager.session() as session:
-                    svc = IndicatorMonitoringService(MarketRepository(session))
-                    await svc._record_macro_source_health(
-                        provider_key="macro_sync",
-                        source_key=policy.indicator_key,
-                        status="error",
-                        message=str(exc),
-                        payload_json={
-                            "indicator_key": policy.indicator_key,
-                            "policy_id": policy.policy_id,
-                        },
-                    )
+                await self._record_macro_source_health(
+                    provider_key="macro_sync",
+                    source_key=policy.indicator_key,
+                    status="error",
+                    message=str(exc),
+                    payload_json={
+                        "indicator_key": policy.indicator_key,
+                        "policy_id": policy.policy_id,
+                    },
+                )
+            except SQLAlchemyError:
+                raise
             except Exception:
                 logger.warning(
                     "macro sync health record failed: %s", policy.indicator_key, exc_info=True
@@ -401,15 +413,19 @@ class IndicatorMonitoringService:
                     timeout=settings.macro_sync_task_timeout_seconds,
                 )
                 results.append(r)
+                logger.info(
+                    "macro sync policy complete: %s rows=%s",
+                    policy.indicator_key,
+                    r.rows_written,
+                )
             except asyncio.TimeoutError:
                 logger.warning("macro sync policy timed out: %s", policy.indicator_key)
-                await _record_health_fresh(
-                    policy,
-                    TimeoutError("macro sync task timed out"),
-                )
+                raise
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 logger.warning("macro sync policy failed: %s", policy.indicator_key, exc_info=True)
-                await _record_health_fresh(policy, exc)
+                await _record_provider_failure(policy, exc)
         await self._refresh_macro_source_health()
         return results
 
@@ -458,6 +474,8 @@ class IndicatorMonitoringService:
                     observations=meta_obs,
                 )
             )
+        except SQLAlchemyError:
+            raise
         except Exception as exc:  # noqa: BLE001 - defensive guard, see AGENTS.md §六
             logger.warning("defillama policy adapter failed: %s", exc, exc_info=True)
             results.append(
@@ -487,9 +505,7 @@ class IndicatorMonitoringService:
         for policy in await self.repository.list_monitoring_policies(
             enabled_only=True, category="onchain"
         ):
-            results.append(
-                await self.run_policy(policy, trigger_type="manual")
-            )
+            results.append(await self.run_policy(policy, trigger_type="manual"))
         return results
 
     async def sync_technical(
@@ -565,69 +581,18 @@ class IndicatorMonitoringService:
         return bucket[key]
 
     async def ensure_macro_calendar(self) -> None:
-        now = datetime.now(timezone.utc)
-        year = now.year
-        for month in range(1, 13):
-            await self._upsert_macro_calendar_event(
-                "bls",
-                "us_cpi",
-                f"US CPI ({year}-{month:02d})",
-                self._mid_month_release(year, month, 15),
-            )
-            await self._upsert_macro_calendar_event(
-                "bls",
-                "us_nfp",
-                f"US NFP ({year}-{month:02d})",
-                self._first_weekday_release(year, month, 4),
-            )
-            await self._upsert_macro_calendar_event(
-                "ism",
-                "ism_mfg",
-                f"ISM Manufacturing ({year}-{month:02d})",
-                self._first_business_day(year, month, 15),
-            )
-            await self._upsert_macro_calendar_event(
-                "ism",
-                "ism_srv",
-                f"ISM Services ({year}-{month:02d})",
-                self._third_business_day(year, month, 15),
-            )
-        for month in (3, 6, 9, 12):
-            await self._upsert_macro_calendar_event(
-                "federal_reserve",
-                "fomc",
-                f"FOMC Decision ({year}-{month:02d})",
-                datetime(year, month, 18, 18, 0, tzinfo=UTC),
-            )
+        """Seed verified publication dates only; past dates do not imply release.
 
-    async def _upsert_macro_calendar_event(
-        self, provider_key: str, event_key: str, title: str, scheduled_at: datetime
-    ) -> None:
-        actual, consensus, previous = self._macro_stub_values(event_key, scheduled_at)
-        status = "released" if scheduled_at <= datetime.now(timezone.utc) else "scheduled"
-        surprise = (
-            actual - consensus
-            if actual is not None and consensus is not None and status == "released"
-            else None
-        )
-        await self.repository.upsert_macro_event(
-            MacroEventCalendar(
-                event_id=self._stable_id("mec", provider_key, event_key, scheduled_at.isoformat()),
-                provider_key=provider_key,
-                event_key=event_key,
-                country_code="US",
-                title=title,
-                scheduled_at=scheduled_at,
-                actual_value_num=actual if status == "released" else None,
-                consensus_value_num=consensus,
-                previous_value_num=previous,
-                surprise_num=surprise,
-                importance="high",
-                status=status,
-                source_ref=f"{provider_key}:{event_key}",
-                payload_json={},
-            )
-        )
+        This local operation performs no network I/O under the writer lock.
+        Missing release values and survey forecasts stay explicitly missing.
+        """
+        if getattr(self, "_official_calendar_seeded", False):
+            return
+        events = official_calendar_events()
+        for event in events:
+            await self.repository.upsert_macro_event(event)
+        self._official_calendar_seeded = True
+        logger.info("official_macro_schedule_seeded: events=%d release_values=0", len(events))
 
     async def _sync_definition(
         self,
@@ -745,12 +710,30 @@ class IndicatorMonitoringService:
             value_json = self._indicator_meta(result)
         elif indicator_key == "adx_14":
             result = adx_wilder_series(highs, lows, closes, 14)
-            value_num = result["adx"].value
+            value_num = result["adx"].current_value
             value_json = {
                 **self._indicator_meta(result["adx"]),
-                "plus_di": str(result["plus_di"].value),
-                "minus_di": str(result["minus_di"].value),
-                "dx": str(result["dx"].value),
+                "formula_version": DMI_FORMULA_VERSION,
+                "observation_contract": "dmi-immutable-v1",
+                "input_hash": hashlib.sha256(
+                    json.dumps(
+                        [
+                            [str(getattr(row, key)) for key in ("ts_open", "high", "low", "close")]
+                            for row in candles
+                        ],
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest(),
+                "availability": "ready" if value_num is not None else "unavailable",
+                "plus_di": str(result["plus_di"].current_value)
+                if result["plus_di"].current_value is not None
+                else None,
+                "minus_di": str(result["minus_di"].current_value)
+                if result["minus_di"].current_value is not None
+                else None,
+                "dx": str(result["dx"].current_value)
+                if result["dx"].current_value is not None
+                else None,
             }
         elif indicator_key == "macd_12_26_9":
             result = macd_series(closes)
@@ -763,8 +746,19 @@ class IndicatorMonitoringService:
             }
         elif indicator_key == "rsi_14":
             result = rsi_wilder_series(closes, 14)
-            value_num = result.value
-            value_json = self._indicator_meta(result)
+            value_num = result.current_value
+            value_json = {
+                **self._indicator_meta(result),
+                "formula_version": RSI_FORMULA_VERSION,
+                "observation_contract": "rsi-immutable-v1",
+                "input_hash": hashlib.sha256(
+                    json.dumps(
+                        [[str(row.ts_open), str(row.close)] for row in candles],
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest(),
+                "availability": "ready" if value_num is not None else "unavailable",
+            }
         elif indicator_key == "atr_14":
             result = atr_wilder_series(highs, lows, closes, 14)
             value_num = result.value
@@ -776,14 +770,27 @@ class IndicatorMonitoringService:
             value_json = {**self._indicator_meta(result), "variant": "wilder", "atr": str(atr)}
         elif indicator_key == "bbands_20_2":
             result = bbands_series(closes)
-            value_num = result.middle.value
+            value_num = result.middle.current_value
+
+            def as_text(item):
+                return str(item.current_value) if item.current_value is not None else None
+
             value_json = {
                 **self._indicator_meta(result.middle),
-                "upper": str(result.upper.value),
-                "middle": str(result.middle.value),
-                "lower": str(result.lower.value),
-                "bandwidth": str(result.bandwidth.value),
-                "percent_b": str(result.percent_b.value),
+                "formula_version": BBANDS_FORMULA_VERSION,
+                "observation_contract": "bbands-immutable-v1",
+                "input_hash": hashlib.sha256(
+                    json.dumps(
+                        [[str(row.ts_open), str(row.close)] for row in candles],
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest(),
+                "availability": "ready" if value_num is not None else "unavailable",
+                "upper": as_text(result.upper),
+                "middle": as_text(result.middle),
+                "lower": as_text(result.lower),
+                "bandwidth": as_text(result.bandwidth),
+                "percent_b": as_text(result.percent_b),
             }
         elif indicator_key == "obv":
             result = obv_series(closes, volumes)
@@ -993,15 +1000,23 @@ class IndicatorMonitoringService:
         policy: IndicatorMonitoringPolicy,
         run_id: str,
     ) -> list[IndicatorObservation]:
+        # Check the actual definition, not its scoring alias: cpi_mom shares
+        # an old scoring alias with us_cpi_yoy but remains a different metric.
+        from app.services.macro.cpi import CPI_YEARLY_SOURCES
+
+        if definition.indicator_key in CPI_YEARLY_SOURCES:
+            return await self._sync_cpi_yearly_definition(definition, run_id)
         indicator_key = canonical_macro_key(definition.indicator_key)
         source_provider = canonical_provider_key(definition.source_provider)
         provider = self.macro_provider_registry.resolve(
             source_provider=source_provider,
             source_kind=definition.source_kind,
         )
-        if provider is not None and provider.supports(
-            definition.source_provider, definition.source_kind
-        ) and not (hasattr(policy, "mode") and policy.mode == "calendar_release"):
+        if (
+            provider is not None
+            and provider.supports(definition.source_provider, definition.source_kind)
+            and not (hasattr(policy, "mode") and policy.mode == "calendar_release")
+        ):
             symbol = str(definition.calc_params_json.get("external_symbol"))
             latest_obs = await self.repository.latest_observation(indicator_key)
             freshness_days = self._freshness_days_for_frequency(definition)
@@ -1074,6 +1089,8 @@ class IndicatorMonitoringService:
                         )
                         last_error = exc
                         continue
+                    except SQLAlchemyError:
+                        raise
                     except Exception as exc:
                         await self._record_macro_source_health(
                             provider_key=resolved_provider.provider_key,
@@ -1085,6 +1102,8 @@ class IndicatorMonitoringService:
                         )
                         last_error = exc
                         continue
+                except SQLAlchemyError:
+                    raise
                 except Exception:
                     continue
 
@@ -1158,9 +1177,15 @@ class IndicatorMonitoringService:
             return [obs]
         await self.ensure_macro_calendar()
         if indicator_key == "fomc_event_window":
-            events = await self.repository.list_macro_events(event_key="fomc", limit=8)
+            events = await self.repository.list_macro_events(event_key="fomc", limit=24)
+            events = [
+                event
+                for event in events
+                if verified_schedule(event.payload_json)
+                and event.payload_json["provenance"].get("time_precision") == "minute"
+            ]
             now = datetime.now(timezone.utc)
-            current_state = "inactive"
+            current_state = "inactive" if events else "source_unavailable"
             event_ts = now
             for event in events:
                 scheduled_at = (
@@ -1184,7 +1209,12 @@ class IndicatorMonitoringService:
                 timeframe="event",
                 observation_ts=event_ts,
                 value_text=current_state,
-                value_json={"state": current_state},
+                value_json={
+                    "state": current_state,
+                    "status": "available" if events else "source_unavailable",
+                    "score_excluded": not bool(events),
+                    "provenance": events[0].payload_json["provenance"] if events else {},
+                },
                 signal_state=current_state,
                 source_provider="federal_reserve",
                 source_ref="fomc_calendar",
@@ -1241,13 +1271,75 @@ class IndicatorMonitoringService:
                 if latest.previous_value_num is not None
                 else None,
                 "surprise": str(latest.surprise_num) if latest.surprise_num is not None else None,
+                "provenance": latest.payload_json.get("provenance", {}),
             },
             signal_state=self._macro_state(indicator_key, latest.actual_value_num),
             source_provider=latest.provider_key,
-            source_ref=latest.event_key,
+            source_ref=latest.source_ref,
             source_granularity="event",
         )
         return [obs]
+
+    async def _sync_cpi_yearly_definition(
+        self, definition: IndicatorDefinition, run_id: str
+    ) -> list[IndicatorObservation]:
+        from app.services.macro.cpi import prepare_yearly_cpi
+
+        latest = await self.repository.latest_observation(definition.indicator_key)
+        prepared = await prepare_yearly_cpi(
+            self.macro_provider_registry,
+            definition.indicator_key,
+            now=datetime.now(UTC),
+            minimum_period=latest.observation_ts
+            if latest and latest.value_num is not None
+            else None,
+        )
+        return await self.publish_cpi_yearly(definition, run_id, prepared)
+
+    async def publish_cpi_yearly(self, definition, run_id, prepared):
+        """Commit prepared inputs without network work inside the writer gate."""
+        from app.services.macro.cpi import CONTRACT
+
+        for attempt in prepared.attempts:
+            await self._record_macro_source_health(
+                **attempt,
+                payload_json={"indicator_key": definition.indicator_key, "transform": "yoy_pct"},
+            )
+        latest = await self.repository.latest_observation(definition.indicator_key)
+        reading = prepared.reading
+        if reading is None:
+            logger.warning("CPI yearly source history unavailable: %s", definition.indicator_key)
+            return [latest] if latest is not None and latest.value_num is not None else []
+        if latest is not None and latest.value_num is not None:
+            stamp = latest.observation_ts
+            stamp = stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp
+            if stamp > reading.observation_ts:
+                return [latest]
+        source_ref = (
+            f"https://fred.stlouisfed.org/series/{prepared.symbol}"
+            if prepared.provider == "fred"
+            else f"https://data.bls.gov/timeseries/{prepared.symbol}"
+        )
+        observation = IndicatorObservation(
+            observation_id=new_id("obs"),
+            dedupe_key=f"{definition.indicator_key}|{CONTRACT}|{reading.metadata['input_hash']}",
+            indicator_key=definition.indicator_key,
+            category="macro",
+            country_code="US",
+            timeframe="1mo",
+            observation_ts=reading.observation_ts,
+            effective_start_ts=reading.observation_ts,
+            value_num=reading.value,
+            value_json=reading.metadata,
+            signal_state=self._macro_state(definition.indicator_key, reading.value),
+            source_provider=prepared.provider,
+            source_ref=source_ref,
+            source_granularity="1mo",
+            quality_score=Decimal(settings.monitoring_default_quality_score),
+            run_id=run_id,
+            inserted_at=datetime.now(UTC),
+        )
+        return [await self.repository.append_cpi_observation(observation)]
 
     async def _sync_nfp_release_definition(
         self,
@@ -1295,12 +1387,10 @@ class IndicatorMonitoringService:
                         "transform": "mom_change",
                     },
                 )
-                await self._upsert_nfp_release_event(
-                    value=value,
-                    observation_ts=observation_ts,
-                    provider_key=provider_name,
-                    source_symbol=sym,
-                )
+                # A revised monthly series delta is a genuine observation,
+                # not the original release print or its announcement time.
+                # Keep it in observations; calendar values require independent
+                # publication evidence and must not inherit a guessed date.
                 obs = await self._persist_observation(
                     definition=definition,
                     run_id=run_id,
@@ -1321,6 +1411,8 @@ class IndicatorMonitoringService:
                     source_granularity="1mo",
                 )
                 return [obs]
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 last_error = exc
                 await self._record_macro_source_health(
@@ -1335,47 +1427,13 @@ class IndicatorMonitoringService:
         logger.warning("NFP release sync failed: %s", last_error)
         return []
 
-    async def _upsert_nfp_release_event(
-        self,
-        *,
-        value: Decimal,
-        observation_ts: datetime,
-        provider_key: str,
-        source_symbol: str,
-    ) -> None:
-        release_at = self._first_weekday_release(observation_ts.year, observation_ts.month, 4)
-        status = "released"
-        await self.repository.upsert_macro_event(
-            MacroEventCalendar(
-                event_id=self._stable_id("mec", "bls", "us_nfp", release_at.isoformat()),
-                provider_key="bls",
-                event_key="us_nfp",
-                country_code="US",
-                title=f"US NFP ({observation_ts.year}-{observation_ts.month:02d})",
-                scheduled_at=release_at,
-                actual_value_num=value if status == "released" else None,
-                consensus_value_num=None,
-                previous_value_num=None,
-                surprise_num=None,
-                importance="high",
-                status=status,
-                source_ref=f"{provider_key}:{source_symbol}",
-                payload_json={
-                    "source_provider": provider_key,
-                    "source_symbol": source_symbol,
-                    "series_observation_month": observation_ts.date().isoformat(),
-                    "transform": "mom_change",
-                    "unit": "thousand_persons",
-                    "policy_sensitivity": "fed_rate_expectations",
-                    "market_impact": "Nonfarm payrolls can shift rate-cut or hike expectations.",
-                },
-            )
-        )
-
     async def _transform_macro_result(self, definition, result, provider):
         transform = str((definition.calc_params_json or {}).get("transform") or "")
         metadata = dict(result.metadata or {})
-        if transform not in {"mom_pct", "yoy_pct", "mom_change", "weekly_diff_rolling_4w"} or provider is None:
+        if (
+            transform not in {"mom_pct", "yoy_pct", "mom_change", "weekly_diff_rolling_4w"}
+            or provider is None
+        ):
             return result.value, metadata
         fetch_history = getattr(provider, "fetch_history", None)
         if not callable(fetch_history):
@@ -1607,6 +1665,17 @@ class IndicatorMonitoringService:
             else Decimal(settings.monitoring_default_quality_score),
             run_id=run_id,
         )
+        if (value_json or {}).get("observation_contract") in {
+            "dmi-immutable-v1",
+            "bbands-immutable-v1",
+            "rsi-immutable-v1",
+        }:
+            # New formula/input revisions append alongside the old observation.
+            # Re-running an identical calculation returns its original record.
+            observation.dedupe_key += f"|{value_json['formula_version']}|{value_json['input_hash']}"
+            # SQLite CURRENT_TIMESTAMP has only second precision; preserve
+            # the recording order of same-second formula/input revisions.
+            observation.inserted_at = datetime.now(UTC)
         return await self.repository.add_or_update_observation(observation)
 
     async def _evaluate_alerts(self, observations: list[IndicatorObservation]) -> None:
@@ -1626,12 +1695,14 @@ class IndicatorMonitoringService:
                 epoch = int(observation.observation_ts.timestamp())
                 window_bucket = (epoch // window_seconds) * window_seconds
                 scope = observation.instrument_id or observation.asset_code or "global"
-                dedupe_key = "|".join([
-                    rule.rule_key,
-                    scope,
-                    observation.timeframe or "",
-                    str(window_bucket),
-                ])
+                dedupe_key = "|".join(
+                    [
+                        rule.rule_key,
+                        scope,
+                        observation.timeframe or "",
+                        str(window_bucket),
+                    ]
+                )
                 cooldown = int(rule.cooldown_seconds or 300)
                 recent = await self.repository.latest_alert_event(
                     rule_key=rule.rule_key,
@@ -1751,25 +1822,6 @@ class IndicatorMonitoringService:
         raise ValueError(f"no fred observation for {symbol}")
 
     @staticmethod
-    def _macro_stub_values(
-        event_key: str, scheduled_at: datetime
-    ) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
-        month_seed = Decimal((scheduled_at.month % 5) + 1) / Decimal("10")
-        if event_key == "us_cpi":
-            return (
-                Decimal("2.7") + month_seed,
-                Decimal("2.6") + month_seed,
-                Decimal("2.5") + month_seed,
-            )
-        if event_key == "us_nfp":
-            return Decimal("185"), Decimal("170"), Decimal("160")
-        if event_key == "ism_mfg":
-            return Decimal("50.8"), Decimal("50.2"), Decimal("49.9")
-        if event_key == "ism_srv":
-            return Decimal("52.3"), Decimal("51.7"), Decimal("51.1")
-        return None, None, None
-
-    @staticmethod
     def _demo_onchain_value(indicator_key: str, asset_code: str, now: datetime) -> Decimal:
         seed = int(
             hashlib.md5(
@@ -1798,7 +1850,7 @@ class IndicatorMonitoringService:
         if payload.get("is_immature") or payload.get("lookback_ready") is False:
             return "immature"
         if value is None:
-            return "neutral"
+            return "unavailable" if indicator_key in {"adx_14", "rsi_14"} else "neutral"
         if indicator_key.startswith("ema_"):
             return "bullish"
         if indicator_key == "rsi_14":
@@ -1934,8 +1986,8 @@ class IndicatorMonitoringService:
         return ema_series(values, window).value
 
     @staticmethod
-    def _rsi(values: list[Decimal], window: int) -> Decimal:
-        return rsi_wilder_series(values, window).value
+    def _rsi(values: list[Decimal], window: int) -> Decimal | None:
+        return rsi_wilder_series(values, window).current_value
 
     @staticmethod
     def _tr(high: Decimal, low: Decimal, prev_close: Decimal) -> Decimal:
@@ -1967,20 +2019,22 @@ class IndicatorMonitoringService:
         result = macd_series(closes)
         return result.macd.value, result.signal.value, result.histogram.value
 
-    def _bbands(self, closes: list[Decimal]) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
+    def _bbands(
+        self, closes: list[Decimal]
+    ) -> tuple[Decimal | None, Decimal | None, Decimal | None, Decimal | None, Decimal | None]:
         result = bbands_series(closes)
         return (
-            result.upper.value,
-            result.middle.value,
-            result.lower.value,
-            result.bandwidth.value,
-            result.percent_b.value,
+            result.upper.current_value,
+            result.middle.current_value,
+            result.lower.current_value,
+            result.bandwidth.current_value,
+            result.percent_b.current_value,
         )
 
     def _adx(
         self, highs: list[Decimal], lows: list[Decimal], closes: list[Decimal], window: int
-    ) -> Decimal:
-        return adx_wilder_series(highs, lows, closes, window)["adx"].value
+    ) -> Decimal | None:
+        return adx_wilder_series(highs, lows, closes, window)["adx"].current_value
 
     @staticmethod
     def _indicator_meta(result) -> dict:

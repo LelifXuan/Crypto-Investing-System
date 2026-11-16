@@ -12,11 +12,7 @@ from app.services.macro.providers.treasury import TreasuryMacroProvider
 from app.services.macro.secret_loader import SecretLoader
 
 DEFAULT_CONFIG_PATH = (
-    app_paths.resource_root
-    / "app"
-    / "monitoring"
-    / "configs"
-    / "macro_data_sources.v2.json"
+    app_paths.resource_root / "app" / "monitoring" / "configs" / "macro_data_sources.v2.json"
 )
 
 

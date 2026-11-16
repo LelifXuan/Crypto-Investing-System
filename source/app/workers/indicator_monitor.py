@@ -54,7 +54,13 @@ class IndicatorMonitorWorker:
                 else:
                     async with db_manager.writer_session() as session:
                         service = IndicatorMonitoringService(MarketRepository(session))
-                        await service.run_due_policies(datetime.now(timezone.utc))
+                        results = await service.run_due_policies(datetime.now(timezone.utc))
+                    if results:
+                        logger.info(
+                            "indicator monitor policies committed: policies=%s observations=%s",
+                            len(results),
+                            sum(result.rows_written for result in results),
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # pragma: no cover
@@ -87,8 +93,17 @@ class IndicatorMonitorWorker:
         if not macro_latest or self._is_stale(macro_latest[0].observation_ts, now):
             logger.info("indicator monitor lightweight refresh: syncing macro observations")
             try:
-                async with db_manager.writer_session() as session:
-                    await IndicatorMonitoringService(MarketRepository(session)).sync_macro()
+
+                async def _macro_phase() -> None:
+                    async with db_manager.writer_session() as session:
+                        await IndicatorMonitoringService(MarketRepository(session)).sync_macro()
+
+                await asyncio.wait_for(_macro_phase(), timeout=MACRO_SYNC_PHASE_TIMEOUT_SECONDS)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "indicator monitor lightweight refresh: macro sync timed out "
+                    "(writer session released)"
+                )
             except Exception as exc:  # pragma: no cover
                 logger.warning("indicator monitor lightweight refresh: macro sync failed: %s", exc)
 

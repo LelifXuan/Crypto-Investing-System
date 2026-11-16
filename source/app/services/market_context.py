@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.cache.shared_query_cache import shared_query_cache
 from app.core.config import settings
@@ -13,6 +16,8 @@ from app.core.timeframes import (
     normalize_timeframe_for_cache,
 )
 from app.repositories.market_repository import MarketRepository
+from app.services.analysis_reference_contract import claims_closed, current_payload
+from app.services.btc_derivatives.context_inputs import read_context_inputs
 from app.services.btc_derivatives.live_service import btc_derivatives_live_service
 from app.services.cache_registry import (
     analysis_cache_key,
@@ -93,6 +98,7 @@ class MarketContextBuilder:
             analysis_limit = analysis_limits.get(timeframe, 420)
             page_limits = {"1h": 1000, "4h": 500, "1d": 500, "1w": 500, "30d": 240}
             analysis_candles: list[dict[str, Any]] = []
+            analysis_closed = False
             try:
                 candidate_limits = dict.fromkeys(
                     (analysis_limit, page_limits.get(timeframe, analysis_limit))
@@ -112,16 +118,20 @@ class MarketContextBuilder:
                     ),
                     default=None,
                 )
-                analysis_payload = (
-                    dict(analysis_cache.payload_json or {}) if analysis_cache else {}
-                )
+                analysis_payload = dict(analysis_cache.payload_json or {}) if analysis_cache else {}
                 analysis_mark = dict(analysis_payload.get("mark") or {})
                 analysis_candles = list(analysis_payload.get("candles") or [])
-                indicator_features, vwap_features = self._technical_features(
-                    analysis_payload
+                analysis_closed = current_payload(
+                    analysis_payload, instrument_id, timeframe, as_of=now
                 )
+                if claims_closed(analysis_payload) and not analysis_closed:
+                    analysis_mark, analysis_candles = {}, []
+                    raise ValueError("analysis_closed_cache_unverified")
+                indicator_features, vwap_features = self._technical_features(analysis_payload)
                 analysis_ts = self._parse_ts(
-                    getattr(analysis_cache, "source_updated_at", None)
+                    (analysis_payload.get("_closed_input") or {}).get("last_closed_at")
+                    if analysis_closed
+                    else getattr(analysis_cache, "source_updated_at", None)
                     or getattr(analysis_cache, "data_ts", None)
                 )
                 dependencies["technical_indicators"] = self._dependency_meta(
@@ -135,6 +145,8 @@ class MarketContextBuilder:
                     timeframe=timeframe,
                     snapshot_payload=analysis_payload,
                 )
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 logger.warning("market_context_technical_cache_failed: %s", exc)
                 dependencies["technical_indicators"] = self._dependency_meta(
@@ -142,7 +154,7 @@ class MarketContextBuilder:
                 )
             sources.append("technical_indicators")
             reference_price = select_reference_price(
-                analysis_mark, analysis_candles, timeframe, now=now
+                analysis_mark, analysis_candles, timeframe, now=now, closed_candles=analysis_closed
             )
             chip: dict[str, Any] = {
                 "instrument_id": instrument_id,
@@ -159,6 +171,8 @@ class MarketContextBuilder:
             }
             try:
                 chip = await ChipStructureService(self.repository).analyze(instrument_id, timeframe)
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 dependencies["chip_structure"] = self._dependency_meta(
                     "chip_structure",
@@ -170,9 +184,9 @@ class MarketContextBuilder:
                 # 2026-09-16 (B1+B2): cache_state 必须跟随 chip.availability_state,
                 # 不能无条件写 fresh。缺数据 / unavailable / stale_lkg 都标 missing 或 stale,
                 # 防止下游 (strategy_unified / monitoring) 把假新鲜度当真数据用。
-                chip_availability = (
-                    str(chip.get("availability_state") or chip.get("state") or "missing").lower()
-                )
+                chip_availability = str(
+                    chip.get("availability_state") or chip.get("state") or "missing"
+                ).lower()
                 if chip_availability in {"missing", "unavailable"}:
                     chip_cache_state = "missing"
                     chip_source_ts = None
@@ -196,14 +210,19 @@ class MarketContextBuilder:
             try:
                 macro = await MacroOverviewService(self.repository).build_overview()
                 macro_payload = macro.model_dump(mode="json")
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 logger.warning("macro_overview_build_failed: %s", exc, exc_info=True)
                 macro_payload = {"regime_key": None, "operation_bias": None, "total_score": None}
-            macro_ts = self._parse_ts(
-                macro_payload.get("generated_at")
-                or macro_payload.get("snapshot_at")
-                or macro_payload.get("source_updated_at")
-            ) or now
+            macro_ts = (
+                self._parse_ts(
+                    macro_payload.get("generated_at")
+                    or macro_payload.get("snapshot_at")
+                    or macro_payload.get("source_updated_at")
+                )
+                or now
+            )
             dependencies["macro"] = self._dependency_meta(
                 "macro",
                 cache_state="fresh" if macro_payload.get("regime_key") else "missing",
@@ -219,13 +238,16 @@ class MarketContextBuilder:
                 }
             }
             try:
-                derivatives_dashboard = await btc_derivatives_live_service.dashboard(force=False)
+                derivatives_dashboard = (
+                    await btc_derivatives_live_service.read_published_dashboard()
+                )
+                if derivatives_dashboard is None:
+                    raise LookupError("btc_derivatives_published_context_missing")
                 derivatives_ts = self._parse_ts(
                     getattr(derivatives_dashboard, "data_timestamp", None)
                 )
-                joint = dict(
-                    getattr(derivatives_dashboard, "joint_analysis", None) or {}
-                )
+                joint = dict(getattr(derivatives_dashboard, "joint_analysis", None) or {})
+                input_states = read_context_inputs(joint)
                 options = dict(getattr(derivatives_dashboard, "options", None) or {})
                 walls = dict(options.get("walls") or {})
                 max_pain = dict(options.get("max_pain") or {})
@@ -238,14 +260,15 @@ class MarketContextBuilder:
                     ),
                     "snapshot_state": derivatives_dashboard.snapshot_state,
                     "data_timestamp": derivatives_dashboard.data_timestamp,
-                    "funding_state": joint.get("funding_state"),
-                    "oi_state": joint.get("price_oi_state"),
-                    "skew_state": joint.get("skew_state"),
-                    "basis_state": joint.get("basis_state"),
-                    "hedge_cost_state": joint.get("hedge_cost_state"),
+                    "input_state_contract_version": input_states.get("contract_version"),
+                    "funding_state": input_states.get("funding_state"),
+                    "oi_state": input_states.get("price_oi_state"),
+                    "skew_state": input_states.get("skew_state"),
+                    "basis_state": input_states.get("basis_state"),
+                    "hedge_cost_state": input_states.get("hedge_cost_state"),
                     "wall_movement": joint.get("wall_movement"),
                     "max_pain_movement": joint.get("max_pain_movement"),
-                    "data_quality_status": joint.get("data_quality_status"),
+                    "data_quality_status": input_states.get("data_quality_status"),
                     "call_wall_strike": walls.get("call_wall_strike"),
                     "put_wall_strike": walls.get("put_wall_strike"),
                     "max_pain_strike": max_pain.get("strike"),
@@ -254,12 +277,12 @@ class MarketContextBuilder:
                     "put_call_ratios": dict(
                         options.get("metrics", {}).get("put_call_ratios", {}) or {}
                     ),
-                    "protection_cost_regime": dict(
-                        joint.get("protection_cost_regime", {}) or {}
-                    ),
+                    "protection_cost_regime": dict(joint.get("protection_cost_regime", {}) or {}),
                 }
                 derivatives_state = (
-                    "fresh"
+                    "stale"
+                    if getattr(derivatives_dashboard, "cache_state", None) == "stale"
+                    else "fresh"
                     if getattr(derivatives_dashboard, "snapshot_state", "") == "live"
                     else getattr(derivatives_dashboard, "snapshot_state", None) or "degraded"
                 )
@@ -316,9 +339,12 @@ class MarketContextBuilder:
                 sources.append("btc_derivatives")
             try:
                 onchain_read = await OnchainFeatureEngine(self.repository).build(now=now)
+            except SQLAlchemyError:
+                raise
             except Exception as exc:
                 logger.warning("onchain_feature_build_failed: %s", exc, exc_info=True)
                 from app.services.onchain.feature_engine import OnchainFeatureRead
+
                 onchain_read = OnchainFeatureRead(
                     features={"metrics": {}, "data_status": "missing"},
                     dependency={
@@ -367,9 +393,7 @@ class MarketContextBuilder:
                     **dict(onchain_read.features),
                     "metrics_flat": {
                         key: payload.get("value")
-                        for key, payload in (
-                            onchain_read.features.get("metrics") or {}
-                        ).items()
+                        for key, payload in (onchain_read.features.get("metrics") or {}).items()
                         if isinstance(payload, dict)
                     },
                 },
@@ -452,13 +476,13 @@ class MarketContextBuilder:
             return None
 
     @classmethod
-    def _technical_features(
-        cls, payload: dict[str, Any]
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _technical_features(cls, payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         core = dict(payload.get("core_indicator_series") or {})
         secondary = dict(payload.get("secondary_indicator_series") or {})
+
         def latest(source: dict[str, Any], *keys: str) -> float | None:
             return cls._latest_series_value(source, *keys)
+
         features = {
             "ema_20": latest(core, "ema_20"),
             "ema_50": latest(core, "ema_50"),
@@ -473,9 +497,7 @@ class MarketContextBuilder:
             "obv_slope": latest(secondary, "obv_slope"),
             "rsi_14_percentile": cls._series_percentile(core, "rsi_14"),
             "macd_hist_percentile": cls._series_percentile(core, "macd_hist"),
-            "bb_width_percentile": cls._series_percentile(
-                secondary, "bbands_width", "boll_width"
-            ),
+            "bb_width_percentile": cls._series_percentile(secondary, "bbands_width", "boll_width"),
             "natr_14_percentile": cls._series_percentile(core, "natr_14"),
             "rsi_14_change": cls._series_change(core, "rsi_14"),
             "macd_hist_change": cls._series_change(core, "macd_hist"),
@@ -488,16 +510,10 @@ class MarketContextBuilder:
         vwap = {
             "vwap_short": latest(secondary, "vwap_short", "vwap_50"),
             "vwap_long": latest(secondary, "vwap_long", "vwap_100"),
-            "price_vs_vwap_short_pct": latest(
-                secondary, "price_vs_vwap_short_pct"
-            ),
-            "price_vs_vwap_long_pct": latest(
-                secondary, "price_vs_vwap_long_pct"
-            ),
+            "price_vs_vwap_short_pct": latest(secondary, "price_vs_vwap_short_pct"),
+            "price_vs_vwap_long_pct": latest(secondary, "price_vs_vwap_long_pct"),
             "vwap_spread_pct": latest(secondary, "vwap_spread_pct"),
-            "vwap_slope_short_10": latest(
-                secondary, "vwap_slope_short_10", "vwap_slope_10"
-            ),
+            "vwap_slope_short_10": latest(secondary, "vwap_slope_short_10", "vwap_slope_10"),
             "vwap_slope_long_10": latest(secondary, "vwap_slope_long_10"),
         }
         return (
@@ -511,9 +527,9 @@ class MarketContextBuilder:
             value = source.get(key)
             values = value.get("values") if isinstance(value, dict) else value
             if isinstance(values, list):
-                for item in reversed(values):
-                    if item is not None:
-                        return item
+                # The current observation cannot be backfilled from an older
+                # valid slot or from an alias of an explicitly missing series.
+                return values[-1] if values else None
             elif values is not None:
                 return values
         return None
@@ -524,11 +540,23 @@ class MarketContextBuilder:
             raw = source.get(key)
             values = raw.get("values") if isinstance(raw, dict) else raw
             if isinstance(values, list):
-                return [
-                    float(item)
-                    for item in values
-                    if isinstance(item, (int, float))
-                ]
+                tail = []
+                for item in values:
+                    try:
+                        number = (
+                            float(item)
+                            if item is not None and not isinstance(item, bool)
+                            else math.nan
+                        )
+                    except (ValueError, TypeError, OverflowError):
+                        number = math.nan
+                    if math.isfinite(number):
+                        tail.append(number)
+                    else:
+                        tail = []
+                # Percentiles/changes use a contiguous valid tail only. Numeric
+                # text is decoded for derived statistics, never price storage.
+                return tail
         return []
 
     @classmethod

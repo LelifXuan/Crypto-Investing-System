@@ -167,8 +167,6 @@ def test_audit_loads_api_map() -> None:
     script = _load_script()
     api_map = script._load_api_map()
     assert "indicators" in api_map
-    transform_only = [
-        k for k, v in api_map["indicators"].items() if script._is_transform_only(v)
-    ]
+    transform_only = [k for k, v in api_map["indicators"].items() if script._is_transform_only(v)]
     # 7 transform-only keys in the current api_map
     assert len(transform_only) == 7

@@ -12,6 +12,7 @@ from app.services.network.http_client_factory import client_for_source
 
 UTC = timezone.utc
 
+
 class GateQuoteCandidate(TypedDict):
     market: str
     symbol: str
@@ -86,7 +87,9 @@ class GateioRwaMacroProvider:
         return data, latency, False
 
     async def _discover_active_pair(self, indicator_id: str) -> Optional[GateQuoteCandidate]:
-        candidates = RWA_CANDIDATES.get(indicator_id) or RWA_CANDIDATES.get(indicator_id.lower(), [])
+        candidates = RWA_CANDIDATES.get(indicator_id) or RWA_CANDIDATES.get(
+            indicator_id.lower(), []
+        )
         for candidate in candidates:
             try:
                 data, _, _ = await self._fetch_ticker(candidate)

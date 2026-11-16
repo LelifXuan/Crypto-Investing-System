@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -23,6 +24,7 @@ from app.services.macro.scoring_engine import (
 )
 
 UTC = timezone.utc
+logger = logging.getLogger(__name__)
 CONFIG_DIR = app_paths.resource_root / "app" / "monitoring" / "configs"
 INDICATOR_MAP_PATH = CONFIG_DIR / "macro_indicator_api_map.v1.json"
 
@@ -36,6 +38,7 @@ INVALID_TEXT_VALUES = {
     "nan",
 }
 NON_SCORABLE_STATUSES = {
+    "source_unavailable",
     "auth_missing",
     "disabled",
     "missing",
@@ -364,18 +367,14 @@ class MacroOverviewService:
             _apply_macro_scoring_metadata(indicators)
             scored = [item for item in indicators if item.is_scored]
             score_values = [item.score for item in scored if item.score is not None]
-            score = (
-                round(sum(score_values) / len(score_values))
-                if score_values
-                else 50
-            )
+            score = round(sum(score_values) / len(score_values)) if score_values else 50
             layer_scores[layer.layer_key] = score
             layers.append(
                 MacroOverviewLayerRead(
                     layer_key=layer.layer_key,
                     label_cn=layer.label_cn,
-                    score=score,
-                    bias=_score_to_bias(score),
+                    score=score if score_values else None,
+                    bias=_score_to_bias(score) if score_values else "unavailable",
                     summary=_layer_summary(layer.label_cn, score, scored, len(indicators)),
                     effective_count=len(scored),
                     total_count=len(indicators),
@@ -408,27 +407,49 @@ class MacroOverviewService:
         event_status, event_summary, next_event = _event_window(events, now)
         event_state = _event_window_state(event_status)
         completeness = _data_completeness(layers)
+        judgement_available = completeness["effective_count"] > 0
+        gaps = [
+            item.indicator_key
+            for layer in layers
+            for item in layer.indicators
+            if item.status in NON_SCORABLE_STATUSES
+            and item.status not in {"disabled", "pending", "web_cached"}
+        ]
+        if gaps:
+            logger.warning("macro_input_gaps: %s", ",".join(sorted(set(gaps))))
+        displayed_scores = {layer.layer_key: layer.score for layer in layers}
 
         warnings = _warnings(layers)
         if event_status != "清晰":
             warnings.append(event_summary)
 
         return MacroOverviewResponse(
-            regime_key=_regime_key(total_score),
-            regime_label_cn=_regime_label(total_score),
-            regime_summary=_regime_summary(total_score, completeness),
-            policy_score=layer_scores.get("rates_policy", 50),
-            inflation_score=layer_scores.get("inflation", 50),
-            growth_score=layer_scores.get("growth_labor", 50),
-            liquidity_score=layer_scores.get("liquidity_credit", 50),
-            total_score=total_score,
-            score_band=_score_band(total_score),
-            score_explanation=_score_explanation(total_score, layer_contributions),
-            confidence=_confidence(completeness, layers),
+            status="ready" if judgement_available else "unavailable",
+            regime_key=_regime_key(total_score) if judgement_available else "unavailable",
+            regime_label_cn=_regime_label(total_score) if judgement_available else "宏观证据不足",
+            regime_summary=(
+                _regime_summary(total_score, completeness)
+                if judgement_available
+                else "当前没有有效评分输入，无法形成宏观判断。"
+            ),
+            policy_score=displayed_scores.get("rates_policy"),
+            inflation_score=displayed_scores.get("inflation"),
+            growth_score=displayed_scores.get("growth_labor"),
+            liquidity_score=displayed_scores.get("liquidity_credit"),
+            total_score=total_score if judgement_available else None,
+            score_band=_score_band(total_score) if judgement_available else "宏观证据不足",
+            score_explanation=(
+                _score_explanation(total_score, layer_contributions)
+                if judgement_available
+                else "缺失数据不作为中性分数参与判断。"
+            ),
+            confidence=_confidence(completeness, layers) if judgement_available else "unavailable",
             data_completeness=completeness,
             warnings=warnings,
             layer_contributions=layer_contributions,
-            operation_bias=_operation_bias(total_score, completeness),
+            operation_bias=_operation_bias(total_score, completeness)
+            if judgement_available
+            else "unavailable",
             event_window_state=event_state,
             event_window_status=event_status,
             event_window_summary=event_summary,
@@ -455,16 +476,11 @@ class MacroOverviewService:
             display_code, display_label = _display_fields(key, label)
             sources = item.get("sources") if isinstance(item.get("sources"), list) else []
             provider = (
-                sources[0].get("source")
-                if sources and isinstance(sources[0], dict)
-                else None
+                sources[0].get("source") if sources and isinstance(sources[0], dict) else None
             )
             series_symbol = None
             if sources and isinstance(sources[0], dict):
-                series_symbol = (
-                    sources[0].get("symbol")
-                    or sources[0].get("series")
-                )
+                series_symbol = sources[0].get("symbol") or sources[0].get("series")
             transform_value = item.get("transform")
             grouped.setdefault(layer_key, []).append(
                 MacroIndicatorSpec(
@@ -537,13 +553,11 @@ class MacroOverviewService:
         # indicator whose valid domain excludes zero, surface a
         # ``suspect_zero`` status so the UI never renders a misleading
         # literal 0% on unemployment-style indicators.
-        if (
-            spec.indicator_key in TRANSFORM_AFFECTED_KEYS
-            or spec.indicator_key.startswith("unemployment")
+        if spec.indicator_key in TRANSFORM_AFFECTED_KEYS or spec.indicator_key.startswith(
+            "unemployment"
         ):
-            obs_unit = (
-                getattr(obs, "unit", None)
-                or _unit_for_indicator(spec.indicator_key, spec.unit)
+            obs_unit = getattr(obs, "unit", None) or _unit_for_indicator(
+                spec.indicator_key, spec.unit
             )
             if _looks_like_unemployment_zero(spec.indicator_key, value, obs_unit):
                 status = "suspect_zero"
@@ -560,11 +574,16 @@ class MacroOverviewService:
         transform_source: str | None = None
 
         observation_meta = getattr(obs, "value_json", None) or {}
+        if observation_meta.get("observation_contract") == "macro-cpi-yearly-v1":
+            tooltip = "未季调月度指数与去年同月比较；按当前来源序列计算，非首次公布值。"
         persisted_transform = observation_meta.get("transform_applied")
-        if (
-            spec.indicator_key in TRANSFORM_AFFECTED_KEYS
-            and persisted_transform in {"mom_pct", "yoy_pct"}
-        ):
+        if spec.indicator_key in TRANSFORM_AFFECTED_KEYS | {
+            "cpi_yoy",
+            "core_cpi_yoy",
+        } and persisted_transform in {
+            "mom_pct",
+            "yoy_pct",
+        }:
             unit = "%"
             transform_applied = persisted_transform
             transform_source = observation_meta.get("transform_source")
@@ -620,9 +639,7 @@ class MacroOverviewService:
         if provider is None or not hasattr(provider, "fetch_history"):
             return None, None
         try:
-            history = await provider.fetch_history(
-                spec.series_symbol, lookback_points=14
-            )
+            history = await provider.fetch_history(spec.series_symbol, lookback_points=14)
         except Exception:
             return None, None
         points = [
@@ -863,7 +880,7 @@ def _normalize_status(
     state = str(signal_state or "").strip().lower()
     if state in NON_SCORABLE_STATUSES or state in INVALID_TEXT_VALUES:
         return state
-    if text in INVALID_TEXT_VALUES:
+    if text in INVALID_TEXT_VALUES or text in NON_SCORABLE_STATUSES:
         return text if text != "unavailable" else "source_error"
     if value is None and text:
         return "ok"
@@ -889,18 +906,17 @@ def _is_scored_indicator(
         return False
     if _decimal_or_none(value) is not None:
         return bool(fallback_scored)
-    return indicator_key in SCORABLE_TEXT_INDICATORS and normalized_text in {
-        "active", "inactive", "pre_event", "post_event", "live_event",
-    }
+    return (
+        indicator_key in SCORABLE_TEXT_INDICATORS
+        and normalized_text in DEFAULT_MACRO_SCORING_ENGINE.EVENT_SCORES
+    )
 
 
 UNEMPLOYMENT_LIKE_KEYS = frozenset({"unemployment_rate", "us_unemployment_rate"})
 PERCENT_UNIT_HINTS = frozenset({"%", "percent"})
 
 
-def _looks_like_unemployment_zero(
-    indicator_key: str, value: Any, unit: Any
-) -> bool:
+def _looks_like_unemployment_zero(indicator_key: str, value: Any, unit: Any) -> bool:
     """Service-layer check that flags a literal 0 on unemployment-like
     indicators even when the data layer defense did not fire (e.g. the
     observation came straight from the repository without going through
@@ -953,16 +969,20 @@ def _apply_macro_scoring_metadata(items: list[MacroOverviewIndicatorRead]) -> No
         item.score_reason = result.reason
         if item.is_scored:
             item.is_scored = result.is_scored
+        if result.reason == "event_state_unavailable":
+            item.status = "source_unavailable"
+            item.status_reason = _status_reason(item.status)
+            item.score_block_reason = _humanize_block_reason(result.reason)
         if not item.is_scored:
             item.score_block_reason = _humanize_block_reason(
                 item.score_block_reason or result.reason
             )
             item.direction = None
             item.direction_label = None
-            if item.value_num is not None or item.value_text:
-                item.insight = (
-                    f"{item.label}有数据但暂不参与评分：{item.score_block_reason}"
-                )
+            if item.status == "source_unavailable":
+                item.insight = f"{item.label}来源当前不可用。"
+            elif item.value_num is not None or item.value_text:
+                item.insight = f"{item.label}有数据但暂不参与评分：{item.score_block_reason}"
             continue
         if result.score is None:
             # is_scored=True must always carry a concrete score; never
@@ -987,6 +1007,7 @@ def _apply_macro_scoring_metadata(items: list[MacroOverviewIndicatorRead]) -> No
 
 
 BLOCK_REASON_LABELS = {
+    "event_state_unavailable": "事件来源未就绪，不能生成事件评分。",
     "display_only": "该指标为展示型指标（绝对量纲，暂无评分阈值），仅展示不参与总分。",
     "registry_rule_missing": "评分规则尚未配置，数据仅展示。",
     "missing_value": "缺少可评分数值。",
@@ -1021,6 +1042,7 @@ def _event_window_state(display_status: str) -> str:
         "post_event": "post_event",
     }
     return mapping.get(normalized, "unknown")
+
 
 def _score_to_bias(score: int) -> str:
     if score >= 65:
@@ -1067,9 +1089,7 @@ LAYER_CONTRIBUTION_WEIGHTS = {
 # against future additions silently dropping a layer from the total
 # (fed_operations was missing before 2026-08-19 and its score never
 # affected the total).
-assert sum(LAYER_CONTRIBUTION_WEIGHTS.values()) == 1.0, (
-    "layer contribution weights must sum to 1.0"
-)
+assert sum(LAYER_CONTRIBUTION_WEIGHTS.values()) == 1.0, "layer contribution weights must sum to 1.0"
 
 
 def _layer_contributions(
@@ -1094,9 +1114,7 @@ def _layer_contributions(
     if layers:
         for layer in layers:
             total = layer.total_count or 0
-            coverages[layer.layer_key] = (
-                (layer.effective_count or 0) / total if total else 0.0
-            )
+            coverages[layer.layer_key] = (layer.effective_count or 0) / total if total else 0.0
     contributions: dict[str, float] = {}
     for key, weight in LAYER_CONTRIBUTION_WEIGHTS.items():
         coverage = coverages.get(key, 1.0)
@@ -1138,11 +1156,7 @@ def _display_only_count(layer: MacroOverviewLayerRead) -> int:
     displayed, but no threshold to score against (Fed balance sheet, M2, SPY…).
     They are counted in ``total_count`` but must not be counted as a data gap.
     """
-    return sum(
-        1
-        for item in layer.indicators
-        if item.score_reason == DISPLAY_ONLY_REASON
-    )
+    return sum(1 for item in layer.indicators if item.score_reason == DISPLAY_ONLY_REASON)
 
 
 def _scorable_count(layer: MacroOverviewLayerRead) -> int:
@@ -1221,8 +1235,7 @@ def _regime_summary(score: int, completeness: dict[str, float]) -> str:
 
 def _score_explanation(score: int, contributions: dict[str, float]) -> str:
     parts = [
-        f"{LAYER_LABELS.get(key, key)}贡献 {value:+.2f}"
-        for key, value in contributions.items()
+        f"{LAYER_LABELS.get(key, key)}贡献 {value:+.2f}" for key, value in contributions.items()
     ]
     return "宏观总分以 50 的中性基准为起点；" + "；".join(parts) + f"；当前总分 {score}。"
 
@@ -1299,6 +1312,7 @@ def _status_reason(status: str) -> str:
         "unavailable": "数据源暂不可用。",
         "unavailable_placeholder": "占位行不参与评分。",
         "source_error": "数据源请求失败。",
+        "source_unavailable": "数据源暂不可用。",
         "rate_limited": "数据源限流。",
         "parser_error": "数据源返回格式无法解析。",
         "disabled": "数据源已禁用。",
@@ -1340,7 +1354,11 @@ def _event_items(events: list[Any], now: datetime) -> list[MacroOverviewEventRea
         delta_hours = (scheduled - now).total_seconds() / 3600
         if abs(delta_hours) > 24 * 14:
             continue
-        label = "已发布" if scheduled <= now else "即将发布"
+        label = (
+            "已发布"
+            if event.status == "released"
+            else ("待核验发布值" if scheduled <= now else "即将发布")
+        )
         items.append(
             MacroOverviewEventRead(
                 event_id=event.event_id,
@@ -1362,7 +1380,15 @@ def _event_items(events: list[Any], now: datetime) -> list[MacroOverviewEventRea
 
 
 def _event_window(events: list[Any], now: datetime) -> tuple[str, str, Any | None]:
-    future = [event for event in events if _ensure_aware(event.scheduled_at) >= now]
+    future = [
+        event
+        for event in events
+        if _ensure_aware(event.scheduled_at) >= now
+        and (getattr(event, "payload_json", {}) or {})
+        .get("provenance", {})
+        .get("time_precision", "minute")
+        == "minute"
+    ]
     future.sort(key=lambda item: _ensure_aware(item.scheduled_at))
     if not future:
         return "清晰", "暂无临近高影响宏观事件。", None
