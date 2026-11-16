@@ -1,0 +1,503 @@
+/*
+ * 交易工作区骨架页局部样式（W1-C / P05.1）。
+ *
+ * 只使用设计手册的语义令牌（--surface* / --border* / --accent* / --info* 等），
+ * 不引入新的十六进制颜色；颜色语义遵循手册 3.2：warning/danger/bearish 只出现在
+ * 对应 chip 与细边，不做大面积背景。字号下限 11px（手册 4.1）。
+ *
+ * 布局（p00 冻结 1.2）：左列表 / 中图表 / 右条件 三列 + 下方证据带整行；
+ * 1180px 以下两列（条件面板下沉），900px 以下单列。
+ */
+
+.tws-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--content-gap);
+}
+
+/* --- 页头：上下文行 + 交易级别切换 + 可选重试 --------------------------- */
+
+.tws-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-card);
+}
+
+.tws-header__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  flex: 1 1 auto;
+}
+
+.tws-context-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tws-horizon-switch {
+  display: inline-flex;
+  gap: var(--space-action);
+  flex-wrap: wrap;
+}
+
+.tws-horizon-btn {
+  min-height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.tws-horizon-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+
+.tws-horizon-btn:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.tws-horizon-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.tws-horizon-btn:active {
+  transform: scale(0.96);
+  transition: transform 120ms ease;
+}
+
+.tws-retry {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.tws-retry:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.tws-retry:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+/* --- 解析说明（非法参数回落等） ----------------------------------------- */
+
+.tws-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-card);
+  background: var(--info-soft);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* --- 三列骨架 + 证据带 --------------------------------------------------- */
+
+.tws-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) minmax(320px, 380px);
+  gap: var(--content-gap);
+  align-items: start;
+}
+
+.tws-panel {
+  background: var(--surface-elevated);
+  background-image: var(--surface-panel-fill);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-soft);
+  padding: clamp(20px, 1.4vw, 28px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-card);
+  min-width: 0;
+}
+
+/* 图表壳属密集区域：实色表面，不叠阴影（手册 7.1）。 */
+.tws-center {
+  background: var(--surface-elevated);
+  background-image: none;
+  box-shadow: none;
+  padding: var(--space-card);
+}
+
+.tws-evidence {
+  grid-column: 1 / -1;
+}
+
+.tws-panel .section-head {
+  gap: var(--space-card);
+}
+
+.tws-panel .section-head h2 {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.tws-panel h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.tws-caption {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.tws-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tws-pending {
+  color: var(--text-tertiary);
+  font-style: normal;
+}
+
+/* --- 左列：自选与机会列表 ------------------------------------------------ */
+
+.tws-list-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-list-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.tws-list-item:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.tws-list-item:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.tws-list-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.tws-list-item__title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tws-list-item__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tws-opportunity-item .tws-list-item__title {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+/* --- 中列：图表槽 + 关键价位 --------------------------------------------- */
+
+.tws-chart-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 360px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+  padding: var(--space-card);
+}
+
+.tws-levels {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+/* --- 事实行（左右列、证据带共用） --------------------------------------- */
+
+.tws-facts {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tws-fact-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 38%) minmax(0, 1fr);
+  gap: var(--space-control);
+  align-items: baseline;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.tws-fact-row:last-child {
+  border-bottom: none;
+}
+
+.tws-fact-row dt {
+  color: var(--text-secondary);
+}
+
+.tws-fact-row dd {
+  margin: 0;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.tws-inline-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.tws-opportunity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-opportunity__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-action);
+  font-size: 13px;
+}
+
+/* --- 证据带 ------------------------------------------------------------- */
+
+.tws-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-card);
+}
+
+.tws-evidence-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  min-width: 0;
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.tws-evidence-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-evidence-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+}
+
+.tws-evidence-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-action);
+  font-size: 12px;
+}
+
+.tws-evidence-item__value {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tws-provenance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+}
+
+/* --- 空态（说明为什么没有 + 下一步） ------------------------------------ */
+
+.tws-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-card);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.tws-empty p {
+  margin: 0;
+}
+
+.tws-empty--stage {
+  align-items: center;
+  text-align: center;
+  background: transparent;
+  border: none;
+  max-width: 420px;
+}
+
+.tws-empty-hint {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* --- 骨架占位（loading phase，与最终结构等高） --------------------------- */
+
+.tws-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-skeleton-row {
+  height: 20px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  animation: tws-skeleton-pulse 1600ms ease-in-out infinite;
+}
+
+.tws-skeleton-row--head {
+  height: 28px;
+  width: 60%;
+}
+
+.tws-skeleton-row--short {
+  width: 45%;
+}
+
+@keyframes tws-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tws-skeleton-row {
+    animation: none;
+  }
+  .tws-horizon-btn,
+  .tws-retry,
+  .tws-list-item {
+    transition: none;
+  }
+  .tws-horizon-btn:active {
+    transform: none;
+    transition: none;
+  }
+}
+
+/* --- 响应式：1180 两列，900 单列 ----------------------------------------- */
+
+@media (max-width: 1180px) {
+  .tws-grid {
+    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
+  }
+  .tws-right,
+  .tws-evidence {
+    grid-column: 1 / -1;
+  }
+  .tws-evidence-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .tws-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tws-left,
+  .tws-center {
+    grid-column: 1 / -1;
+  }
+  .tws-evidence-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tws-fact-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}

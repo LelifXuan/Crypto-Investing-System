@@ -37,7 +37,9 @@ const loadPageModule = (path) => {
 const pageModules = {
   "research-workbench": () => loadPageModule("./pages/research.js"),
   "market-analysis": () => loadPageModule("./pages/analysis.js"),
-  "monitoring-overview": () => loadPageModule("./pages/monitoringHome.js"),
+  // FIX-2 / P1-2 (2026-11-16): cross_page_check 渲染迁入后为契约级变更，
+  // 按 ai-strategy 先例钉住模块版本，确保旧缓存不再继续服务无核验注记的旧页。
+  "monitoring-overview": () => loadPageModule("./pages/monitoringHome.js?v=cross-page-check-v1"),
   "market-structure": () => loadPageModule("./pages/structure/index.js"),
   "market-events": () => loadPageModule("./pages/market_events.js"),
   "macro-calendar": () => loadPageModule("./pages/macro_calendar.js"),
@@ -47,6 +49,9 @@ const pageModules = {
   "gold-allocation": () => loadPageModule("./pages/gold_v5.js"),
   "btc-derivatives": () => loadPageModule("./pages/btc_derivatives.js"),
   "ai-strategy": () => loadPageModule("./pages/strategy.js?v=opportunity-matrix-v2"),
+  // 交易工作区（W1-C / P05.1，2026-11-16）：五个交易级别视图共用同一模块，
+  // 市场由路径区分（/crypto、/traditional）。与旧页并存至 P10 退役。
+  "trading-workspace": () => loadPageModule("./pages/trading_workspace/index.js"),
 };
 
 const PAGE_META = {
@@ -61,6 +66,7 @@ const PAGE_META = {
   "ashare-etf": { title: "A股 ETF", group: "配置", route: "/ashare-etf-page", layout: "workbench" },
   "gold-allocation": { title: "黄金配置", group: "配置", route: "/gold-allocation-page", layout: "workbench" },
   "knowledge-base": { title: "知识百科", group: "参考", route: "/knowledge-page", layout: "reference" },
+  "trading-workspace": { title: "交易工作区", group: "研究", route: "/crypto", layout: "workbench" },
 };
 
 let activeController = null;

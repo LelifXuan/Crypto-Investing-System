@@ -1,0 +1,122 @@
+{
+  "contract_version": "trading-workspace-contract-v1",
+  "instruments": [
+    {
+      "instrument_id": "btc-usdt-perp",
+      "market": "crypto",
+      "asset": "BTC",
+      "venue": "okx",
+      "product": "linear_perp",
+      "quote_currency": "USDT",
+      "settle_currency": "USDT",
+      "multiplier": "0.01",
+      "tick_size": "0.1",
+      "lot_size": "1",
+      "calendar_id": "crypto-24x7",
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "shortable": true,
+      "borrow_uncertain": false
+    },
+    {
+      "instrument_id": "xaut-usdt-synth",
+      "market": "crypto",
+      "asset": "XAUT",
+      "venue": "okx",
+      "product": "linear_perp",
+      "quote_currency": "USDT",
+      "settle_currency": "USDT",
+      "multiplier": "0.01",
+      "tick_size": "0.01",
+      "lot_size": "1",
+      "calendar_id": "crypto-24x7",
+      "valid_from": "2026-01-01T00:00:00+00:00",
+      "valid_to": null,
+      "shortable": true,
+      "borrow_uncertain": false
+    }
+  ],
+  "series": [
+    {
+      "series_id": "btc-usdt-perp:1d:trade:okx",
+      "instrument_id": "btc-usdt-perp",
+      "bar_interval": "1d",
+      "session": "regular",
+      "price_basis": "trade",
+      "volume_unit": "coins",
+      "provider": "okx"
+    }
+  ],
+  "observations": [
+    {
+      "scope": "btc-usdt-perp:1d:trade:okx",
+      "value": "42000.5",
+      "unit": "USDT",
+      "event_time": "2026-11-15T00:00:00+00:00",
+      "available_at": "2026-11-15T00:00:02+00:00",
+      "received_at": "2026-11-15T00:00:05+00:00",
+      "source_revision": "r1",
+      "quality": "ok"
+    }
+  ],
+  "feature_sets": [
+    {
+      "input_hash": "sha256:0000",
+      "as_of": "2026-11-15T00:00:05+00:00",
+      "formula_version": "trading-workspace-features-v1",
+      "profile_version": "crypto-daily-v1",
+      "features": {"sma_50": "41000.25", "atr_14": "850.0", "rvol_20": "1.15"},
+      "availability": {"sma_50": "ready", "atr_14": "ready", "rvol_20": "ready"}
+    }
+  ],
+  "opportunities": [
+    {
+      "opportunity_id": "opp-btc-daily-tb-0001",
+      "episode_id": "ep-btc-daily-20261115-01",
+      "market": "crypto",
+      "primary_horizon": "daily",
+      "direction": "long",
+      "setup": "trend_pullback",
+      "state": "armed",
+      "trigger": {"zone_high": "41500.0", "confirm_close_gt": "41750.0"},
+      "invalidation": {"close_below": "40200.0", "protective_boundary": "39950.0"},
+      "expires_at": "2026-11-25T00:00:00+00:00",
+      "blocked_reasons": [],
+      "attempts": 0
+    }
+  ],
+  "plans": [
+    {
+      "opportunity_version": "opp-btc-daily-tb-0001@v1",
+      "execution_instrument_id": "btc-usdt-perp",
+      "entry_zone_low": "41500.0",
+      "entry_zone_high": "41750.0",
+      "protective_stop": "39950.0",
+      "targets": ["43200.0"],
+      "deadline": "2026-11-25T00:00:00+00:00",
+      "risk_policy_id": "linear-risk-reserve-v1",
+      "research_only": true
+    }
+  ],
+  "budget_policies": [
+    {
+      "policy_version": "global-budget-v1",
+      "report_currency": "USD",
+      "capital_basis": "planned_total",
+      "horizon_weights": {"weekly": "0.50", "daily": "0.30", "h4": "0.10", "cash": "0.10"},
+      "market_splits": {"weekly": {"crypto": "1.00"}, "daily": {"crypto": "1.00"}},
+      "risk_limits": {"per_plan": null},
+      "leverage_policy": {"default": "1"},
+      "pending_params": ["per_plan_risk", "contrarian_limit", "retry_allowance", "leverage_3x_4x_5x_semantics"]
+    }
+  ],
+  "published_views": [
+    {
+      "snapshot_id": "snap-btc-daily-20261115-01",
+      "as_of": "2026-11-15T00:00:05+00:00",
+      "opportunity_version": "opp-btc-daily-tb-0001@v1",
+      "source_refs": ["okx:1d:r1"],
+      "system_availability": "ready"
+    }
+  ]
+}

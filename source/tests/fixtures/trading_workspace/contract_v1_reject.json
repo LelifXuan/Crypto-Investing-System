@@ -1,0 +1,70 @@
+{
+  "description": "合同反例（G-D01/G-D03/G-R04）：每条必须被 contract-v1 拒绝。case 字段名指向被测模型。",
+  "cases": [
+    {
+      "name": "instrument_missing_calendar",
+      "model": "Instrument",
+      "payload": {
+        "instrument_id": "bad-1", "market": "crypto", "asset": "BTC", "venue": "okx",
+        "product": "linear_perp", "quote_currency": "USDT", "settle_currency": "USDT",
+        "multiplier": "0.01", "tick_size": "0.1", "lot_size": "1",
+        "valid_from": "2026-01-01T00:00:00+00:00"
+      }
+    },
+    {
+      "name": "instrument_zero_tick",
+      "model": "Instrument",
+      "payload": {
+        "instrument_id": "bad-2", "market": "crypto", "asset": "BTC", "venue": "okx",
+        "product": "linear_perp", "quote_currency": "USDT", "settle_currency": "USDT",
+        "multiplier": "0.01", "tick_size": "0", "lot_size": "1", "calendar_id": "crypto-24x7",
+        "valid_from": "2026-01-01T00:00:00+00:00"
+      }
+    },
+    {
+      "name": "series_unknown_market_enum",
+      "model": "Series",
+      "payload": {
+        "series_id": "bad-3", "instrument_id": "btc-usdt-perp", "bar_interval": "1d",
+        "session": "regular", "price_basis": "trade", "volume_unit": "coins", "provider": "okx",
+        "market": "forex"
+      }
+    },
+    {
+      "name": "observation_received_before_available",
+      "model": "Observation",
+      "payload": {
+        "scope": "btc-usdt-perp:1d:trade:okx", "value": "1.0", "unit": "USDT",
+        "event_time": "2026-11-15T00:00:00+00:00",
+        "available_at": "2026-11-15T00:00:02+00:00",
+        "received_at": "2026-11-15T00:00:01+00:00"
+      }
+    },
+    {
+      "name": "opportunity_invalid_state",
+      "model": "Opportunity",
+      "payload": {
+        "opportunity_id": "bad-5", "episode_id": "ep-x", "market": "crypto",
+        "primary_horizon": "daily", "direction": "long", "setup": "trend_pullback",
+        "state": "watching_then_moon", "trigger": {}, "invalidation": {}
+      }
+    },
+    {
+      "name": "plan_stop_inside_entry_zone",
+      "model": "Plan",
+      "payload": {
+        "opportunity_version": "opp@v1", "execution_instrument_id": "btc-usdt-perp",
+        "entry_zone_low": "41500.0", "entry_zone_high": "41750.0",
+        "protective_stop": "41600.0", "targets": [], "risk_policy_id": "p1"
+      }
+    },
+    {
+      "name": "budget_horizon_weights_not_decimals",
+      "model": "BudgetPolicy",
+      "payload": {
+        "policy_version": "v9", "report_currency": "USD", "capital_basis": "x",
+        "horizon_weights": {"weekly": "high"}, "market_splits": {}
+      }
+    }
+  ]
+}

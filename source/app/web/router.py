@@ -142,3 +142,17 @@ async def btc_derivatives_page(request: Request):
 @web_router.get("/strategy-page")
 async def strategy_page(request: Request):
     return render_page(request, PAGE_TITLES["ai-strategy"], "ai-strategy")
+
+
+# 交易工作区（P05.1，2026-11-16）：五个交易级别视图共用同一页面模块，
+# 市场由路径区分（/crypto、/traditional），级别/标的/产品走查询参数
+# （horizon/instrument/product，见 pages/trading_workspace/view.js）。
+# 与旧页并存至 P10 退役批次。
+@web_router.get("/crypto")
+async def crypto_workspace_page(request: Request):
+    return render_page(request, "交易工作区", "trading-workspace")
+
+
+@web_router.get("/traditional")
+async def traditional_workspace_page(request: Request):
+    return render_page(request, "交易工作区", "trading-workspace")
