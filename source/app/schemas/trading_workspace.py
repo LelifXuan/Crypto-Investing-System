@@ -32,6 +32,8 @@ class Market(str, Enum):
     CRYPTO = "crypto"
     COMMODITY = "commodity"
     EQUITY = "equity"
+    # C71/P08：传统工作区市场（XQQQ/XAUT OKX 现货代币），与 URL ?market=traditional 对齐。
+    TRADITIONAL = "traditional"
 
 
 class Direction(str, Enum):

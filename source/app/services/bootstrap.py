@@ -35,6 +35,13 @@ DEFAULT_GATEIO_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
     ("slvon-usdt-perp", "SLVON_USDT", "SLVON"),
 )
 
+#: C71/P08 传统首批：OKX 现货代币（SPOT），7x24，不依赖 NYSE 日历。
+#: (instrument_id, OKX instId, base_ccy)
+DEFAULT_OKX_SPOT_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
+    ("xqqq-usdt", "XQQQ-USDT", "XQQQ"),
+    ("xaut-usdt", "XAUT-USDT", "XAUT"),
+)
+
 
 @dataclass(slots=True)
 class BootstrapSeedResult:
@@ -97,6 +104,36 @@ class LocalBootstrapService:
                                 "product_type": "futures",
                                 "contract": symbol,
                                 "settle": "usdt",
+                            },
+                        },
+                    )
+                )
+            )
+        # C71/P08 传统首批 OKX 现货：SPOT，无杠杆、无交割，metadata 标 okx 现货身份。
+        for instrument_id, inst_id, base_ccy in DEFAULT_OKX_SPOT_INSTRUMENTS:
+            seeded_instruments.append(
+                await repo.add_instrument(
+                    Instrument(
+                        instrument_id=instrument_id,
+                        venue="OKX",
+                        symbol=inst_id,
+                        asset_class="SPOT",
+                        base_ccy=base_ccy,
+                        quote_ccy="USDT",
+                        settle_ccy="USDT",
+                        tick_size="0.01",
+                        lot_size="0.0001",
+                        contract_multiplier="1",
+                        margin_model="NONE",
+                        metadata_json={
+                            "seeded": True,
+                            "okx": {
+                                "product_type": "spot",
+                                "instId": inst_id,
+                            },
+                            "trading_workspace": {
+                                "market": "traditional",
+                                "calendar_id": "crypto-24x7",
                             },
                         },
                     )

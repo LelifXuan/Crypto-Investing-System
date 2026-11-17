@@ -255,7 +255,20 @@ async def _instrument_contract(
     return instrument
 
 
-@router.get("/opportunities")
+@router.get(
+    "/opportunities",
+    summary="读取某视图的机会列表（发布读模型）",
+    description=(
+        "C71 发布读模型：命中已发布快照直接返回发布体（与扫描/详情同一 snapshot_id）；"
+        "冷缺失建去重刷新任务并返回任务回执（availability=refreshing + job_id），"
+        "前端按回执轮询，GET 内不做同步装配/计算/写库。"
+    ),
+    responses={
+        200: {"description": "已发布快照，或刷新任务回执（availability=refreshing）"},
+        400: {"description": "horizon 非法（traditional 仅 weekly/daily）"},
+        409: {"description": "身份缺失/传统未接入（instrument_identity_incomplete 等）"},
+    },
+)
 async def read_workspace_opportunities(
     market: str = Query("crypto"),
     horizon: str = Query("daily"),
@@ -397,7 +410,16 @@ async def read_workspace_opportunities(
     }
 
 
-@router.get("/versions")
+@router.get(
+    "/versions",
+    summary="口径版本 + 能力清单",
+    description=(
+        "前端先探测能力再请求机会视图，避免用 409 探测污染 console。能力反映实例实际可产性。"
+    ),
+    responses={
+        200: {"description": "版本与 crypto/traditional 能力清单"},
+    },
+)
 async def read_workspace_versions(
     instrument_id: str = Query("btc-usdt-perp"),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
@@ -450,8 +472,19 @@ async def read_workspace_versions(
                 durations[horizon] = None
 
     crypto_ready = crypto_reason is None
-    # traditional 首批门禁（C71）：仅 XQQQ-USDT/XAUT-USDT OKX 现货代币开放周/日。
-    _traditional_onboarded = instrument_id.lower() in _TRADITIONAL_FIRST_BATCH
+    # traditional 首批门禁（C71）：白名单 + OKX venue + 目录身份 + 库里有已闭合行情。
+    traditional_reason: str | None = None
+    if instrument_id.lower() not in _TRADITIONAL_FIRST_BATCH:
+        traditional_reason = "traditional_instrument_not_onboarded"
+    else:
+        trad_instrument = await _instrument_contract(session, "traditional", instrument_id)
+        if trad_instrument is None or (trad_instrument.venue or "").lower() != "okx":
+            traditional_reason = "traditional_instrument_not_onboarded"
+        else:
+            trad_candles = await _load_candles(session, instrument_id, "1d", 1)
+            if not trad_candles:
+                traditional_reason = "no_closed_candles"
+    traditional_ready = traditional_reason is None
     return {
         "service": SERVICE_VERSION,
         "setups": SETUP_RULES_VERSION,
@@ -469,13 +502,9 @@ async def read_workspace_versions(
                 **({"structure_reason": structure_reason} if structure_reason else {}),
             },
             "traditional": {
-                "weekly": _traditional_onboarded,
-                "daily": _traditional_onboarded,
-                **(
-                    {}
-                    if _traditional_onboarded
-                    else {"reason": "traditional_instrument_not_onboarded"}
-                ),
+                "weekly": traditional_ready,
+                "daily": traditional_ready,
+                **({} if traditional_ready else {"reason": traditional_reason}),
             },
         },
     }
@@ -549,7 +578,19 @@ async def _load_context_inputs(
     return context_adapter.ContextInputs(readings=readings, events=events, news=news)
 
 
-@router.get("/context")
+@router.get(
+    "/context",
+    summary="工作区环境上下文（三组摘要 + 相关事件）",
+    description=(
+        "三组环境摘要（每组 ≤3 核心值）+ 相关工作区事件（≤3 条）。发布时钟不可核验不标 ready；"
+        "as_of 之后可知的一律排除；无数据返回 availability=missing。"
+    ),
+    responses={
+        200: {"description": "环境摘要 + 事件时间线"},
+        400: {"description": "as_of 非法/缺时区"},
+        409: {"description": "身份缺失/传统未接入"},
+    },
+)
 async def read_workspace_context(
     market: str = Query("crypto"),
     horizon: str = Query("daily"),

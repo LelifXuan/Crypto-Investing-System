@@ -130,6 +130,21 @@ EXPECTED_STATUSES: dict[str, dict[str, str]] = {
         CAPABILITY_OPTIONS: STATUS_NOT_AVAILABLE,
         CAPABILITY_EVENTS: STATUS_PARTIAL,
     },
+    # P08 传统首批：结构 READY（OKX 现货真实 K 线），其余不可用/部分。
+    "xqqq-usdt": {
+        CAPABILITY_STRUCTURE: STATUS_READY,
+        CAPABILITY_FLOW: STATUS_NOT_AVAILABLE,
+        CAPABILITY_ONCHAIN: STATUS_NOT_AVAILABLE,
+        CAPABILITY_OPTIONS: STATUS_NOT_AVAILABLE,
+        CAPABILITY_EVENTS: STATUS_PARTIAL,
+    },
+    "xaut-usdt": {
+        CAPABILITY_STRUCTURE: STATUS_READY,
+        CAPABILITY_FLOW: STATUS_NOT_AVAILABLE,
+        CAPABILITY_ONCHAIN: STATUS_NOT_AVAILABLE,
+        CAPABILITY_OPTIONS: STATUS_NOT_AVAILABLE,
+        CAPABILITY_EVENTS: STATUS_PARTIAL,
+    },
 }
 
 #: 因无真实来源而标 not_available 的能力（汇报口径，不得宣称已开通）。
@@ -191,6 +206,7 @@ def synthetic_registration(
 
 
 def test_registry_covers_the_six_declared_instruments():
+    # P08 传统首批后为八个（6 perp + XQQQ/XAUT OKX 现货）。
     assert INSTRUMENT_IDS == (
         "btc-usdt-perp",
         "eth-usdt-perp",
@@ -198,6 +214,8 @@ def test_registry_covers_the_six_declared_instruments():
         "okb-usdt-perp",
         "sol-usdt-perp",
         "bnb-usdt-perp",
+        "xqqq-usdt",
+        "xaut-usdt",
     )
     assert INSTRUMENT_UNIVERSE.instrument_ids() == INSTRUMENT_IDS
 
@@ -216,8 +234,13 @@ def test_registration_identity_fields_are_complete(registration: InstrumentRegis
     ):
         value = getattr(registration, name)
         assert isinstance(value, str) and value.strip(), f"{name} must be non-blank"
-    assert registration.market.value == "crypto"
-    assert registration.product == "perp"
+    if registration.instrument_id in ("xqqq-usdt", "xaut-usdt"):
+        # P08 传统首批：OKX 现货身份。
+        assert registration.market.value == "traditional"
+        assert registration.product == "spot"
+    else:
+        assert registration.market.value == "crypto"
+        assert registration.product == "perp"
     assert registration.quote_currency == "USDT"
     assert registration.settle_currency == "USDT"
     assert registration.asset == registration.asset.upper()
@@ -235,8 +258,12 @@ def test_profile_ids_point_at_registered_views(registration: InstrumentRegistrat
     assert registration.profile_ids, "which views may open must be explicit"
     unknown = set(registration.profile_ids) - set(PROFILE_IDS)
     assert not unknown, f"unknown profile_ids {sorted(unknown)}"
-    # 所有首版 CRYPTO 标的都能开周/日/4h 三视图（能力差异体现在模块而非视图）。
-    assert set(registration.profile_ids) == {"crypto_weekly", "crypto_daily", "crypto_h4"}
+    if registration.market.value == "traditional":
+        # P08 传统首批只有周/日两视图（无 4h 假入口，G-U01）。
+        assert set(registration.profile_ids) == {"traditional_weekly", "traditional_daily"}
+    else:
+        # 所有首版 CRYPTO 标的都能开周/日/4h 三视图（能力差异体现在模块而非视图）。
+        assert set(registration.profile_ids) == {"crypto_weekly", "crypto_daily", "crypto_h4"}
 
 
 def test_missing_capability_entry_is_rejected():
@@ -725,15 +752,24 @@ def test_profile_lookup_is_still_asset_agnostic():
 def test_profile_applicability_maps_profiles_to_assets_in_the_universe_layer():
     payload = profile_applicability()
     crypto_assets = ["BTC", "ETH", "HYPE", "OKB", "SOL", "BNB"]
+    crypto_ids = [
+        "btc-usdt-perp",
+        "eth-usdt-perp",
+        "hype-usdt-perp",
+        "okb-usdt-perp",
+        "sol-usdt-perp",
+        "bnb-usdt-perp",
+    ]
     for profile_id in ("crypto_weekly", "crypto_daily", "crypto_h4"):
         entry = payload["by_profile"][profile_id]
         assert entry["assets"] == crypto_assets
-        assert entry["instrument_ids"] == list(INSTRUMENT_IDS)
-    # 传统视图在本轮能力登记表里没有任何标的：如实列空集，不静默丢弃。
-    assert payload["profiles_without_instruments"] == [
-        "traditional_weekly",
-        "traditional_daily",
-    ]
+        assert entry["instrument_ids"] == crypto_ids
+    # P08 传统视图：XQQQ/XAUT 已登记，不再是空集。
+    for profile_id in ("traditional_weekly", "traditional_daily"):
+        entry = payload["by_profile"][profile_id]
+        assert entry["assets"] == ["XQQQ", "XAUT"]
+        assert entry["instrument_ids"] == ["xqqq-usdt", "xaut-usdt"]
+    assert payload["profiles_without_instruments"] == []
     assert payload["contract_extension_pending"] is True
     assert payload["profile_asset_dimension"]["supported_by_contract"] is False
 

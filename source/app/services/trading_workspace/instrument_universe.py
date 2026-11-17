@@ -463,6 +463,25 @@ OBSERVED_ARCHIVE_COVERAGE: tuple[ObservedCoverage, ...] = (
         coinglass_leverage_rows=0,
         onchain_evidence_sources=(),
     ),
+    # P08 传统首批（2026-11-17 回填实测）：OKX 现货原生 K 线，无 CoinGlass/链上。
+    ObservedCoverage(
+        asset="XQQQ",
+        candles_4h=500,
+        candles_1d=125,
+        candles_1w=19,
+        matched_events=0,
+        coinglass_leverage_rows=0,
+        onchain_evidence_sources=(),
+    ),
+    ObservedCoverage(
+        asset="XAUT",
+        candles_4h=500,
+        candles_1d=500,
+        candles_1w=200,
+        matched_events=0,
+        coinglass_leverage_rows=0,
+        onchain_evidence_sources=(),
+    ),
 )
 
 _OBSERVED_BY_ASSET: dict[str, ObservedCoverage] = {
@@ -810,6 +829,8 @@ def _options_unavailable(*, reason: str, gap_code: str) -> CapabilityEntry:
 # ---------------------------------------------------------------------------
 
 _CRYPTO_PROFILES: tuple[str, ...] = ("crypto_weekly", "crypto_daily", "crypto_h4")
+#: C71/P08 传统视图（只有周/日，无 4h）。
+_TRADITIONAL_PROFILES: tuple[str, ...] = ("traditional_weekly", "traditional_daily")
 
 BTC_REGISTRATION = InstrumentRegistration(
     instrument_id="btc-usdt-perp",
@@ -1157,6 +1178,109 @@ BNB_REGISTRATION = InstrumentRegistration(
     profile_ids=_CRYPTO_PROFILES,
 )
 
+#: C71/P08 传统首批：XQQQ-USDT/XAUT-USDT（OKX 现货代币，7x24，不依赖 NYSE 日历）。
+#: 结构能力 READY（OKX history-candles 公开接口 + ResearchSeries XQQQ/XAUT 身份），
+#: 资金/链上/期权明确不可用（不对传统资产复用 Crypto 规则）。
+XQQQ_REGISTRATION = InstrumentRegistration(
+    instrument_id="xqqq-usdt",
+    asset="XQQQ",
+    market=Market.TRADITIONAL,
+    venue="OKX",
+    product="spot",
+    quote_currency="USDT",
+    settle_currency="USDT",
+    label="XQQQ USDT 现货（QQQ 代币）",
+    capabilities=(
+        _structure_entry(
+            gap_note=(
+                "OKX 现货 SPOT：volume 为基础币数量；quote_volume 未归档（沿用 OKX 契约口径）。"
+            )
+        ),
+        _flow_unavailable(),
+        CapabilityEntry(
+            capability=CAPABILITY_ONCHAIN,
+            status=STATUS_NOT_AVAILABLE,
+            asset_scope=ASSET_SCOPE_PER_ASSET,
+            evidence=(
+                _src(
+                    "app/services/trading_workspace/instrument_universe.py",
+                    "传统首批不接入链上指标（C71 范围外）",
+                ),
+            ),
+            gap_code="traditional_onchain_not_in_scope",
+            notes=("XQQQ 为股票指数代币，无链上含义；不得用 BTC/ETH 链上结论替代。",),
+        ),
+        _options_unavailable(
+            gap_code="no_option_market_integrated_for_asset",
+            reason="仓库内没有 XQQQ 期权链来源。",
+        ),
+        CapabilityEntry(
+            capability=CAPABILITY_EVENTS,
+            status=STATUS_PARTIAL,
+            evidence=(
+                _src(
+                    "app/services/market_events_feed.py",
+                    "instrument 匹配按 base_ccy 子串，XQQQ 关键字待显式登记",
+                ),
+                _audit("observed_archive_coverage", "XQQQ 事件关键字待登记"),
+            ),
+            gap_code="event_coverage_thin",
+            notes=("股票指数代币事件覆盖待补；不生成推测事件。",),
+        ),
+    ),
+    profile_ids=_TRADITIONAL_PROFILES,
+)
+
+XAUT_REGISTRATION = InstrumentRegistration(
+    instrument_id="xaut-usdt",
+    asset="XAUT",
+    market=Market.TRADITIONAL,
+    venue="OKX",
+    product="spot",
+    quote_currency="USDT",
+    settle_currency="USDT",
+    label="XAUT USDT 现货（黄金代币）",
+    capabilities=(
+        _structure_entry(
+            gap_note=(
+                "OKX 现货 SPOT：volume 为基础币数量；quote_volume 未归档（沿用 OKX 契约口径）。"
+            )
+        ),
+        _flow_unavailable(),
+        CapabilityEntry(
+            capability=CAPABILITY_ONCHAIN,
+            status=STATUS_NOT_AVAILABLE,
+            asset_scope=ASSET_SCOPE_PER_ASSET,
+            evidence=(
+                _src(
+                    "app/services/trading_workspace/instrument_universe.py",
+                    "传统首批不接入链上指标（C71 范围外）",
+                ),
+            ),
+            gap_code="traditional_onchain_not_in_scope",
+            notes=("XAUT 为黄金代币，其链上转账不等同于黄金供需；不得用 BTC 链上结论替代。",),
+        ),
+        _options_unavailable(
+            gap_code="no_option_market_integrated_for_asset",
+            reason="仓库内没有 XAUT 期权链来源。",
+        ),
+        CapabilityEntry(
+            capability=CAPABILITY_EVENTS,
+            status=STATUS_PARTIAL,
+            evidence=(
+                _src(
+                    "app/services/market_events_feed.py",
+                    "instrument 匹配按 base_ccy 子串，XAUT 关键字待显式登记",
+                ),
+                _audit("observed_archive_coverage", "XAUT 事件关键字待登记"),
+            ),
+            gap_code="event_coverage_thin",
+            notes=("黄金代币事件覆盖待补；不生成推测事件。",),
+        ),
+    ),
+    profile_ids=_TRADITIONAL_PROFILES,
+)
+
 #: 首版显式登记表（冻结顺序；新增标的必须同时补齐五能力依据）。
 BUILTIN_REGISTRATIONS: tuple[InstrumentRegistration, ...] = (
     BTC_REGISTRATION,
@@ -1165,6 +1289,8 @@ BUILTIN_REGISTRATIONS: tuple[InstrumentRegistration, ...] = (
     OKB_REGISTRATION,
     SOL_REGISTRATION,
     BNB_REGISTRATION,
+    XQQQ_REGISTRATION,
+    XAUT_REGISTRATION,
 )
 
 #: 全局登记表：查询入口默认使用它。未登记标的不会被推断出能力。

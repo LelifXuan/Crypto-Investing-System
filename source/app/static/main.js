@@ -54,6 +54,8 @@ const pageModules = {
   "trading-workspace": () => loadPageModule("./pages/trading_workspace/index.js"),
   // 同模块第二入口：市场由路径区分（/traditional），不复制页面模块。
   "trading-workspace-traditional": () => loadPageModule("./pages/trading_workspace/index.js"),
+  // P06：环境与事件合并页。
+  "market-context": () => loadPageModule("./pages/market_context/index.js"),
 };
 
 const PAGE_META = {

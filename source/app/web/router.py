@@ -36,6 +36,8 @@ PAGE_TITLES = {
     "ashare-etf": "A股ETF",
     "btc-derivatives": "BTC 衍生品市场",
     "ai-strategy": "机会扫描",
+    # P06：环境与事件合并页（监控总览/宏观日历/市场事件引用相关摘要）。
+    "market-context": "环境与事件",
 }
 
 
@@ -156,3 +158,13 @@ async def crypto_workspace_page(request: Request):
 @web_router.get("/traditional")
 async def traditional_workspace_page(request: Request):
     return render_page(request, "交易工作区", "trading-workspace")
+
+
+# P06：环境与事件合并页（监控总览/宏观日历/市场事件引用相关摘要，工作区引用）。
+@web_router.get("/context")
+async def market_context_page(request: Request):
+    return render_page(
+        request,
+        PAGE_TITLES["market-context"],
+        "market-context",
+    )

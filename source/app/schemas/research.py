@@ -39,7 +39,8 @@ class ResearchSeries(ResearchModel):
     # C71/D1 受约束方案A：provider 为显式登记的真实来源，默认 okx 保持旧调用兼容。
     # 新增来源必须同步：assembly 显式传参 + 缓存/发布身份隔离 + 历史装配版本隔离。
     provider: Literal["okx", "gateio"] = "okx"
-    asset: Literal["BTC", "ETH", "HYPE", "OKB"]
+    # C71/P08 传统首批：XQQQ（QQQ 代币现货）/XAUT（黄金代币现货），OKX 现货 SPOT。
+    asset: Literal["BTC", "ETH", "HYPE", "OKB", "XQQQ", "XAUT"]
     quote: Literal["USDT"] = "USDT"
     product: Literal["SPOT", "SWAP"] = "SPOT"
     timeframe: Literal["4h", "1d"]

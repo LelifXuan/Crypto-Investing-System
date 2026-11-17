@@ -139,7 +139,8 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # OKX 与 Gate 同资产禁共享缓存/发布/机会/原文身份（由调用方按 series.key 隔离，
 # key 首段即 provider）。Gate 历史装配版本见 HISTORY_ASSEMBLY_VERSIONS。
 RESEARCH_SERIES_PROVIDERS: tuple[str, ...] = ("okx", "gateio")
-RESEARCH_SERIES_ASSETS: tuple[str, ...] = ("BTC", "ETH", "HYPE", "OKB")
+# C71/P08 传统首批：XQQQ/XAUT（OKX 现货 SPOT）。合约/永续仍仅四币（G-D01）。
+RESEARCH_SERIES_ASSETS: tuple[str, ...] = ("BTC", "ETH", "HYPE", "OKB", "XQQQ", "XAUT")
 RESEARCH_SERIES_QUOTES: tuple[str, ...] = ("USDT",)
 RESEARCH_SERIES_TIMEFRAMES: tuple[str, ...] = ("4h", "1d")
 

@@ -61,6 +61,8 @@ PAGE_ROUTES = {
     # 目前登记主入口 /crypto；traditional 由 P05.4 双入口用例单独覆盖。
     "trading-workspace": "/crypto",
     "trading-workspace-traditional": "/traditional",
+    # P06：环境与事件合并页。
+    "market-context": "/context",
 }
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
@@ -80,6 +82,8 @@ SPA_NAV_PAGES = {
     "btc-derivatives",
     "ai-strategy",
     "gold-allocation",
+    # P06：环境与事件合并页有侧栏入口，纳入 SPA 切换。
+    "market-context",
 }
 
 # 等待 #page-root 出现真实内容时,要找的特征 selector
@@ -88,6 +92,8 @@ SPA_NAV_PAGES = {
 REAL_CONTENT_SELECTORS = {
     "trading-workspace": [".tws-root", "[data-region='chart']"],
     "trading-workspace-traditional": [".tws-root", "[data-region='chart']"],
+    # P06：环境与事件页真实内容标记。
+    "market-context": [".mc-root", ".mc-group"],
     "research-workbench": [".research-workbench", ".research-matrix"],
     "monitoring-overview": [".macro-home-groups", ".monitoring-summary-surface"],
     "market-analysis": [".analysis-hero-grid", ".analysis-chart-grid"],
