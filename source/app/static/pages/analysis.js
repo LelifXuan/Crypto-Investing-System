@@ -1420,7 +1420,7 @@ async function publishAnalysisBundle(bundle, token) {
         analysis.macdValues.signal.at(-1) ?? null,
         analysis.macdValues.hist.at(-2) ?? null,
       )
-      : "MACD 基本不可用数据";
+      : "MACD 暂无可用数据";
     const adxValue = analysis.adxValues.adxValues.at(-1) ?? null;
     const plusDiValue = analysis.adxValues.plusDi.at(-1) ?? null;
     const minusDiValue = analysis.adxValues.minusDi.at(-1) ?? null;
@@ -1628,31 +1628,26 @@ async function publishAnalysisBundle(bundle, token) {
         axisProfile: "volume",
         data: { labels, datasets: [barDataset("成交量", analysis.volumes, "rgba(184,146,74,0.7)")] },
       }],
-      // 2026-11-16（审查 P1-1）：MACD 全部不可判别（全平盘归零后恒为 0）时
-      // 与 RSI 同款不出图——避免 2.0e-10 量级的贴零刻度被当成有效读数。
-      ...(macdHasSignal(analysis.macdValues) ? [[
-        "analysis-macd", document.getElementById("analysis-macd-chart"), {
-          type: "bar",
-          axisProfile: "centeredZero",
-          data: {
-            labels,
-            datasets: [
-              barDataset("柱状图", analysis.macdValues.hist, analysis.macdValues.hist.map((value) => value >= 0 ? "rgba(124,155,138,0.55)" : "rgba(194,114,90,0.55)")),
-              lineDataset("MACD", analysis.macdValues.line, getSeriesColor("MACD"), { borderWidth: 2.0 }),
-              lineDataset("信号线", analysis.macdValues.signal, getSeriesColor("信号线"), { borderDash: [7, 4], borderWidth: 1.8 }),
-            ],
-          },
+      // 2026-11-17（回归修复）：恢复无条件挂载。空态由既有 mountChart 的 hasData
+      // 判定统一处理（追加 .analysis-chart-empty + 隐藏刻度 + 清空 annotation）。
+      // 此前用条件挂载跳过整张图，反而让该机制无从执行，破坏既有浏览器契约。
+      ["analysis-macd", document.getElementById("analysis-macd-chart"), {
+        type: "bar",
+        axisProfile: "centeredZero",
+        data: {
+          labels,
+          datasets: [
+            barDataset("柱状图", analysis.macdValues.hist, analysis.macdValues.hist.map((value) => value >= 0 ? "rgba(124,155,138,0.55)" : "rgba(194,114,90,0.55)")),
+            lineDataset("MACD", analysis.macdValues.line, getSeriesColor("MACD"), { borderWidth: 2.0 }),
+            lineDataset("信号线", analysis.macdValues.signal, getSeriesColor("信号线"), { borderDash: [7, 4], borderWidth: 1.8 }),
+          ],
         },
-      ]] : []),
+      }],
     ], token);
-    // 2026-11-16（审查 P1-1）：MACD 无判别力时不挂图，但画布不能留白——
-    // 在 wrap 内给出与 RSI 同款的明确空态文案。
-    if (!macdHasSignal(analysis.macdValues)) {
-      const macdWrap = document.querySelector("#analysis-macd-chart")?.closest(".chart-wrap");
-      if (macdWrap) {
-        macdWrap.innerHTML = '<div class="empty-state">MACD 基本不可用数据</div>';
-      }
-    }
+    // 2026-11-17（回归修复）：删除此前用 innerHTML 覆盖 chart-wrap 的做法。
+    // 既有机制已完整处理 MACD 空态——mountChart 的 hasData 判定会追加
+    // .analysis-chart-empty（文案「MACD 暂无可用数据」）并隐藏刻度、清空 annotation。
+    // 用 innerHTML 覆盖会摧毁该结构与 canvas，导致 .analysis-chart-empty 消失。
     if (!isRunActive(token)) return { status: "aborted" };
     // Only degraded reads announce themselves. A healthy load renders no
     // banner at all: the charts, the mark price and the regime badge below

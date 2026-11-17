@@ -32,13 +32,25 @@ def test_macd_noise_tolerance_is_versioned_and_relative():
     assert "scale * MACD_NOISE_RELATIVE_TOLERANCE" in js
 
 
-def test_macd_has_signal_gate_before_mount():
+def test_macd_noise_is_zeroed_so_existing_empty_state_takes_over():
+    """修复方式必须是「归零残差 + 既有空态机制」，不是自己接管渲染。
+
+    2026-11-17 回归教训：先前用条件挂载（macdHasSignal ? [...] : []）+ innerHTML
+    覆盖 wrap 来「自己实现空态」，结果跳过了 mountChart 的 hasData 判定，
+    破坏既有浏览器契约（.analysis-chart-empty 消失、canvas 被摧毁）。
+    正确做法：只把不可判别残差归零，空态仍由既有机制产出。
+    """
     js = _read()
-    assert "function macdHasSignal" in js
-    # 挂载点必须有条件守卫，而不是无条件渲染
-    assert "macdHasSignal(analysis.macdValues) ?" in js
-    # 无信号时必须显示空态文案，而不是留白
-    assert "MACD 基本不可用数据" in js
+    # 噪声归零仍在
+    assert "denyIndistinguishable" in js
+    assert "scale * MACD_NOISE_RELATIVE_TOLERANCE" in js
+    # 不得再用条件挂载跳过整张图
+    assert "macdHasSignal(analysis.macdValues) ?" not in js
+    # 不得用 innerHTML 覆盖 chart-wrap（会摧毁既有空态结构与 canvas）
+    assert "macdWrap.innerHTML" not in js
+    # 既有空态机制必须在位
+    assert 'notice.className = "analysis-chart-empty"' in js
+    assert "MACD 暂无可用数据" in js
 
 
 def test_macd_summary_degrades_with_chart():
@@ -47,15 +59,19 @@ def test_macd_summary_degrades_with_chart():
     start = js.index("const macdText")
     block = js[start : start + 500]
     assert "macdHasSignal(analysis.macdValues)" in block
-    assert "MACD 基本不可用数据" in block
+    assert "MACD 暂无可用数据" in block
 
 
-def test_macd_mount_uses_spread_guard():
-    """确认 MACD 图配置被条件展开包裹（避免回归成无条件数组项）。"""
+def test_macd_mount_stays_unconditional():
+    """MACD 图必须始终挂载——空态由既有 hasData 判定产出。
+
+    若改成条件挂载，mountChart 不会运行，.analysis-chart-empty 就永远不会出现，
+    analyze 页既有的空态契约（tests/test_analysis_closed_browser.py）随之失败。
+    """
     js = _read()
-    start = js.index("macdHasSignal(analysis.macdValues) ?")
-    block = js[start : start + 200]
-    assert "[[" in block and "]] : [])" in js[start : start + 1200]
+    start = js.index('["analysis-macd", document.getElementById("analysis-macd-chart"), {')
+    block = js[start : start + 400]
+    assert "type:" in block.replace(" ", "") or 'type: "bar"' in block or "bar" in block
 
 
 @pytest.mark.skipif(NODE is None, reason="node not available")
