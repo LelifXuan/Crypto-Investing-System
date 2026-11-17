@@ -782,7 +782,7 @@ def _flow_unavailable() -> CapabilityEntry:
     )
 
 
-def _options_unavailable(*, asset: str, reason: str, gap_code: str) -> CapabilityEntry:
+def _options_unavailable(*, reason: str, gap_code: str) -> CapabilityEntry:
     return CapabilityEntry(
         capability=CAPABILITY_OPTIONS,
         status=STATUS_NOT_AVAILABLE,
@@ -795,7 +795,10 @@ def _options_unavailable(*, asset: str, reason: str, gap_code: str) -> Capabilit
                 "app/services/trading_workspace/options_context.py",
                 "派生层对 underlying 是通用参数，但没有该资产的链来源",
             ),
-            _test("tests/test_btc_deribit_inputs.py", "非 BTC 合约被拒绝"),
+            _test(
+                "tests/test_btc_deribit_inputs.py",
+                "deribit_oi_unit 拒绝非 BTC 计价/结算合约（BTC_USDC-27NOV26 等）",
+            ),
         ),
         gap_code=gap_code,
         notes=(reason,),
@@ -913,7 +916,6 @@ ETH_REGISTRATION = InstrumentRegistration(
             ),
         ),
         _options_unavailable(
-            asset="ETH",
             gap_code="deribit_eth_option_adapter_absent",
             reason=(
                 "期权链适配器把 currency/base_currency 限定为 BTC/USD；仓库内没有 ETH 期权"
@@ -970,7 +972,6 @@ HYPE_REGISTRATION = InstrumentRegistration(
             ),
         ),
         _options_unavailable(
-            asset="HYPE",
             gap_code="no_option_market_integrated_for_asset",
             reason="仓库内没有 HYPE 期权链来源；只有 OKX 现货/永续，不假设存在期权市场。",
         ),
@@ -1023,7 +1024,6 @@ OKB_REGISTRATION = InstrumentRegistration(
             ),
         ),
         _options_unavailable(
-            asset="OKB",
             gap_code="no_option_market_integrated_for_asset",
             reason="仓库内没有 OKB 期权链来源。",
         ),
@@ -1079,7 +1079,6 @@ SOL_REGISTRATION = InstrumentRegistration(
             notes=("仓库内没有 SOL 链上来源；不得用 BTC/ETH 的持币成本或质押结论替代。",),
         ),
         _options_unavailable(
-            asset="SOL",
             gap_code="no_option_market_integrated_for_asset",
             reason="仓库内没有 SOL 期权链来源。",
         ),
@@ -1134,7 +1133,6 @@ BNB_REGISTRATION = InstrumentRegistration(
             ),
         ),
         _options_unavailable(
-            asset="BNB",
             gap_code="no_option_market_integrated_for_asset",
             reason="仓库内没有 BNB 期权链来源。",
         ),
