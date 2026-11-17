@@ -1334,7 +1334,14 @@ class WorkspaceRefreshService:
         except WriteContention as exc:
             await self._fail_quietly(job_id, FailureCode.WRITE_CONTENTION, str(exc))
         except Exception as exc:  # noqa: BLE001 — 任务失败必须落到回执，不能悬空
-            await self._fail_quietly(job_id, FailureCode.INTERNAL_ERROR, str(exc))
+            # 装配层业务拒绝（缺身份/不可核验接收时刻/混源/无行情）：透出稳定
+            # reason code，前端按缺口渲染，不冒充内部错误。
+            from app.services.trading_workspace.history_assembly import HistoryAssemblyError
+
+            if isinstance(exc, HistoryAssemblyError):
+                await self._fail_quietly(job_id, exc.code, exc.detail or exc.code)
+            else:
+                await self._fail_quietly(job_id, FailureCode.INTERNAL_ERROR, str(exc))
 
     async def _fail_quietly(
         self,
@@ -1525,8 +1532,13 @@ class WorkspaceRefreshService:
         )
 
     async def served_view(self, view_key: str) -> ServedWorkspaceView:
-        """无任务上下文地读取当前已发布视图（例如页面直接 GET）。"""
+        """无任务上下文地读取当前已发布视图（例如页面直接 GET）。
+
+        缺表/空库属冷缺失（MISSING），不抛 500：验证精简库与首启实例
+        可能尚未建 publication 表。
+        """
         try:
+            await self.store.ensure_schema()
             record = await self.store.read_published(view_key)
         except PublicationIntegrityError as exc:
             return ServedWorkspaceView(
@@ -1538,6 +1550,17 @@ class WorkspaceRefreshService:
                 served_from="none",
                 error_code=FailureCode.CACHE_CORRUPT.value,
                 error=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 — 缺表/空库按冷缺失处理
+            return ServedWorkspaceView(
+                view_key=view_key,
+                market=None,
+                snapshot_id=None,
+                published_at=None,
+                system_state=SystemState.MISSING,
+                served_from="none",
+                error_code=FailureCode.CACHE_COLD.value,
+                error=f"no published version for this scope ({type(exc).__name__})",
             )
         if record is None:
             return ServedWorkspaceView(

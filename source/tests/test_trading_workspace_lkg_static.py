@@ -145,15 +145,16 @@ def test_lkg_banner_exists_and_names_shown_identity(view_src: str, css_src: str)
 
 
 def test_fixture_fallback_disabled_when_real_lkg_exists(index_src: str):
-    """已展示真实结果时不得用示例合同顶替它（G-S03 错误回执成功化 0）。
+    """C71：正式页禁止回退 fixture（G-S03 错误回执成功化 0）。
 
-    例外必须显式：已展示的若本来就是示例（degraded），换标的仍需拿到示例结构，
-    否则示例模式一换选择就永久停在旧示例，页面等同于坏了。
+    生产取数路径不得引用 fixture 常量、不得有 fallbackToFixture；
+    失败直接抛出，由 gate 保留 LKG 并标注 stale，纯冷缺失渲染缺口。
     """
-    assert "allowFixtureFallback = true" in index_src
-    assert "allowFixtureFallback: !gate.state.hasPayload || degraded" in index_src
-    assert "if (!allowFixtureFallback) throw error;" in index_src
-    assert "if (!allowFixtureFallback) {" in index_src
+    assert "allowFixtureFallback" not in index_src
+    assert "fallbackToFixture" not in index_src
+    loader_block = index_src[index_src.index("export async function loadWorkspacePayload") :]
+    loader_block = loader_block[: loader_block.index("\n}\n") + 3]
+    assert "DEFAULT_CONTRACT_URL" not in loader_block
 
 
 def test_degraded_flag_is_orthogonal_to_phase(view_src: str):

@@ -5,13 +5,15 @@
  * - 渲染与 URL 状态纯函数全部在 view.js（可被 Node 直接校验）；
  * - 本文件只做 DOM 装配、取数生命周期、LKG 状态机与历史记录接线。
  *
- * 取数接线：
- * - 渲染输入是 trading-workspace-contract-v1 的 payload。冷启动先读
- *   WORKSPACE_API_PATH；接口未就绪时回落 DEFAULT_CONTRACT_URL 的合同 fixture
- *   （与 tests/fixtures/trading_workspace/contract_v1_normal.json 同源），
- *   并**在页面上明说这是结构示例**，不把示例当行情。
- * - 已有 LKG（last-known-good）时不再回落示例：真实请求失败必须保留上一份
- *   成功结果并标注旧（G-S03「已有可核验 LKG 保留 100%」「错误回执成功化 0」）。
+ * 取数接线（C71 发布读模型）：
+ * - 渲染输入是 trading-workspace-contract-v1 的 payload，只读真实
+ *   WORKSPACE_API_PATH（已发布快照只读 GET）。正式页禁止回退 fixture：
+ *   能力未就绪/API 失败时抛缺口错误，由 gate 保留 LKG 并标注 stale，
+ *   纯冷缺失渲染缺口与恢复动作（轮询后台刷新任务回执）。
+ * - DEFAULT_CONTRACT_URL 仅保留为离线合同形状参考（静态测试/文档），
+ *   生产取数路径不再调用。
+ * - 后台任务回执（availability=refreshing + job_id）由 view 层渲染为
+ *   「正在生成」缺口，自动轮询 /refresh-jobs（AbortController 随页取消）。
  *
  * 生命周期（G-U04 / G-P03）：
  * - renderPage 立即渲染稳定四区骨架（loading phase），mount() 发起取数；
@@ -215,12 +217,12 @@ export function createWorkspaceRequestGate() {
 }
 
 /**
- * 取合同 payload。真实 API 失败时**降级到 fixture 并标注来源**，
- * 让页面仍可展示结构而不是空白（AGENTS「永远保留缓存降级路径」）。
+ * 取合同 payload。只读真实 API（C71：正式页禁止回退 fixture）。
  * 失败抛出带 code 的错误：network / http / payload，不携带内部 URL 或异常栈。
+ * 纯冷缺失由调用方按缺口渲染（LKG 由 gate 保留，见 fail() 不清空 payload）。
  */
 export async function loadContractPayload({ url, signal, apiUrl } = {}) {
-  const target = url || apiUrl || DEFAULT_CONTRACT_URL;
+  const target = apiUrl || url || WORKSPACE_API_PATH;
   let response;
   try {
     response = await fetch(target, { signal, cache: "no-store" });
@@ -245,16 +247,14 @@ export async function loadContractPayload({ url, signal, apiUrl } = {}) {
     failure.code = "payload";
     throw failure;
   }
-  payload.__source = url ? "fixture" : "api";
+  payload.__source = "api";
   return payload;
 }
 
 /**
- * 先读真实 API；失败（含 409 未接入/无行情）降级到 fixture 并保留降级原因。
- * 返回 { payload, degraded, reason }——降级不静默，调用方必须展示。
- *
- * `allowFixtureFallback=false`（已有 LKG 的刷新路径）：失败直接抛出，
- * 由调用方保留旧结果并标注 stale；不得用示例合同顶替可核验结果（G-S03）。
+ * 只读真实 API（C71：正式页能力缺失/API 失败禁止回退 fixture）。
+ * 返回 { payload, degraded: false }；失败直接抛出，由调用方按 LKG/缺口渲染：
+ * 有 LKG 保留旧结果并标注 stale，纯冷缺失显示缺口与恢复动作。
  */
 export const WORKSPACE_VERSIONS_PATH = "/api/v1/trading-workspace/versions";
 
@@ -292,39 +292,20 @@ export async function loadWorkspacePayload({
   product,
   signal,
   capabilities,
-  allowFixtureFallback = true,
 } = {}) {
   const market = String(pathname || "").includes("traditional") ? "traditional" : "crypto";
-  const fallbackToFixture = async (reason) => {
-    const payload = await loadContractPayload({ signal });
-    return { payload, degraded: true, reason };
-  };
-  // 能力未就绪时不发机会请求：直接降级并给出明确原因。
+  // 能力未就绪时不发机会请求：直接抛缺口错误，由调用方渲染缺口与恢复动作。
+  // C71：不得降级到 fixture 示例。
   if (!capabilityReady(capabilities, market, horizon)) {
     const branch = capabilities ? capabilities[market] : null;
     const reason = (branch && branch.reason) || "workspace_capability_unavailable";
-    if (!allowFixtureFallback) {
-      const failure = new Error("workspace capability unavailable");
-      failure.code = reason;
-      throw failure;
-    }
-    return fallbackToFixture(reason);
+    const failure = new Error("workspace capability unavailable");
+    failure.code = reason;
+    throw failure;
   }
   const apiUrl = buildWorkspaceApiUrl({ pathname, horizon, instrument, product });
-  try {
-    const payload = await loadContractPayload({ apiUrl, signal });
-    return { payload, degraded: false, reason: null };
-  } catch (error) {
-    if (error && error.name === "AbortError") throw error;
-    const reason = error && error.code ? error.code : "unknown";
-    if (!allowFixtureFallback) throw error;
-    try {
-      return await fallbackToFixture(reason);
-    } catch (fallbackError) {
-      if (fallbackError && fallbackError.name === "AbortError") throw fallbackError;
-      throw error;
-    }
-  }
+  const payload = await loadContractPayload({ apiUrl, signal });
+  return { payload, degraded: false, reason: null };
 }
 
 function readUrlState() {
@@ -501,11 +482,8 @@ export async function renderPage({ commands } = {}) {
         product: urlState.product,
         signal,
         capabilities,
-        // LKG 保护规则：已展示**真实**结果时，失败必须保留它，不得用示例合同
-        // 顶替可核验结果（G-S03「错误回执成功化 0」）。但若已展示的本身就是
-        // 示例数据（接口未接入），再切标的仍应拿到示例结构 —— 否则示例模式
-        // 一换标的就永久停在旧示例，页面等于坏了。
-        allowFixtureFallback: !gate.state.hasPayload || degraded,
+        // C71：失败直接抛出，由 gate.fail 记录原因并保留 LKG；
+        // 不得用示例合同顶替可核验结果，也不得用旧示例冒充真实行情。
       });
       if (!gate.isCurrent(ticket)) return false;
       const mismatch = workspaceIdentityMismatch(loaded.payload, {

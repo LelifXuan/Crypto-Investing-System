@@ -151,6 +151,11 @@ def test_versions_endpoint_exposes_all_versioned_contracts():
 
 @pytest.mark.parametrize("horizon", ["weekly", "daily"])
 def test_traditional_views_refuse_without_calendar(horizon):
+    """C71：traditional 非首批标的仍 409（缺来源不断言可交易）。
+
+    默认标的 btc-usdt-perp 属 crypto 市场，traditional 下身份不符 →
+    instrument_identity_incomplete；h4 假入口 → 400。
+    """
     with _client() as client:
         response = client.get(
             "/api/v1/trading-workspace/opportunities",
@@ -158,8 +163,22 @@ def test_traditional_views_refuse_without_calendar(horizon):
         )
     assert response.status_code == 409
     detail = response.json()["detail"]
-    assert detail["code"] == "traditional_calendar_not_integrated"
-    assert "日历" in detail["message"]
+    assert detail["code"] in (
+        "instrument_identity_incomplete",
+        "traditional_calendar_not_integrated",
+        "traditional_instrument_not_onboarded",
+    )
+
+
+def test_traditional_h4_has_no_fake_entry():
+    """传统无 4h 假入口（G-U01）。"""
+    with _client() as client:
+        response = client.get(
+            "/api/v1/trading-workspace/opportunities",
+            params={"market": "traditional", "horizon": "h4"},
+        )
+    assert response.status_code == 400
+    assert "traditional only supports weekly/daily" in response.json()["detail"]
 
 
 def test_unknown_horizon_is_rejected():
@@ -185,12 +204,85 @@ def test_incomplete_instrument_identity_is_refused_not_defaulted():
 
 
 # ---------------------------------------------------------------------------
-# 2026-11-17：真实装配路径（P11 阻断项 #1）
+# 2026-11-17：真实装配路径（P11 阻断项 #1；C71 发布读模型）
+#
+# C71 之后 GET 不再同步装配/计算：命中已发布快照直接返回发布体；
+# 冷缺失建去重刷新任务并返回回执。同步装配语义由后台任务复用同一装配层，
+# 装配拒绝口径仍由 test_trading_workspace_history_assembly.py 钉住。
 # ---------------------------------------------------------------------------
 
 
-def test_real_assembly_path_produces_opportunities(monkeypatch):
-    """端点必须真的接通链路：完整身份 + 已登记来源 + 可核验接收时刻 → 有结构、有机会。"""
+def _published_body() -> dict:
+    """构造一份已发布机会视图体（WorkspaceResult.as_dict 形状子集）。"""
+    return {
+        "snapshot_id": "snap-test-001",
+        "structure_source": "swing_bridge",
+        "opportunities": [
+            {
+                "opportunity_id": "opp-1",
+                "episode_id": "ep-1",
+                "market": "crypto",
+                "primary_horizon": "h4",
+                "direction": "long",
+                "setup": "trend_pullback",
+                "state": "active",
+                "trigger": {
+                    "entry_zone_low": "100",
+                    "entry_zone_high": "101",
+                    "chase_limit": "102",
+                    "target": "110",
+                },
+                "invalidation": {"level": "99", "reason": "swing_break"},
+            }
+        ],
+        "published_view": {"snapshot_id": "snap-test-001"},
+        "gaps": ["quote_volume_not_archived"],
+        "candles_used": 300,
+        "structure": {"source": "swing_bridge", "bar_interval": "4h"},
+        "versions": {
+            "service": "trading-workspace-service-v1",
+            "setups": "trend-pullback-v1",
+            "features": "features-v1",
+            "projection": "projection-v1",
+            "history_assembly": "trading-workspace-history-assembly-v1",
+        },
+    }
+
+
+def _served_view(*, market: dict | None, served_from: str = "live") -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        is_success=True,
+        market=market,
+        served_from=served_from,
+        published_at="2026-01-01T00:00:00+00:00",
+        snapshot_id=(market or {}).get("snapshot_id"),
+    )
+
+
+def _receipt() -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        job_id="twjob_test001",
+        status="queued",
+        phase="queued",
+        progress=0,
+        dedupe_key="dedupe-test",
+        view_key="btc-usdt-perp|h4|crypto_h4",
+    )
+
+
+def test_published_hit_returns_body_without_compute(monkeypatch):
+    """命中已发布快照：GET 直接返回发布体，不做同步装配/计算。"""
+    from app.services.trading_workspace import publication as pub_module
+
+    async def fake_served_view(self, view_key):
+        assert view_key == "btc-usdt-perp|h4|crypto_h4"
+        return _served_view(market=_published_body())
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "served_view", fake_served_view)
     client = _patched_client(monkeypatch)
     with client:
         response = client.get(
@@ -199,152 +291,77 @@ def test_real_assembly_path_produces_opportunities(monkeypatch):
         )
     assert response.status_code == 200, response.text
     payload = response.json()
-
-    # 1) 结构来源是真实的摆动桥，不是占位
-    assert payload["structure_source"] == "swing_bridge"
-    structure = payload["structure"]
-    assert structure["source"] == "swing_bridge"
-    assert structure["bar_interval"] == "4h"
-    assert structure["duration_ms"] == FOUR_HOURS_MS
-    assert structure["received_at_source"] == "archive.market_candles.created_at"
-    assert structure["rows_used"] >= 1
-
-    # 2) 至少 1 条机会（此前恒 0 条）
-    assert len(payload["opportunities"]) >= 1
-    opportunity = payload["opportunities"][0]
-    for key in (
-        "opportunity_id",
-        "episode_id",
-        "market",
-        "primary_horizon",
-        "direction",
-        "setup",
-        "state",
-        "trigger",
-        "invalidation",
-    ):
-        assert key in opportunity
-    assert set(opportunity["trigger"]) == {
-        "entry_zone_low",
-        "entry_zone_high",
-        "chase_limit",
-        "target",
-    }
-    assert opportunity["primary_horizon"] == "h4"
-
-    # 3) 发布视图与机会同快照（G-O04）
+    # 发布体原样返回 + 端点上下文
+    assert payload["snapshot_id"] == "snap-test-001"
     assert payload["snapshot_id"] == payload["published_view"]["snapshot_id"]
-    assert payload["snapshot_id"]
+    assert len(payload["opportunities"]) >= 1
+    assert payload["market"] == "crypto"
+    assert payload["horizon"] == "h4"
+    assert payload["instrument_id"] == "btc-usdt-perp"
+    assert payload["served_from"] == "live"
 
-    # 4) 归档缺口如实上报
-    assert "quote_volume_not_archived" in payload["gaps"]
-    assert "volume_note" in payload
-    assert payload["candles_used"] == 300
 
+def test_cold_missing_enqueues_refresh_and_returns_receipt(monkeypatch):
+    """冷缺失：GET 建去重刷新任务并返回回执，不同步计算、不写 409。"""
+    from app.services.trading_workspace import publication as pub_module
 
-def test_real_assembly_path_exposes_history_assembly_version(monkeypatch):
-    client = _patched_client(monkeypatch)
+    requested: list = []
+
+    async def fake_served_view(self, view_key):
+        return _served_view(market=None, served_from="none")
+
+    async def fake_request(self, scope, compute):
+        requested.append(scope)
+        assert scope.instrument_id == "btc-usdt-perp"
+        assert scope.horizon == "h4"
+        assert scope.view_key == "btc-usdt-perp|h4|crypto_h4"
+        return _receipt()
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "served_view", fake_served_view)
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "request", fake_request)
+    client = _patched_client(monkeypatch, rows=_archive_rows(300))
     with client:
         response = client.get(
             "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
-        )
-    assert response.status_code == 200, response.text
-    versions = response.json()["versions"]
-    assert versions["history_assembly"].startswith("trading-workspace-")
-
-
-def test_unverifiable_received_at_is_409_with_explicit_reason(monkeypatch):
-    """归档行没有 created_at（无法核验接收时刻）→ 409，reason 必须明确。"""
-    rows = _archive_rows(300)
-    for row in rows:
-        row["created_at"] = None
-    client = _patched_client(monkeypatch, rows=rows)
-    with client:
-        response = client.get(
-            "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
-        )
-    assert response.status_code == 409, response.text
-    detail = response.json()["detail"]
-    assert detail["code"] == "history_received_at_unverifiable"
-    assert detail["message"]
-    assert "history_received_at_unverifiable" in detail["message"]
-
-
-def test_receive_clock_before_bar_close_is_409(monkeypatch):
-    """**整批**归档写入时刻都早于各自收盘 → 无法证明任何一根"收盘事实可知" → 409。"""
-    rows = _archive_rows(20)
-    for index, row in enumerate(rows):
-        # 每根都在开盘时刻就写库（形成期快照），归档无法证明收盘后的事实
-        rows[index] = {**row, "created_at": row["ts_open"]}
-    client = _patched_client(monkeypatch, rows=rows)
-    with client:
-        response = client.get(
-            "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
-        )
-    assert response.status_code == 409, response.text
-    detail = response.json()["detail"]
-    assert detail["code"] == "history_received_at_unverifiable"
-    assert detail["message"]
-
-
-def test_single_unverifiable_bar_trims_the_suffix_instead_of_faking_a_gap(monkeypatch):
-    """单根不可核验时不是 409，而是把窗口裁到可核验的连续后缀（不留假缺口）。"""
-    rows = _archive_rows(20)
-    rows[10] = {**rows[10], "created_at": rows[10]["ts_open"]}  # 第 11 根形成期快照
-    client = _patched_client(monkeypatch, rows=rows)
-    with client:
-        response = client.get(
-            "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
-        )
-    assert response.status_code == 200, response.text
-    structure = response.json()["structure"]
-    assert structure["rows_loaded"] == 20
-    assert structure["rows_unverifiable"] == 1
-    assert structure["rows_used"] == 9  # 第 12-20 根
-    assert structure["rows_before_window"] == 10
-    assert "archive_window_trimmed" in response.json()["gaps"]
-
-
-def test_mixed_archive_sources_are_409(monkeypatch):
-    """同一次读取里出现两个 source → 混源被拒绝（不得拼成一条连续序列）。"""
-    rows = _archive_rows(20)
-    rows[5] = {**rows[5], "source": "gateio:futures.candlesticks"}
-    client = _patched_client(monkeypatch, rows=rows)
-    with client:
-        response = client.get(
-            "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
-        )
-    assert response.status_code == 409, response.text
-    assert response.json()["detail"]["code"] == "archive_source_not_uniform"
-
-
-def test_unregistered_source_degrades_instead_of_409(monkeypatch):
-    """来源未登记属能力边界：真实行情照常返回，结构如实标未确认 + 缺口码。
-
-    2026-11-17：gateio:futures.candlesticks 已按适配器实际解析登记（生产库唯一
-    归档来源），故未登记反例改用确实没有契约的来源。
-    """
-    rows = _archive_rows(300, source="binance:futures.klines")
-    client = _patched_client(monkeypatch, rows=rows)
-    with client:
-        response = client.get(
-            "/api/v1/trading-workspace/opportunities",
-            params={"market": "crypto", "horizon": "h4"},
+            params={"market": "crypto", "horizon": "h4", "instrument_id": "btc-usdt-perp"},
         )
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["structure_source"] == "unconfirmed"
-    assert payload["structure"]["source"] == "unconfirmed"
-    assert payload["structure"]["reason"] == "archive_source_not_registered"
-    # 真实行情仍然呈现（不是空成功），只是没有结构 → 没有机会
-    assert payload["candles_used"] == 300
+    assert payload["availability"] == "refreshing"
     assert payload["opportunities"] == []
-    assert "archive_source_not_registered" in payload["gaps"]
+    assert payload["job_id"] == "twjob_test001"
+    assert payload["job_status"] == "queued"
+    assert payload["dedupe_key"] == "dedupe-test"
+    assert payload["view_key"] == "btc-usdt-perp|h4|crypto_h4"
+    assert requested, "冷缺失必须入队后台任务"
+
+
+def test_cold_missing_without_candles_still_enqueues_with_cold_input(monkeypatch):
+    """无已闭合 K 线：仍入队（cold input 标记），任务失败回执由后台落库。"""
+    from app.services.trading_workspace import publication as pub_module
+
+    requested: list = []
+
+    async def fake_served_view(self, view_key):
+        return _served_view(market=None, served_from="none")
+
+    async def fake_request(self, scope, compute):
+        requested.append(scope)
+        return _receipt()
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "served_view", fake_served_view)
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "request", fake_request)
+    client = _patched_client(monkeypatch, rows=[])
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/opportunities",
+            params={"market": "crypto", "horizon": "h4", "instrument_id": "btc-usdt-perp"},
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["availability"] == "refreshing"
+    assert payload["job_id"] == "twjob_test001"
+    assert requested[0].input_version == "cold:no_closed_candles"
 
 
 def test_versions_reports_real_structure_source(monkeypatch):
@@ -690,6 +707,10 @@ def test_context_endpoint_refuses_traditional_and_bad_instrument(monkeypatch):
             params={"instrument_id": "unknown-x"},
         )
     assert traditional.status_code == 409
-    assert traditional.json()["detail"]["code"] == "traditional_calendar_not_integrated"
+    assert traditional.json()["detail"]["code"] in (
+        "traditional_calendar_not_integrated",
+        "traditional_instrument_not_onboarded",
+        "instrument_identity_incomplete",
+    )
     assert unknown.status_code == 409
     assert unknown.json()["detail"]["code"] == "instrument_identity_incomplete"

@@ -91,6 +91,7 @@ __all__ = [
     "BAR_INTERVAL_DURATION_MS",
     "CAPABILITY_REASON_CODES",
     "HISTORY_ASSEMBLY_VERSION",
+    "HISTORY_FORMULA_VERSIONS",
     "INTEGRITY_REASON_CODES",
     "RECEIVED_AT_SOURCE_ARCHIVE",
     "REASON_CODES",
@@ -113,6 +114,14 @@ __all__ = [
 #: 装配口径版本：改变"哪些归档事实进入 ResearchHistory / 单位如何映射"必须发新版本号。
 HISTORY_ASSEMBLY_VERSION = "trading-workspace-history-assembly-v1"
 
+#: provider → ResearchHistory.formula_version（C71/D1：Gate 不得沿用 okx 版本）。
+HISTORY_FORMULA_VERSIONS: Mapping[str, str] = MappingProxyType(
+    {
+        "okx": "okx-history-v1",
+        "gateio": "gateio-history-v1",
+    }
+)
+
 #: K 线周期 → 时长（毫秒）的**唯一**出处。新增周期必须显式登记，禁止按时间戳差值反推。
 BAR_INTERVAL_DURATION_MS: Mapping[str, int] = MappingProxyType(
     {
@@ -125,14 +134,11 @@ BAR_INTERVAL_DURATION_MS: Mapping[str, int] = MappingProxyType(
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 #: ``ResearchSeries`` 合同当前允许的取值（schema 只读，本模块只做前置拒绝）。
-# 2026-11-17：**暂不放开 gateio**。
-# 生产库 96k 根 K 线全部来自 gateio，但 ResearchSeries.provider 是
-# Literal['okx']（schema 层硬约束，20+ 处研究链路依赖它）。放开属于**合同变更**，
-# 需产品/架构决策，不能由实施层单方面修改（AGENTS §五/§六：合同变更须由主控
-# 统一发布新版本并附迁移说明）。
-# 在此之前：GateIO 归档契约已登记（provider/成交量口径可审计），但装配仍会以
-# history_source_provider_mismatch 如实拒绝 —— 不冒充、不降级成"看起来可用"。
-RESEARCH_SERIES_PROVIDERS: tuple[str, ...] = ("okx",)
+# 2026-11-17 C71/D1 受约束方案A：放开 gateio，但装配必须显式传真实来源
+# （resolve_research_series 以 contract.provider 构造 series，不借 OKX 默认值）。
+# OKX 与 Gate 同资产禁共享缓存/发布/机会/原文身份（由调用方按 series.key 隔离，
+# key 首段即 provider）。Gate 历史装配版本见 HISTORY_ASSEMBLY_VERSIONS。
+RESEARCH_SERIES_PROVIDERS: tuple[str, ...] = ("okx", "gateio")
 RESEARCH_SERIES_ASSETS: tuple[str, ...] = ("BTC", "ETH", "HYPE", "OKB")
 RESEARCH_SERIES_QUOTES: tuple[str, ...] = ("USDT",)
 RESEARCH_SERIES_TIMEFRAMES: tuple[str, ...] = ("4h", "1d")
@@ -438,7 +444,12 @@ def resolve_research_series(identity: HistorySeriesIdentity, *, source: str) -> 
             "instrument's series",
         )
 
-    series = ResearchSeries(asset=asset, product=series_product, timeframe=timeframe)
+    series = ResearchSeries(
+        provider=contract.provider,
+        asset=asset,
+        product=series_product,
+        timeframe=timeframe,
+    )
     if series.duration_ms != duration_ms:
         raise HistoryAssemblyError(
             "series_duration_mismatch",
@@ -690,6 +701,8 @@ def assemble_research_history(
             received_at=received,
             source_url=url,
             exhausted=exhausted,
+            # C71/D1：按 provider 显式选版本，Gate 不得沿用 okx-history-v1。
+            formula_version=HISTORY_FORMULA_VERSIONS.get(series.provider, "okx-history-v1"),
         )
     except ValidationError as exc:
         raise HistoryAssemblyError("history_contract_invalid", str(exc)) from exc

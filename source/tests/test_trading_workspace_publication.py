@@ -1382,3 +1382,26 @@ async def test_unchanged_content_aligns_head_input_version_for_consumer_reread(
 
 async def _await(value):
     return value
+
+
+async def test_assembly_rejection_is_recorded_with_stable_reason_code(
+    database: DatabaseManager,
+) -> None:
+    """装配业务拒绝（缺行情/不可核验/混源）透出稳定 reason code，不冒充内部错误。
+
+    C71 发布读模型：后台任务失败回执的 error_code 就是装配层 code，
+    前端按缺口渲染。
+    """
+    from app.services.trading_workspace.history_assembly import HistoryAssemblyError
+
+    service = WorkspaceRefreshService(database=database)
+    await service.ensure_schema()
+
+    async def no_data() -> WorkspaceResult:
+        raise HistoryAssemblyError("no_closed_candles", "后台任务仍无已闭合 K 线")
+
+    receipt = await service.request(SCOPE, no_data)
+    done = await service.await_job(receipt.job_id)
+    assert done.status == JobStatus.FAILED.value
+    assert done.error_code == "no_closed_candles"
+    assert done.error == "后台任务仍无已闭合 K 线"

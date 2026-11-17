@@ -494,10 +494,18 @@ def test_workspace_api_url_builder_targets_trading_workspace():
 
 
 def test_degraded_fallback_is_visible_not_silent():
-    """真实 API 失败时必须回落 fixture 并在页面标注，不给用户假行情。"""
+    """C71：正式页禁止回退 fixture；失败按 LKG/缺口渲染，诚实标记保留。
+
+    生产取数路径不得再调用 fixture（DEFAULT_CONTRACT_URL 仅离线参考）；
+    degraded banner（历史兼容）必须保留诚实文案，不得冒充行情。
+    """
     index_js = _read(INDEX_JS)
     assert "export async function loadWorkspacePayload" in index_js
-    assert "degraded: true" in index_js
+    # 生产路径无 fixture 回退：loadWorkspacePayload 内不得引用 fixture 常量
+    loader_block = index_js[index_js.index("export async function loadWorkspacePayload") :]
+    loader_block = loader_block[: loader_block.index("\n}\n") + 3]
+    assert "DEFAULT_CONTRACT_URL" not in loader_block
+    assert "fallbackToFixture" not in index_js
     view_js = _read(VIEW_JS)
     assert "tws-degraded-banner" in view_js
     assert "不代表当前市场行情" in view_js

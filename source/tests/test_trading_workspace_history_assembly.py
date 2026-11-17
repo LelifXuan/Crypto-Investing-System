@@ -910,3 +910,71 @@ def test_module_does_not_write_files_or_sessions():
         "mkdir(",
     ):
         assert forbidden not in source, f"装配层不得出现 {forbidden}"
+
+
+# ---------------------------------------------------------------------------
+# 9. C71/D1 受约束方案A：Gate 显式来源装配（2026-11-17）
+# ---------------------------------------------------------------------------
+
+GATE_SOURCE_KEY = "gateio:futures.candlesticks"
+GATE_SOURCE_URL = "https://www.gate.io/docs/developers/futures/ws/en/"
+
+
+def test_gateio_same_identity_assembles_with_gateio_version():
+    """Gate 同身份装配正例：venue=gateio + Gate 归档 → series.provider=gateio，
+    formula_version=gateio-history-v1（不得沿用 okx-history-v1）。
+
+    C71/D1 验收：真实 provider 显式传递，缓存/发布身份（series.key 首段）
+    与 OKX 隔离。
+    """
+    from app.services.trading_workspace.history_assembly import HISTORY_FORMULA_VERSIONS
+
+    resolution = resolve_research_series(identity(venue="gateio"), source=GATE_SOURCE_KEY)
+    assert resolution.series.provider == "gateio"
+    assert resolution.series.key.startswith("gateio:")
+    assert HISTORY_FORMULA_VERSIONS["gateio"] == "gateio-history-v1"
+
+    rows = candles_of(zigzag_values(4))
+    received = ORIGIN + timedelta(milliseconds=4 * FOUR_HOURS_MS)
+    history = assemble_research_history(
+        series=resolution.series,
+        candles=rows,
+        source=GATE_SOURCE_KEY,
+        source_url=GATE_SOURCE_URL,
+        received_at=received,
+        received_at_source="archive.market_candles.created_at",
+    )
+    assert history.series.provider == "gateio"
+    assert history.formula_version == "gateio-history-v1"
+
+
+def test_okx_series_still_assembles_with_okx_version():
+    """OKX 旧例兼容：默认构造仍为 okx + okx-history-v1（向后兼容不破坏）。"""
+    resolution = resolve_research_series(identity(venue="okx"), source=SOURCE_KEY)
+    assert resolution.series.provider == "okx"
+    assert resolution.series.key.startswith("okx:")
+    history = history_of(zigzag_values(4))
+    assert history.formula_version == "okx-history-v1"
+
+
+@pytest.mark.asyncio
+async def test_okx_client_rejects_gateio_series_without_http():
+    """OKX 专用 client 拒 Gate 序列：HTTP 前拒绝，零外呼。
+
+    C71/D1 验收：不得拿 Gate 身份请求 OKX 后把响应贴 Gate 标签。
+    """
+    from app.integrations.okx_research import OKXResearchClient, ResearchSourceError
+    from app.schemas.research import ResearchSeries as Series
+
+    requested_urls: list[str] = []
+
+    class NoHttpClient:
+        async def get(self, url, params=None):  # pragma: no cover - 不应被调用
+            requested_urls.append(url)
+            raise AssertionError("Gate 序列不得触发任何 HTTP 请求")
+
+    gate_series = Series(provider="gateio", asset="BTC", product="SWAP", timeframe="4h")
+    client = OKXResearchClient(client=NoHttpClient())
+    with pytest.raises(ResearchSourceError, match="okx_client_rejects_non_okx_series"):
+        await client.history(gate_series)
+    assert requested_urls == []

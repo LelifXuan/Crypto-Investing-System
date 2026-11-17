@@ -36,7 +36,9 @@ class ResearchModel(BaseModel):
 
 
 class ResearchSeries(ResearchModel):
-    provider: Literal["okx"] = "okx"
+    # C71/D1 受约束方案A：provider 为显式登记的真实来源，默认 okx 保持旧调用兼容。
+    # 新增来源必须同步：assembly 显式传参 + 缓存/发布身份隔离 + 历史装配版本隔离。
+    provider: Literal["okx", "gateio"] = "okx"
     asset: Literal["BTC", "ETH", "HYPE", "OKB"]
     quote: Literal["USDT"] = "USDT"
     product: Literal["SPOT", "SWAP"] = "SPOT"
@@ -58,6 +60,8 @@ class ResearchSeries(ResearchModel):
 
     @property
     def okx_bar(self) -> str:
+        # OKX 原生 bar 参数（仅 provider == "okx" 时有效；Gate 序列禁止调用，
+        # 由 OKXResearchClient.history 入口拒绝）。
         return "4H" if self.timeframe == "4h" else "1Dutc"
 
 
@@ -91,7 +95,9 @@ class ResearchHistory(ResearchModel):
     received_at: datetime
     source_url: str
     exhausted: bool = False
-    formula_version: Literal["okx-history-v1"] = "okx-history-v1"
+    # C71/D1：okx-history-v1 只标识 OKX 装配；Gate 新历史必须用
+    # gateio-history-v1，禁止原样复用 okx 版本。
+    formula_version: Literal["okx-history-v1", "gateio-history-v1"] = "okx-history-v1"
 
     @field_validator("received_at")
     @classmethod

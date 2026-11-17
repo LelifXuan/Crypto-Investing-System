@@ -86,6 +86,10 @@ class OKXResearchClient:
         raise ResearchSourceError("okx_rate_limited")
 
     async def history(self, series: ResearchSeries, *, max_bars: int = 5000) -> ResearchHistory:
+        # C71/D1：OKX 专用 client 只服务 okx 序列。Gate 身份不得拿来请求 OKX
+        # （HTTP 前拒绝，不取数、不贴标签）。Gate 取源走 Gate 归档链路。
+        if series.provider != "okx":
+            raise ResearchSourceError(f"okx_client_rejects_non_okx_series:{series.provider}")
         if not 1 <= max_bars <= 10000:
             raise ValueError("max_bars outside 1..10000")
         rows: dict[int, ResearchCandle] = {}

@@ -1,24 +1,23 @@
-"""交易工作区 REST（P05.2）。
+"""交易工作区 REST（P05.2；C71 发布读模型）。
 
-只读端点：从**已收盘**行情与已确认结构组装机会视图，不在 GET 内抓源或写库
-（AGENTS §九.3：请求路径只读已发布快照；本端点读的是已落库的已闭合 K 线）。
+只读端点：机会 GET 只读**已发布快照**（``WorkspaceRefreshService.served_view``），
+不在 GET 内同步装配/计算/发布（C71 阻断③）。
 
-首版只接 CRYPTO 24x7 视图：traditional 日历未接入（W0-A G-X1），端点明确返回
-``traditional_calendar_not_integrated`` 而不是用假日历算周K。
+- 命中已发布头 → 直接返回发布体（与扫描/详情同一 ``snapshot_id``，G-O04）。
+- 冷缺失 → 建可跟踪去重刷新任务并返回任务回执（202），前端按 AGENTS §九.2
+  轮询；后台任务读库装配 + 发布，GET 本身不写库。
+- 有同身份真实 LKG（旧发布头）→ 返回 LKG + ``served_from="lkg"`` 标记，
+  后台跟踪刷新；不把缺失渲染成无机会（AGENTS §九.1）。
 
-结构输入走真实链路（P01.3 + P05.2 补完，2026-11-17）：
+首版接 CRYPTO 24x7 视图 + 传统首批（C71：XQQQ-USDT/XAUT-USDT 为 OKX 现货代币，
+7x24 可交易，不依赖 NYSE 日历；传统只有周/日两视图，无 4h）。非首批传统标的
+仍明确返回 ``traditional_instrument_not_onboarded``，其他传统市场（交易所日历
+未接入）返回 ``traditional_calendar_not_integrated``，都不用假日历算周K。
 
-    已闭合归档 K 线 → ResearchHistory → build_swing_frame → structure_bridge
-    → evaluate_workspace → Opportunity
-
-装配与拒绝口径全部在 ``services/trading_workspace/history_assembly.py``：缺序列身份/
-单位/来源/可核验 ``received_at`` 时明确拒绝（409 + 稳定 reason code），来源能力不足
-（例如当前归档来源不是已登记的 OKX 研究序列）时**如实降级**为
-``structure_source="unconfirmed"`` 并给出缺口码——绝不填默认趋势造机会，也绝不用
-"现在"顶替归档接收时刻。
-
-响应形状与 ``services/trading_workspace/service.py::WorkspaceResult.as_dict``
-一致；扫描列表与详情消费同一 ``snapshot_id``（G-O04）。
+结构输入走真实链路（P01.3 + P05.2 补完，2026-11-17），装配逻辑在
+``services/trading_workspace/history_assembly.py``；后台任务复用同一装配，
+GET 不再直调。缺序列身份/单位/来源/可核验 ``received_at`` 时任务失败回执带
+稳定 reason code，端点透出 409；来源能力不足时任务产出 ``unconfirmed`` 视图。
 """
 
 from __future__ import annotations
@@ -63,28 +62,49 @@ from app.services.trading_workspace.setups import SETUP_RULES_VERSION
 
 router = APIRouter(prefix="/trading-workspace", tags=["trading-workspace"])
 
-# 首版只支持 CRYPTO 24x7；traditional 需要交易所日历（未接入）。
+# 首版 CRYPTO 24x7 + 传统首批（C71：XQQQ-USDT/XAUT-USDT 为 OKX 现货代币，
+# 7x24 可交易，不依赖 NYSE 日历；传统只有周/日两视图，无 4h）。
 _CRYPTO_HORIZONS = {
     "weekly": ("crypto_weekly", "1w"),
     "daily": ("crypto_daily", "1d"),
     "h4": ("crypto_h4", "4h"),
 }
+_TRADITIONAL_HORIZONS = {
+    "weekly": ("traditional_weekly", "1w"),
+    "daily": ("traditional_daily", "1d"),
+}
 _TRADITIONAL_UNSUPPORTED = "traditional_calendar_not_integrated"
+#: C71 首批传统产品（OKX USDT 现货代币）：QQQ=XQQQ-USDT，黄金=XAUT-USDT。
+#: 不等 NYSE 日历/换月；非白名单传统标的仍 409（缺来源不断言可交易）。
+_TRADITIONAL_FIRST_BATCH = frozenset({"xqqq-usdt", "xaut-usdt"})
 #: 归档里没有 quote_volume 列时的缺口码（结构链路不消费成交量，但必须如实上报）。
 _QUOTE_VOLUME_NOT_ARCHIVED = "quote_volume_not_archived"
 
 
 def _profile_for(market: str, horizon: str):
-    if market != "crypto":
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": _TRADITIONAL_UNSUPPORTED,
-                "message": "大宗／美股交易日历尚未接入，不能计算该视图的周/日K与机会。",
-            },
-        )
-    mapping = _CRYPTO_HORIZONS.get(horizon)
-    if mapping is None:
+    # C71：traditional 首批 XQQQ/XAUT 只开放周/日（无 4h 假入口，G-U01）；
+    # 其他传统市场仍 409（交易所日历/来源未接入）。
+    mapping = (
+        _TRADITIONAL_HORIZONS.get(horizon)
+        if market == "traditional"
+        else _CRYPTO_HORIZONS.get(horizon)
+        if market == "crypto"
+        else None
+    )
+    if market not in ("crypto", "traditional") or mapping is None:
+        if market == "traditional" and horizon not in _TRADITIONAL_HORIZONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"unsupported horizon: {horizon} (traditional only supports weekly/daily)",
+            )
+        if market != "crypto":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": _TRADITIONAL_UNSUPPORTED,
+                    "message": "大宗／美股交易日历尚未接入，不能计算该视图的周/日K与机会。",
+                },
+            )
         raise HTTPException(
             status_code=400,
             detail=f"unsupported horizon: {horizon} (expected weekly/daily/h4)",
@@ -94,6 +114,23 @@ def _profile_for(market: str, horizon: str):
         return get_profile(profile_id), interval
     except ProfileContractError as exc:  # pragma: no cover — 注册表由 W1-A 固定
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def _require_traditional_onboarded(market: str, instrument_id: str, venue: str | None) -> None:
+    """C71 首批传统产品门禁：仅 XQQQ-USDT/XAUT-USDT（OKX 现货代币）开放。"""
+    if market == "traditional" and (
+        instrument_id.lower() not in _TRADITIONAL_FIRST_BATCH or (venue or "").lower() != "okx"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "traditional_instrument_not_onboarded",
+                "message": (
+                    f"传统标的 {instrument_id} 尚未接入（首批仅 XQQQ-USDT/XAUT-USDT "
+                    "OKX 现货代币），不能生成工作区内容。"
+                ),
+            },
+        )
 
 
 def _history_identity(instrument: Instrument, interval: str) -> HistorySeriesIdentity:
@@ -155,6 +192,35 @@ async def _load_candles(
         ) from exc
 
 
+def _row_field(row: Any, key: str) -> Any:
+    if isinstance(row, dict):
+        return row.get(key)
+    return getattr(row, key, None)
+
+
+def _row_ts_ms(row: Any) -> int | None:
+    """已闭合 K 线开盘 epoch ms（input_sequence 时钟；缺失返回 None）。"""
+    for key in ("ts_open_ms", "ts_open", "open_time_ms"):
+        value = _row_field(row, key)
+        if value is None:
+            continue
+        if hasattr(value, "timestamp"):
+            try:
+                return int(value.timestamp() * 1000)
+            except (TypeError, ValueError, OverflowError):
+                continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _row_source(row: Any) -> str:
+    value = _row_field(row, "source")
+    return str(value) if value else "unknown"
+
+
 async def _instrument_contract(
     session: AsyncSession | None, market: str, instrument_id: str
 ) -> Instrument | None:
@@ -198,7 +264,10 @@ async def read_workspace_opportunities(
     user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """读取某视图的机会列表（与详情同 snapshot_id）。"""
+    """读取某视图的机会列表（与详情同 snapshot_id）。
+
+    C71 发布读模型：GET 只读已发布快照；冷缺失建去重刷新任务并返回回执。
+    """
     profile, interval = _profile_for(market, horizon)
     instrument = await _instrument_contract(session, market, instrument_id)
     if instrument is None:
@@ -212,138 +281,120 @@ async def read_workspace_opportunities(
                 ),
             },
         )
+    # C71 首批传统产品门禁：仅 XQQQ-USDT/XAUT-USDT（OKX 现货代币）开放；
+    # 其他传统标的来源未接入，不得断言可交易。
+    _require_traditional_onboarded(market, instrument_id, instrument.venue)
 
+    from app.services.trading_workspace.publication import (
+        RefreshScope,
+        WorkspaceRefreshService,
+    )
+
+    # 同一标的同一级别同一产品共用一条发布头（product 位用 profile_id）。
+    view_key = f"{instrument_id}|{horizon}|{profile.profile_id}"
+    refresh = WorkspaceRefreshService()
+    served = await refresh.served_view(view_key)
+    if served.is_success and served.market is not None:
+        # 命中已发布快照：直接返回发布体 + 端点上下文（GET 内无计算/无写库）。
+        payload = dict(served.market)
+        payload["market"] = market
+        payload["horizon"] = horizon
+        payload["instrument_id"] = instrument_id
+        payload["served_from"] = served.served_from
+        payload["published_at"] = served.published_at
+        payload["snapshot_id"] = served.snapshot_id
+        return payload
+
+    # 冷缺失（或发布损坏）：建可跟踪去重刷新任务，后台装配 + 发布。
+    # input 身份来自当前已闭合 K 线（读操作，允许在 GET 内）；无行时用
+    # cold 标记入队，compute 内再读仍无行则任务失败回执。
     rows = await _load_candles(session, instrument_id, interval, limit)
-    if not rows:
-        return {
-            "market": market,
-            "horizon": horizon,
-            "instrument_id": instrument_id,
-            "bar_interval": interval,
-            "candles_used": 0,
-            "availability": "missing",
-            "gaps": ["no_closed_candles"],
-            "opportunities": [],
-            "snapshot_id": None,
-            "versions": {
-                "service": SERVICE_VERSION,
-                "setups": SETUP_RULES_VERSION,
-                "features": FORMULA_VERSION,
-                "projection": PROJECTION_VERSION,
-            },
-        }
-
-    versions = {
-        "service": SERVICE_VERSION,
-        "setups": SETUP_RULES_VERSION,
-        "features": FORMULA_VERSION,
-        "projection": PROJECTION_VERSION,
-        "history_assembly": HISTORY_ASSEMBLY_VERSION,
-    }
-
-    rows = await _load_candles(session, instrument_id, interval, limit)
-    if not rows:
-        return {
-            "market": market,
-            "horizon": horizon,
-            "instrument_id": instrument_id,
-            "bar_interval": interval,
-            "candles_used": 0,
-            "availability": "missing",
-            "structure_source": "unconfirmed",
-            "gaps": ["no_closed_candles"],
-            "opportunities": [],
-            "snapshot_id": None,
-            "versions": versions,
-        }
-
-    # 归档接收时刻是**唯一**可用墙钟：它属于这批事实，不是"现在"。
-    now = datetime.now(UTC)
-    try:
-        result, assembly = _structure_input(
-            instrument=instrument, profile=profile, interval=interval, rows=rows, now=now
+    if rows:
+        last = rows[-1]
+        last_close_ms = _row_ts_ms(last)
+        input_version = (
+            f"{_row_source(last)}:{len(rows)}:{last_close_ms if last_close_ms is not None else 0}"
         )
-        gaps: tuple[str, ...] = tuple(assembly.gaps)
-        structure = {
-            "version": HISTORY_ASSEMBLY_VERSION,
-            "source": "swing_bridge",
-            "bar_interval": interval,
-            "duration_ms": assembly.duration_ms,
-            "received_at": assembly.received_at.isoformat(),
-            "received_at_source": assembly.received_at_source,
-            "archive_source": assembly.source,
-            "rows_loaded": assembly.rows_loaded,
-            "rows_used": assembly.candles_used,
-            "rows_forming": assembly.rows_forming,
-            "rows_unverifiable": assembly.rows_unverifiable,
-            "rows_before_window": assembly.rows_before_window,
-            "volume_basis": assembly.volume_basis,
-            "quote_volume_basis": assembly.quote_volume_basis,
-        }
-    except HistoryAssemblyError as exc:
-        if exc.code in INTEGRITY_REASON_CODES:
-            # 契约违反（缺身份/单位/来源/可核验接收时刻、混源…）：409 明确拒绝。
-            # message 里带上稳定 reason code，审计侧不必再解析自然语言。
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": exc.code,
-                    "reason": exc.code,
-                    "message": f"{exc.code}：{exc.detail or exc.code}",
-                },
-            ) from exc
-        # 能力边界（来源未登记、身份超出研究序列合同）：如实降级为未确认结构，
-        # 真实行情照常显示，只是不产机会——绝不用默认趋势造机会。
+        input_sequence = last_close_ms or 0
+    else:
+        input_version = "cold:no_closed_candles"
+        input_sequence = 0
+
+    scope = RefreshScope(
+        instrument_id=instrument_id,
+        horizon=horizon,
+        product=profile.profile_id,
+        input_version=input_version,
+        input_sequence=input_sequence,
+    )
+
+    async def _compute() -> Any:
+        # 后台任务：读库（独立读 session）→ 装配 → WorkspaceResult。
+        # 不抓源；发布由 WorkspaceRefreshService._run_job 完成。
+        from app.core.db import db_manager
+
+        async with db_manager.session() as read_session:
+            task_rows = await _load_candles(read_session, instrument_id, interval, limit)
+            task_instrument = await _instrument_contract(read_session, market, instrument_id)
+        if task_instrument is None:
+            raise HistoryAssemblyError(
+                "instrument_identity_incomplete",
+                f"标的 {instrument_id} 在后台任务中失去身份字段",
+            )
+        if not task_rows:
+            raise HistoryAssemblyError("no_closed_candles", "后台任务仍无已闭合 K 线")
         now = datetime.now(UTC)
         try:
-            result = evaluate_workspace(
-                instrument=instrument,
+            result, _assembly = _structure_input(
+                instrument=task_instrument,
                 profile=profile,
-                as_of=now,
-                candles=closed_rows_for_workspace(rows, bar_interval=interval, now=now),
-                source_refs=[f"{instrument_id}:{interval}"],
+                interval=interval,
+                rows=task_rows,
+                now=now,
             )
-        except (HistoryAssemblyError, ServiceInputError) as failure:
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "workspace_input_invalid", "message": str(failure)},
-            ) from failure
-        assembly = None
-        gaps = (exc.code,)
-        structure = {
-            "version": HISTORY_ASSEMBLY_VERSION,
-            "source": "unconfirmed",
-            "bar_interval": interval,
-            "duration_ms": duration_ms_for_bar_interval(interval),
-            "received_at_source": None,
-            "reason": exc.code,
-            "detail": exc.detail,
-        }
+        except HistoryAssemblyError as exc:
+            if exc.code in INTEGRITY_REASON_CODES:
+                raise
+            # 能力边界：产出 unconfirmed 视图（真实降级，不造机会）。
+            now = datetime.now(UTC)
+            try:
+                result = evaluate_workspace(
+                    instrument=task_instrument,
+                    profile=profile,
+                    as_of=now,
+                    candles=closed_rows_for_workspace(task_rows, bar_interval=interval, now=now),
+                    source_refs=[f"{instrument_id}:{interval}"],
+                )
+            except (HistoryAssemblyError, ServiceInputError) as failure:
+                raise HistoryAssemblyError("workspace_input_invalid", str(failure)) from failure
+        return result
 
-    payload = result.as_dict()
-    # 服务层 as_dict 的 versions 只含 service/setups/features；端点补齐自己消费的
-    # 投影与装配口径（前端据此判断"结构是怎么来的"）。
-    payload_versions = dict(payload.get("versions") or {})
-    payload_versions.setdefault("projection", PROJECTION_VERSION)
-    payload_versions["history_assembly"] = HISTORY_ASSEMBLY_VERSION
-    payload["versions"] = payload_versions
-    payload["market"] = market
-    payload["horizon"] = horizon
-    payload["instrument_id"] = instrument_id
-    payload["bar_interval"] = interval
-    payload["candles_used"] = len(rows)
-    payload["structure"] = structure
-    merged = list(payload.get("gaps") or [])
-    for gap in gaps:
-        if gap not in merged:
-            merged.append(gap)
-    payload["gaps"] = merged
-    if _QUOTE_VOLUME_NOT_ARCHIVED in merged:
-        payload["volume_note"] = (
-            "归档只持久化一列成交量，quote_volume 未归档；本视图的结构判定不消费成交量，"
-            "RVOL/AVWAP 仍因乘数未登记（G-M1）不可用。"
-        )
-    return payload
+    receipt = await refresh.request(scope, _compute)
+    return {
+        "market": market,
+        "horizon": horizon,
+        "instrument_id": instrument_id,
+        "bar_interval": interval,
+        "availability": "refreshing",
+        "gaps": ["publication_cold_start"] if served.market is None else ["publication_refreshing"],
+        "opportunities": [],
+        "snapshot_id": None,
+        "job_id": receipt.job_id,
+        "job_status": receipt.status,
+        "job_phase": receipt.phase,
+        "job_progress": receipt.progress,
+        "dedupe_key": receipt.dedupe_key,
+        "view_key": receipt.view_key,
+        "served_from": "refresh_receipt",
+        "published_at": None,
+        "versions": {
+            "service": SERVICE_VERSION,
+            "setups": SETUP_RULES_VERSION,
+            "features": FORMULA_VERSION,
+            "projection": PROJECTION_VERSION,
+            "history_assembly": HISTORY_ASSEMBLY_VERSION,
+        },
+    }
 
 
 @router.get("/versions")
@@ -358,7 +409,9 @@ async def read_workspace_versions(
     console error，污染页面门禁（AGENTS §六.1 要求 console 0 错误）。
 
     能力必须反映**当前实例的实际可产性**，而不是静态声明：
-    - traditional：交易所日历未接入（W0-A G-X1）→ 恒不可用；
+    - traditional：首批仅 XQQQ-USDT/XAUT-USDT（C71，不等 NYSE 日历），且需
+      对应标的在目录 + 库里有已闭合行情；本 versions 按 instrument_id 探测，
+      非首批标的恒不可用；
     - crypto 的 `weekly/daily/h4`：要求该标的在目录里有完整身份（venue/product/
       乘数/日历）且库里有已闭合行情——满足即可返回真实行情；
     - crypto 的 `structure_source`：另外要求这些归档行能被装配成研究序列（来源已
@@ -397,6 +450,8 @@ async def read_workspace_versions(
                 durations[horizon] = None
 
     crypto_ready = crypto_reason is None
+    # traditional 首批门禁（C71）：仅 XQQQ-USDT/XAUT-USDT OKX 现货代币开放周/日。
+    _traditional_onboarded = instrument_id.lower() in _TRADITIONAL_FIRST_BATCH
     return {
         "service": SERVICE_VERSION,
         "setups": SETUP_RULES_VERSION,
@@ -414,9 +469,13 @@ async def read_workspace_versions(
                 **({"structure_reason": structure_reason} if structure_reason else {}),
             },
             "traditional": {
-                "weekly": False,
-                "daily": False,
-                "reason": _TRADITIONAL_UNSUPPORTED,
+                "weekly": _traditional_onboarded,
+                "daily": _traditional_onboarded,
+                **(
+                    {}
+                    if _traditional_onboarded
+                    else {"reason": "traditional_instrument_not_onboarded"}
+                ),
             },
         },
     }
@@ -535,6 +594,7 @@ async def read_workspace_context(
                 ),
             },
         )
+    _require_traditional_onboarded(market, instrument_id, instrument.venue)
     resolved_as_of, as_of_source = _parse_as_of(as_of)
     try:
         inputs = await _load_context_inputs(
