@@ -52,6 +52,11 @@ const STYLE_LINK_KEY = "trading_workspace/workspace.css";
 
 /** 后台只读重读节拍：发布快照按 K 线收盘变化，5 分钟足够且不挤占首屏。 */
 export const WORKSPACE_REFRESH_INTERVAL_MS = 300000;
+/** 刷新任务轮询上限（次数，由 automaticRead retryMs 节拍驱动，不自建 timer）。 */
+export const WORKSPACE_REFRESH_POLL_MAX = 20;
+/** 刷新任务轮询节拍：后台任务通常秒级完成，3s 起步指数退避（上限 12s）。 */
+export const WORKSPACE_REFRESH_RETRY_MS = 3000;
+export const WORKSPACE_REFRESH_RETRY_MAX_MS = 12000;
 
 function ensureWorkspaceStyles() {
   const existing = document.querySelector(`link[rel="stylesheet"][href*="${STYLE_LINK_KEY}"]`);
@@ -381,6 +386,10 @@ const PHASE_STATUS_TEXT = {
  */
 let sessionLastGood = null;
 
+// R2 轮询计数：ticket.token 到已抛 refresh_pending 次数的映射（超上限 gate.fail）。
+// 票据失效（切选择/abort）时条目随 ticket 一起失效，不泄漏。
+const pollAttempts = new Map();
+
 export async function renderPage({ commands } = {}) {
   ensureWorkspaceStyles();
 
@@ -486,6 +495,29 @@ export async function renderPage({ commands } = {}) {
         // 不得用示例合同顶替可核验结果，也不得用旧示例冒充真实行情。
       });
       if (!gate.isCurrent(ticket)) return false;
+      // R2：刷新回执不是 LKG——不得 succeed，不得写入 sessionLastGood。
+      // 抛 refresh_pending 交 automaticRead 按 retryMs 重试（G-U04 页面不自建 timer）；
+      // 同一 ticket 超过上限则 gate.fail 终局。轮询 GET 走 dedupe 复用后台任务。
+      if (
+        loaded.payload &&
+        loaded.payload.availability === "refreshing" &&
+        loaded.payload.job_id
+      ) {
+        const attempts = (pollAttempts.get(ticket.token) || 0) + 1;
+        pollAttempts.set(ticket.token, attempts);
+        if (attempts > WORKSPACE_REFRESH_POLL_MAX) {
+          pollAttempts.delete(ticket.token);
+          gate.fail(ticket, "refresh_timeout");
+          render();
+          return false;
+        }
+        render();
+        const pending = new Error("workspace refresh pending");
+        pending.code = "refresh_pending";
+        pending.jobId = loaded.payload.job_id;
+        throw pending;
+      }
+      pollAttempts.delete(ticket.token);
       const mismatch = workspaceIdentityMismatch(loaded.payload, {
         market: urlState.market,
         horizon: urlState.horizon,
@@ -535,6 +567,9 @@ export async function renderPage({ commands } = {}) {
       }
       // 迟到的失败同样不得改写当前状态（用户已经切到别的选择）。
       if (!gate.isCurrent(ticket)) return false;
+      // R2：refresh_pending 不是失败——直接抛出交 automaticRead 按 retryMs 重试，
+      // 不记 fail（否则 gate.failure 会把刷新回执渲染成错误）。
+      if (error && error.code === "refresh_pending") throw error;
       gate.fail(ticket, error && error.code ? error.code : "unknown");
       render();
       return false;
@@ -627,10 +662,14 @@ export async function renderPage({ commands } = {}) {
       await load();
       if (destroyed) return;
       // 后台只读重读：发布快照按 K 线收盘更新，5 分钟节拍；隐藏页自动暂停。
+      // R2：刷新任务回执抛 refresh_pending，automaticRead 按 retryMs 重试
+      // （页面不自建 timer，G-U04）。
       automaticRead = mountAutomaticRead(
         ({ signal }) => load({ signal }),
         {
           intervalMs: WORKSPACE_REFRESH_INTERVAL_MS,
+          retryMs: WORKSPACE_REFRESH_RETRY_MS,
+          maxRetryMs: WORKSPACE_REFRESH_RETRY_MAX_MS,
           isBusy: () => gate.state.inflight,
           onError: () => {},
         },

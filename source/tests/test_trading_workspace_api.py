@@ -714,3 +714,42 @@ def test_context_endpoint_refuses_traditional_and_bad_instrument(monkeypatch):
     )
     assert unknown.status_code == 409
     assert unknown.json()["detail"]["code"] == "instrument_identity_incomplete"
+
+
+def test_published_hit_is_adapted_to_frontend_contract_arrays():
+    """R1：命中发布时补 published_views[]/instruments[]，前端不再空标的/空视图。
+
+    发布存储格式（单 published_view）不动；GET 出口适配。
+    """
+    from app.api.v1.endpoints.trading_workspace import _adapt_published_to_contract
+    from app.schemas.trading_workspace import Instrument, Market
+
+    instrument = Instrument(
+        instrument_id="btc-usdt-perp",
+        market=Market.CRYPTO,
+        asset="BTC",
+        venue="OKX",
+        product="spot",
+        quote_currency="USDT",
+        settle_currency="USDT",
+        multiplier=Decimal("1"),
+        tick_size=Decimal("0.01"),
+        lot_size=Decimal("0.0001"),
+        calendar_id="crypto-24x7",
+        valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    body = {
+        "snapshot_id": "snap-1",
+        "published_view": {"snapshot_id": "snap-1", "system_availability": "ready"},
+        "opportunities": [{"opportunity_id": "o1"}],
+    }
+    out = _adapt_published_to_contract(
+        dict(body), instrument=instrument, market="crypto", horizon="daily"
+    )
+    assert len(out["instruments"]) == 1
+    assert out["instruments"][0]["instrument_id"] == "btc-usdt-perp"
+    assert len(out["published_views"]) == 1
+    assert out["published_views"][0]["snapshot_id"] == "snap-1"
+    assert len(out["opportunities"]) == 1
+    assert out["contract_version"]
+    assert out["market"] == "crypto"

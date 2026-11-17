@@ -1,14 +1,14 @@
 # 并行实施任务索引（2026-11-16）
 
-## 当前审查回执（2026-11-17，优先于下方历史状态）
+## 当前审查回执（2026-11-17 ed1f798，优先于下方历史状态）
 
-用户新增的前台与验收要求按[C72及当前交付总账](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/DECISIONS.md>)执行：v1顶层100项可扩展，原范围细分用P091.1等子项不增分母，独立新增范围登记版本／依赖／最终gate变化。UA1—UA5由用户亲自确认页面逻辑、视觉、交互和整体验收；先备妥可点击候选和技术证据再提出验收，无回复不通过，无依赖开发继续。当前均NOT_READY，不是已获用户页面批准。
+主目录现为main，代码根source/，HEAD ed1f798；Codex独立复验6模块169通过（22.62s）。Gate扩展、版本隔离、OKX拒Gate、后台发布接线、fixture回退删除及退役页守卫均有进展，旧阻断描述已更新。完整结论见[当前审查](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/archive/reviews/REVIEW_20261117_ED1F798.md>)与[权威任务](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/TASKS.md>)。
 
-当前主目录候选HEAD `6cca512` 已由Codex审查6个相关模块，362项通过；这不是实网／浏览器／完整产品验收。integration维护代码未更新，但本目录存在独立新增成果，二者不能混报。每项后续交付写明代码根、HEAD、dirty差异及证据；禁止整树覆盖另一版本。
+必须继续修复：R1生产发布body与前端数组DTO不兼容（2条机会仍无标的/发布视图）；R2任务库success但公开查询missing，页面无按任务轮询且把回执写LKG；R3环境页取错结构并外露cache_meta JSON；R4补已有发布之后的新行情后台更新。Codex合成诊断仅复现合同缺陷，不作为实网验收。用户提交的7冷启/5SPA仍属ZCODE证据，本轮Codex未重跑浏览器或实网。
 
-D1/provider问题已按[C71](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/DECISIONS.md>)批准受约束方案A。优先交付真实来源身份→后台发布→只读GET→无fixture回退页面；同步继续自动信号复盘／计划／图表产品链。下方“P05.2完成”“P0#3闭合”等只保留对应模块证据，GET实际消费publication之前不能称生产链闭合。新代码继续由ZCODE实现，本轮Codex仅修改反馈文档。
+source/reports/UA-acceptance-package-20261117.md已提交但正常态仅空壳，P042.1/P050.1技术预检PRECHECK_FAILED；UA1/UA2仍NOT_READY，UA3—UA5未提交，也不变。不是用户否决；无需用户现在打开空壳调试。按C73补最小真实数据、修复合同、实操正常/缺数/恢复并检查fullPage截图后，再提交就绪包。不能以报告自写WAITING代替就绪审查。
 
-传统首批已定QQQ代币XQQQ-USDT与XAUT-USDT，撤销“等待用户选品”的阻断；NYSE／换月不属当前前置。自动信号复盘按C67纳入PD1；前台不加免责套话，知识百科不改。完整下一交付和当前状态以[产品路线图](<../../../Crypto Investing System.worktrees/integration/docs/trading-workspace-implementation-roadmap-20261111.md>)及[STATUS](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/STATUS.md>)为准，既有算法／历史事实不因旧任务降级而删除。
+先交可读可恢复BTC页面及环境摘要，再继续完整三周期判断/计划/自动复盘；后台和无依赖工作继续。integration总账由Codex更新，本目录代码由ZCODE实现；两树不自动合并、不混用验收。P001的clean基线不等于跨树消费者映射完成。C71/C72来源/编号/用户门槛仍有效，当前v1顶层100项、最终P100，无新增产品范围。下方历史完成/运行只在其原范围有效，不代表当前代理在运行。
 
 按 `docs/codex-parallel-development-plan-20261111.md` 组织；本文件由主控 M 维护，
 执行槽只读。状态取值：待就绪 / 运行 / 待集成 / 验证失败 / 完成。

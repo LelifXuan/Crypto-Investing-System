@@ -314,6 +314,8 @@ class ServedWorkspaceView:
     job_id: str | None = None
     job_status: str | None = None
     lkg_seq: int | None = None
+    #: 发布头的已核验最新输入版本（R4：GET 对比当前 K 线判断是否落后）。
+    input_version: str | None = None
 
     @property
     def is_success(self) -> bool:
@@ -1581,6 +1583,7 @@ class WorkspaceRefreshService:
             system_state=SystemState.READY,
             served_from="live",
             lkg_seq=record.seq,
+            input_version=record.input_version,
         )
 
     def _lkg_view(

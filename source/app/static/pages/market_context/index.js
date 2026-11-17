@@ -1,11 +1,11 @@
 /**
- * 环境与事件页（P06）：监控总览/宏观日历/市场事件引用相关摘要，工作区引用。
+ * 环境与事件页（P06/R3）：调 /api/v1/trading-workspace/context（三组摘要 + 时间线）。
  *
- * 只读 /api/v1/market-context/snapshot（cache_only 默认 true，不触发抓源）。
- * 无数据按 availability=missing 渲染缺口，不冒充中性。
+ * 不调 market-context snapshot（那是原始特征块，无摘要口径）；
+ * 不渲染 cache_meta JSON（R3：内部诊断不外露，缺口走 data_quality/availability）。
  */
 
-const SNAPSHOT_PATH = "/api/v1/market-context/snapshot";
+const CONTEXT_PATH = "/api/v1/trading-workspace/context";
 
 function esc(value) {
   return String(value ?? "")
@@ -15,23 +15,48 @@ function esc(value) {
     .replace(/"/g, "&quot;");
 }
 
-function groupHtml(title, group) {
+function coreValues(group) {
+  if (!group || typeof group !== "object") return [];
+  if (Array.isArray(group.core_values)) return group.core_values.slice(0, 3);
+  return [];
+}
+
+function groupHtml(group) {
+  const title = group?.label || group?.title || group?.group_id || group?.key || "";
   const availability = group?.availability || "missing";
-  const items = Array.isArray(group?.core_values) ? group.core_values : [];
+  const items = coreValues(group);
   const rows = items
-    .slice(0, 3)
     .map(
       (item) =>
-        `<li><span class="mc-key">${esc(item.key || item.indicator_key || "")}</span>` +
-        `<span class="mc-val">${esc(item.value ?? item.value_num ?? "—")}</span>` +
+        `<li><span class="mc-key">${esc(item.label || item.key || "")}</span>` +
+        `<span class="mc-val">${esc(item.display_value ?? item.value ?? "—")}</span>` +
+        `<span class="mc-src">${esc(item.source || "")}</span>` +
         (item.missing_reason ? `<span class="mc-miss">${esc(item.missing_reason)}</span>` : "") +
         `</li>`
     )
     .join("");
   return (
-    `<section class="mc-group" data-mc-group="${esc(title)}">` +
+    `<section class="mc-group" data-mc-group="${esc(group?.group_id || title)}">` +
     `<h3>${esc(title)}<span class="mc-avail">${esc(availability)}</span></h3>` +
     (rows ? `<ul>${rows}</ul>` : `<p class="mc-empty">暂无可用数据（${esc(availability)}）</p>`) +
+    `</section>`
+  );
+}
+
+function timelineHtml(timeline) {
+  const events = Array.isArray(timeline?.summary_events) ? timeline.summary_events.slice(0, 3) : [];
+  const rows = events
+    .map(
+      (event) =>
+        `<li><span class="mc-key">${esc(event.event_key || event.title || "")}</span>` +
+        `<span class="mc-val">${esc(event.event_time || "")}</span>` +
+        `<span class="mc-src">${esc(event.source || "")}</span></li>`
+    )
+    .join("");
+  return (
+    `<section class="mc-group" data-mc-group="timeline">` +
+    `<h3>事件时间线</h3>` +
+    (rows ? `<ul>${rows}</ul>` : `<p class="mc-empty">暂无相关事件</p>`) +
     `</section>`
   );
 }
@@ -45,7 +70,7 @@ export async function renderPage() {
     if (!root || destroyed) return null;
     const url = new URL(window.location.href);
     const instrument = url.searchParams.get("instrument") || "btc-usdt-perp";
-    const timeframe = url.searchParams.get("timeframe") || "1d";
+    const horizon = url.searchParams.get("horizon") || "daily";
     let body = "";
     if (state.phase === "loading") {
       body = `<div class="mc-root"><p>数据准备中</p></div>`;
@@ -56,14 +81,15 @@ export async function renderPage() {
         `<button data-mc-retry>重试</button></div></div>`;
     } else {
       const payload = state.payload || {};
+      const env = payload.environment || {};
+      const groups = Array.isArray(env.groups) ? env.groups : [];
       body =
         `<div class="mc-root">` +
-        `<p class="mc-meta">${esc(instrument)} / ${esc(timeframe)}` +
-        (payload.cache_meta ? ` · ${esc(JSON.stringify(payload.cache_meta))}` : "") +
+        `<p class="mc-meta">${esc(instrument)} / ${esc(horizon)}` +
+        (payload.as_of ? ` · ${esc(payload.as_of)}` : "") +
         `</p>` +
-        groupHtml("宏观", payload.macro_overview) +
-        groupHtml("市场数据", payload.market_data) +
-        groupHtml("事件", payload.event_features) +
+        groups.map((group) => groupHtml(group)).join("") +
+        timelineHtml(payload.event_timeline) +
         `</div>`;
     }
     root.innerHTML = body;
@@ -79,13 +105,14 @@ export async function renderPage() {
     render({ phase: "loading" });
     const url = new URL(window.location.href);
     const instrument = url.searchParams.get("instrument") || "btc-usdt-perp";
-    const timeframe = url.searchParams.get("timeframe") || "1d";
+    const query =
+      `?instrument_id=${encodeURIComponent(instrument)}` +
+      `&horizon=${encodeURIComponent(url.searchParams.get("horizon") || "daily")}`;
     try {
-      const response = await fetch(
-        `${SNAPSHOT_PATH}?instrument_id=${encodeURIComponent(instrument)}` +
-          `&timeframe=${encodeURIComponent(timeframe)}`,
-        { signal: controller.signal, cache: "no-store" }
-      );
+      const response = await fetch(`${CONTEXT_PATH}${query}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
       if (!response || !response.ok) throw new Error(`http_${response ? response.status : "noresponse"}`);
       const payload = await response.json();
       if (destroyed) return false;

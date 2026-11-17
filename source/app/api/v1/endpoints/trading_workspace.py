@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import CurrentUser, get_db_session, require_roles
 from app.repositories.market_repository import MarketRepository
-from app.schemas.trading_workspace import Instrument, Market
+from app.schemas.trading_workspace import CONTRACT_VERSION, Instrument, Market
 from app.services.trading_workspace import context_adapter
 from app.services.trading_workspace.features import FORMULA_VERSION
 from app.services.trading_workspace.history_assembly import (
@@ -174,6 +174,41 @@ def _structure_input(
     return outcome.workspace, assembly
 
 
+def _adapt_published_to_contract(
+    body: dict[str, Any], *, instrument: Instrument, market: str, horizon: str
+) -> dict[str, Any]:
+    """发布体 → 前端合同数组 DTO（R1 兼容适配）。
+
+    发布存储格式（单 ``published_view`` 对象、无 instruments 数组）保持不变
+    （已发布历史兼容）；前端 ``normalizePayload`` 消费 ``published_views[]`` /
+    ``instruments[]``。GET 出口处适配，不写库、不改发布。
+    """
+    payload = dict(body)
+    published_view = payload.get("published_view")
+    if isinstance(published_view, dict) and "published_views" not in payload:
+        payload["published_views"] = [published_view]
+    if "instruments" not in payload:
+        payload["instruments"] = [
+            {
+                "instrument_id": instrument.instrument_id,
+                "market": instrument.market.value
+                if hasattr(instrument.market, "value")
+                else str(instrument.market),
+                "asset": instrument.asset,
+                "venue": instrument.venue,
+                "product": instrument.product,
+                "quote_currency": instrument.quote_currency,
+                "settle_currency": instrument.settle_currency,
+                "calendar_id": instrument.calendar_id,
+            }
+        ]
+    payload["contract_version"] = payload.get("contract_version") or CONTRACT_VERSION
+    payload["market"] = market
+    payload["horizon"] = horizon
+    payload["instrument_id"] = instrument.instrument_id
+    return payload
+
+
 async def _load_candles(
     session: AsyncSession | None, instrument_id: str, interval: str, limit: int
 ) -> list[Any]:
@@ -219,6 +254,78 @@ def _row_ts_ms(row: Any) -> int | None:
 def _row_source(row: Any) -> str:
     value = _row_field(row, "source")
     return str(value) if value else "unknown"
+
+
+def _compute_closure(
+    *,
+    instrument_id: str,
+    market: str,
+    horizon: str,
+    interval: str,
+    limit: int,
+    profile: Any,
+):
+    """后台装配闭包工厂（R4/冷缺失共用）：读库 → 装配 → WorkspaceResult。
+
+    不抓源；发布由 WorkspaceRefreshService._run_job 完成。
+    """
+
+    async def _compute() -> Any:
+        from app.core.db import db_manager
+
+        async with db_manager.session() as read_session:
+            task_rows = await _load_candles(read_session, instrument_id, interval, limit)
+            task_instrument = await _instrument_contract(read_session, market, instrument_id)
+        if task_instrument is None:
+            raise HistoryAssemblyError(
+                "instrument_identity_incomplete",
+                f"标的 {instrument_id} 在后台任务中失去身份字段",
+            )
+        if not task_rows:
+            raise HistoryAssemblyError("no_closed_candles", "后台任务仍无已闭合 K 线")
+        now = datetime.now(UTC)
+        try:
+            result, _assembly = _structure_input(
+                instrument=task_instrument,
+                profile=profile,
+                interval=interval,
+                rows=task_rows,
+                now=now,
+            )
+        except HistoryAssemblyError as exc:
+            if exc.code in INTEGRITY_REASON_CODES:
+                raise
+            now = datetime.now(UTC)
+            try:
+                result = evaluate_workspace(
+                    instrument=task_instrument,
+                    profile=profile,
+                    as_of=now,
+                    candles=closed_rows_for_workspace(task_rows, bar_interval=interval, now=now),
+                    source_refs=[f"{instrument_id}:{interval}"],
+                )
+            except (HistoryAssemblyError, ServiceInputError) as failure:
+                raise HistoryAssemblyError("workspace_input_invalid", str(failure)) from failure
+        return result
+
+    return _compute
+
+
+def _enqueue_refresh_in_background(refresh: Any, scope: Any, compute: Any) -> None:
+    """R4：GET 内不等待的后台追新。dedupe 保证同一输入只建一个活动任务。
+
+    fire-and-forget：异常由任务回执落库（_fail_quietly），不抛回 GET。
+    """
+    import asyncio
+    import logging
+
+    async def _run() -> None:
+        try:
+            await refresh.request(scope, compute)
+        except Exception:  # noqa: BLE001 — 回执落库已在 _run_job 内完成
+            logging.getLogger(__name__).exception("background workspace refresh failed")
+
+    asyncio.create_task(_run())
 
 
 async def _instrument_contract(
@@ -307,20 +414,7 @@ async def read_workspace_opportunities(
     view_key = f"{instrument_id}|{horizon}|{profile.profile_id}"
     refresh = WorkspaceRefreshService()
     served = await refresh.served_view(view_key)
-    if served.is_success and served.market is not None:
-        # 命中已发布快照：直接返回发布体 + 端点上下文（GET 内无计算/无写库）。
-        payload = dict(served.market)
-        payload["market"] = market
-        payload["horizon"] = horizon
-        payload["instrument_id"] = instrument_id
-        payload["served_from"] = served.served_from
-        payload["published_at"] = served.published_at
-        payload["snapshot_id"] = served.snapshot_id
-        return payload
-
-    # 冷缺失（或发布损坏）：建可跟踪去重刷新任务，后台装配 + 发布。
-    # input 身份来自当前已闭合 K 线（读操作，允许在 GET 内）；无行时用
-    # cold 标记入队，compute 内再读仍无行则任务失败回执。
+    # 当前最新闭合 K 线身份（读操作）：用于判断发布是否落后（R4）。
     rows = await _load_candles(session, instrument_id, interval, limit)
     if rows:
         last = rows[-1]
@@ -333,6 +427,49 @@ async def read_workspace_opportunities(
         input_version = "cold:no_closed_candles"
         input_sequence = 0
 
+    if served.market is not None:
+        # R2 修正：命中条件是 market 非空（已发布 LKG）。is_success 语义是
+        # "本次任务成功"，无任务上下文的命中不算 success，不能用作命中条件。
+        # 命中已发布快照：发布体（单 published_view）→ 前端合同（数组 DTO）适配
+        # （R1：published_view/instruments 缺失导致前端空标的/空视图）。
+        # 存储格式不动（已发布历史兼容），只在 GET 出口适配。
+        payload = _adapt_published_to_contract(
+            dict(served.market),
+            instrument=instrument,
+            market=market,
+            horizon=horizon,
+        )
+        payload["served_from"] = served.served_from
+        payload["published_at"] = served.published_at
+        payload["snapshot_id"] = served.snapshot_id
+        # R4：头落后于当前已闭合 K 线 → 后台追新（不阻塞返回旧 LKG）。
+        # dedupe_key 保证同一输入只建一个活动任务。
+        if getattr(served, "input_version", None) != input_version:
+            scope = RefreshScope(
+                instrument_id=instrument_id,
+                horizon=horizon,
+                product=profile.profile_id,
+                input_version=input_version,
+                input_sequence=input_sequence,
+            )
+            _enqueue_refresh_in_background(
+                refresh,
+                scope,
+                _compute_closure(
+                    instrument_id=instrument_id,
+                    market=market,
+                    horizon=horizon,
+                    interval=interval,
+                    limit=limit,
+                    profile=profile,
+                ),
+            )
+            payload["refreshing"] = True
+            payload["refresh_view_key"] = view_key
+        return payload
+
+    # 冷缺失（或发布损坏）：建可跟踪去重刷新任务，后台装配 + 发布。
+
     scope = RefreshScope(
         instrument_id=instrument_id,
         horizon=horizon,
@@ -341,48 +478,17 @@ async def read_workspace_opportunities(
         input_sequence=input_sequence,
     )
 
-    async def _compute() -> Any:
-        # 后台任务：读库（独立读 session）→ 装配 → WorkspaceResult。
-        # 不抓源；发布由 WorkspaceRefreshService._run_job 完成。
-        from app.core.db import db_manager
-
-        async with db_manager.session() as read_session:
-            task_rows = await _load_candles(read_session, instrument_id, interval, limit)
-            task_instrument = await _instrument_contract(read_session, market, instrument_id)
-        if task_instrument is None:
-            raise HistoryAssemblyError(
-                "instrument_identity_incomplete",
-                f"标的 {instrument_id} 在后台任务中失去身份字段",
-            )
-        if not task_rows:
-            raise HistoryAssemblyError("no_closed_candles", "后台任务仍无已闭合 K 线")
-        now = datetime.now(UTC)
-        try:
-            result, _assembly = _structure_input(
-                instrument=task_instrument,
-                profile=profile,
-                interval=interval,
-                rows=task_rows,
-                now=now,
-            )
-        except HistoryAssemblyError as exc:
-            if exc.code in INTEGRITY_REASON_CODES:
-                raise
-            # 能力边界：产出 unconfirmed 视图（真实降级，不造机会）。
-            now = datetime.now(UTC)
-            try:
-                result = evaluate_workspace(
-                    instrument=task_instrument,
-                    profile=profile,
-                    as_of=now,
-                    candles=closed_rows_for_workspace(task_rows, bar_interval=interval, now=now),
-                    source_refs=[f"{instrument_id}:{interval}"],
-                )
-            except (HistoryAssemblyError, ServiceInputError) as failure:
-                raise HistoryAssemblyError("workspace_input_invalid", str(failure)) from failure
-        return result
-
-    receipt = await refresh.request(scope, _compute)
+    receipt = await refresh.request(
+        scope,
+        _compute_closure(
+            instrument_id=instrument_id,
+            market=market,
+            horizon=horizon,
+            interval=interval,
+            limit=limit,
+            profile=profile,
+        ),
+    )
     return {
         "market": market,
         "horizon": horizon,
@@ -400,6 +506,14 @@ async def read_workspace_opportunities(
         "view_key": receipt.view_key,
         "served_from": "refresh_receipt",
         "published_at": None,
+        # R2：前端按此回执轮询同一 GET（dedupe 复用任务），成功后重读发布；
+        # 回执本身不是 LKG，不得写入 sessionLastGood。
+        "poll_hint": {
+            "retry_after_seconds": 3,
+            "max_attempts": 20,
+            "terminal_url": f"/api/v1/trading-workspace/opportunities"
+            f"?market={market}&horizon={horizon}&instrument_id={instrument_id}",
+        },
         "versions": {
             "service": SERVICE_VERSION,
             "setups": SETUP_RULES_VERSION,
