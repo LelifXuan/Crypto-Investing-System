@@ -12,6 +12,11 @@
    绝不用"现在"顶替；
 6. 来源能力不足（未登记来源）时**降级而非 409**：真实行情照常返回、
    `structure_source="unconfirmed"` + 缺口码。
+
+2026-11-17（P11 阻断项 #2）：新增 `/context` 端点（`market_context` / `events` 的
+首个生产消费者）。该组测试钉住：as_of 解析与拒绝、块级 `availability=missing`
+（缺发布时钟不标 ready）、按 instrument 过滤（BTC 不收到股票专属）、摘要 ≤3、
+折叠项展开需显式参数。
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ from fastapi.testclient import TestClient
 from app.api.dependencies import get_db_session
 from app.api.v1.endpoints import trading_workspace as endpoint_module
 from app.main import create_app
+from app.services.trading_workspace import context_adapter as adapter_module
+from app.services.trading_workspace.events import macro_event
 
 EXPECTED_VERSIONS = ("service", "setups", "features", "projection")
 
@@ -393,3 +400,296 @@ def test_gateio_archive_source_is_registered_and_quote_basis_is_contracts():
     assert contract.volume_basis("SWAP") == "contracts"
     assert contract.quote_volume_archived is False
     assert "quanto_multiplier" in contract.notes
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-17：`/context` 端点（P11 阻断项 #2 接线）
+# ---------------------------------------------------------------------------
+
+CONTEXT_AS_OF = datetime(2026, 11, 17, 9, 0, tzinfo=timezone.utc)
+
+
+def _observation_row(*, indicator_key: str, value: str):
+    """构造 indicator_observations 行（列名与 ORM 一致；**无发布时钟**）。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        observation_id=f"obs-{indicator_key}",
+        indicator_key=indicator_key,
+        category="macro",
+        observation_ts=CONTEXT_AS_OF - timedelta(hours=6),
+        inserted_at=CONTEXT_AS_OF - timedelta(hours=5),
+        effective_start_ts=None,
+        effective_end_ts=None,
+        value_num=Decimal(value),
+        value_text=None,
+        value_json={},
+        source_provider="gateio_rwa",
+        source_ref=f"gateio_rwa:{indicator_key}",
+        is_preliminary=False,
+    )
+
+
+def _empty_inputs() -> adapter_module.ContextInputs:
+    return adapter_module.ContextInputs(
+        readings=adapter_module.macro_readings_from_observations(
+            [], units=adapter_module.declared_units()
+        ),
+        events=adapter_module.EventBatch(records=(), rejected=(), rows_read=0),
+        news=adapter_module.NewsBatch(
+            references=(), rejected=(), excluded_after_as_of=0, rows_read=0, limit=3
+        ),
+    )
+
+
+def _with_readings(readings) -> adapter_module.ContextInputs:
+    base = _empty_inputs()
+    return adapter_module.ContextInputs(readings=readings, events=base.events, news=base.news)
+
+
+def _with_events(events) -> adapter_module.ContextInputs:
+    base = _empty_inputs()
+    return adapter_module.ContextInputs(readings=base.readings, events=events, news=base.news)
+
+
+def _widen_news_limit(inputs: adapter_module.ContextInputs) -> adapter_module.ContextInputs:
+    news = inputs.news
+    return adapter_module.ContextInputs(
+        readings=inputs.readings,
+        events=inputs.events,
+        news=adapter_module.NewsBatch(
+            references=news.references,
+            rejected=news.rejected,
+            excluded_after_as_of=news.excluded_after_as_of,
+            rows_read=news.rows_read,
+            limit=adapter_module.EXPANDED_NEWS_LIMIT,
+        ),
+    )
+
+
+def _context_client(monkeypatch, *, inputs=None, instrument=None) -> TestClient:
+    """把目录身份与三个输入批次注入端点（不读生产库）。
+
+    ``instrument`` 显式给出时原样返回；否则只有 ``btc-usdt-perp`` 命中目录，
+    其他 id 返回 None（模拟"目录里没有/身份不全"），使拒绝分支可测。
+    """
+
+    async def fake_instrument(session, market, instrument_id):
+        if instrument is not None:
+            return instrument
+        return _instrument() if instrument_id == "btc-usdt-perp" else None
+
+    async def fake_inputs(session, *, instrument, as_of, include_full_timeline):
+        selected = inputs if inputs is not None else _empty_inputs()
+        if include_full_timeline:
+            return _widen_news_limit(selected)
+        return selected
+
+    monkeypatch.setattr(endpoint_module, "_instrument_contract", fake_instrument)
+    monkeypatch.setattr(endpoint_module, "_load_context_inputs", fake_inputs)
+    return _client()
+
+
+def test_context_endpoint_returns_three_groups_and_missing_when_no_data(monkeypatch):
+    """无数据 ⇒ 三组仍在、每组 ≤3、块级 missing + 原因；不填零、不空成功。"""
+    client = _context_client(monkeypatch)
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"market": "crypto", "horizon": "daily", "as_of": CONTEXT_AS_OF.isoformat()},
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["availability"] == "missing"
+    groups = payload["environment"]["groups"]
+    assert [group["group_id"] for group in groups] == [
+        "liquidity_rates",
+        "inflation_labor",
+        "risk_appetite",
+    ]
+    for group in groups:
+        assert len(group["core_values"]) <= 3
+        for item in group["core_values"]:
+            assert item["value"] is None
+            assert item["availability"] in {"missing", "unavailable"}
+            assert item["missing_reason"]
+    assert payload["summary_budget"] == {
+        "core_values_per_group": 3,
+        "events": 3,
+        "news_references": 3,
+        "full_timeline_requested": False,
+    }
+    assert payload["as_of_source"] == "query_parameter"
+    assert payload["bar_interval"] == "1d"
+    assert payload["profile_id"] == "crypto_daily"
+
+
+def test_context_endpoint_marks_publication_clock_gap_not_ready(monkeypatch):
+    """观测有值但无发布时钟：必须 `publication_clock_unverifiable`，不得 ready。"""
+    readings = adapter_module.macro_readings_from_observations(
+        [_observation_row(indicator_key="vix", value="19.03")],
+        units=adapter_module.declared_units(),
+    )
+    client = _context_client(monkeypatch, inputs=_with_readings(readings))
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat()},
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    vix = next(
+        item
+        for group in payload["environment"]["groups"]
+        for item in group["core_values"]
+        if item["key"] == "vix"
+    )
+    assert vix["availability"] == "missing"
+    assert vix["missing_reason"] == adapter_module.PUBLICATION_CLOCK_UNVERIFIABLE
+    assert vix["value"] is None
+    assert payload["availability"] == "missing"
+    assert adapter_module.PUBLICATION_CLOCK_UNVERIFIABLE in payload["gaps"]
+    assert payload["adapter"]["macro"]["status"] == "no_verifiable_publication_clock"
+
+
+def test_context_endpoint_rejects_naive_as_of(monkeypatch):
+    """naive as_of 一律 400（不按本地时区猜测）；缺省时用墙钟并如实标注。"""
+    client = _context_client(monkeypatch)
+    with client:
+        naive = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": "2026-11-17T09:00:00"},
+        )
+        bad = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": "not-a-timestamp"},
+        )
+        wall_clock = client.get("/api/v1/trading-workspace/context")
+    assert naive.status_code == 400
+    assert naive.json()["detail"]["code"] == "as_of_timezone_required"
+    assert bad.status_code == 400
+    assert bad.json()["detail"]["code"] == "as_of_unparsable"
+    assert wall_clock.status_code == 200, wall_clock.text
+    assert wall_clock.json()["as_of_source"] == "request_wall_clock"
+
+
+def test_context_endpoint_filters_events_by_instrument_asset(monkeypatch):
+    """BTC 视图不出现股票专属通道（跨资产泄漏 0 次）；事件本身仍进时间线。"""
+    record = macro_event(
+        publisher="bls",
+        subject="US",
+        reference_period="2026-10",
+        metric="us_cpi",
+        source_id="macro_event_calendar",
+        source_record_id="mec-1",
+        role="release",
+        event_time=CONTEXT_AS_OF - timedelta(days=3),
+        available_at=CONTEXT_AS_OF - timedelta(days=2),
+        received_at=CONTEXT_AS_OF - timedelta(days=2),
+        values={"actual": Decimal("2.9")},
+    )
+    events = adapter_module.EventBatch(records=(record,), rejected=(), rows_read=1)
+    client = _context_client(monkeypatch, inputs=_with_events(events))
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat()},
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    channels = [item["channel"] for item in payload["asset_conditionals"]["impacts"]]
+    assert "equity_risk_premium" not in channels
+    # 端点不注册 impact_rules：逐资产结论为空，缺口透明而不是继承别的资产
+    assert payload["asset_conditionals"]["impacts"] == []
+    assert payload["asset"] == "BTC"
+    assert payload["event_timeline"]["summary_count"] == 1
+
+
+def test_context_endpoint_event_summary_never_exceeds_three(monkeypatch):
+    records = tuple(
+        macro_event(
+            publisher="bls",
+            subject="US",
+            reference_period=f"2026-{index:02d}",
+            metric="us_cpi",
+            source_id="macro_event_calendar",
+            source_record_id=f"mec-{index}",
+            role="release",
+            event_time=CONTEXT_AS_OF - timedelta(days=index),
+            available_at=CONTEXT_AS_OF - timedelta(days=index),
+            received_at=CONTEXT_AS_OF - timedelta(days=index),
+            values={"actual": Decimal("2.9")},
+        )
+        for index in range(1, 8)
+    )
+    events = adapter_module.EventBatch(records=records, rejected=(), rows_read=7)
+    client = _context_client(monkeypatch, inputs=_with_events(events))
+    with client:
+        default = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat()},
+        )
+        expanded = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat(), "include_full_timeline": "true"},
+        )
+    assert default.status_code == 200, default.text
+    timeline = default.json()["event_timeline"]
+    assert len(timeline["summary_events"]) <= 3
+    assert timeline["all_events"] is None
+    assert expanded.status_code == 200, expanded.text
+    expanded_timeline = expanded.json()["event_timeline"]
+    assert len(expanded_timeline["summary_events"]) <= 3
+    assert expanded_timeline["all_events"] is not None
+    assert len(expanded_timeline["all_events"]) >= len(expanded_timeline["summary_events"])
+    assert expanded.json()["summary_budget"]["full_timeline_requested"] is True
+
+
+def test_context_endpoint_folded_values_require_explicit_flag(monkeypatch):
+    """折叠项默认不下发值；显式 include_folded_values 才展开（且字段集合完整）。"""
+    client = _context_client(monkeypatch)
+    with client:
+        default = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat()},
+        )
+        expanded = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"as_of": CONTEXT_AS_OF.isoformat(), "include_folded_values": "true"},
+        )
+    assert default.status_code == 200, default.text
+    for group in default.json()["environment"]["groups"]:
+        assert group["expanded"] is False
+        assert group["folded_values"] is None
+        assert group["folded_keys"]  # 键名恒下发
+    for group in expanded.json()["environment"]["groups"]:
+        assert group["expanded"] is True
+        assert group["folded_values"]
+        for item in group["folded_values"]:
+            assert set(item) >= {
+                "key",
+                "unit",
+                "availability",
+                "missing_reason",
+                "event_time",
+                "available_at",
+                "received_at",
+                "source",
+            }
+
+
+def test_context_endpoint_refuses_traditional_and_bad_instrument(monkeypatch):
+    client = _context_client(monkeypatch)
+    with client:
+        traditional = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"market": "traditional", "horizon": "daily"},
+        )
+        unknown = client.get(
+            "/api/v1/trading-workspace/context",
+            params={"instrument_id": "unknown-x"},
+        )
+    assert traditional.status_code == 409
+    assert traditional.json()["detail"]["code"] == "traditional_calendar_not_integrated"
+    assert unknown.status_code == 409
+    assert unknown.json()["detail"]["code"] == "instrument_identity_incomplete"

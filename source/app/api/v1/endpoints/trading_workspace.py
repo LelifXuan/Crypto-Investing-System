@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import CurrentUser, get_db_session, require_roles
 from app.repositories.market_repository import MarketRepository
 from app.schemas.trading_workspace import Instrument, Market
+from app.services.trading_workspace import context_adapter
 from app.services.trading_workspace.features import FORMULA_VERSION
 from app.services.trading_workspace.history_assembly import (
     HISTORY_ASSEMBLY_VERSION,
@@ -419,3 +420,162 @@ async def read_workspace_versions(
             },
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# 环境摘要 + 事件（P11 阻断项 #2 接线：market_context / events 的首个生产消费者）
+# ---------------------------------------------------------------------------
+
+#: ``as_of`` 的两种来源：显式参数（可回放）或请求墙钟（实时视图）。
+_AS_OF_QUERY = "query_parameter"
+_AS_OF_WALL_CLOCK = "request_wall_clock"
+
+
+def _parse_as_of(raw: str | None) -> tuple[datetime, str]:
+    """解析 ``as_of``：naive 一律拒绝（不静默按 UTC 猜），缺省用请求墙钟并如实标注。"""
+    if raw is None or not raw.strip():
+        return datetime.now(UTC), _AS_OF_WALL_CLOCK
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "as_of_unparsable", "message": f"as_of 不是 ISO8601 时间：{raw!r}"},
+        ) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "as_of_timezone_required",
+                "message": "as_of 必须带时区（如 2026-11-17T09:00:00Z），不按本地时区猜测。",
+            },
+        )
+    return parsed.astimezone(UTC), _AS_OF_QUERY
+
+
+async def _load_context_inputs(
+    session: AsyncSession | None,
+    *,
+    instrument: Instrument,
+    as_of: datetime,
+    include_full_timeline: bool,
+) -> context_adapter.ContextInputs:
+    """装配三个只读批次（宏观观测 / 日历事件 / 媒体参考）。
+
+    **不抓源、不写库**：三个 loader 都只读既有表；缺数据就返回空批次而不是补默认值。
+    单独成函数以便测试注入构造记录（真实库在测试里不出现）。
+
+    会话缺失时明确 503：环境上下文**不能**像可选证据那样降级成空（用户会把
+    "没有环境"读成"环境无风险"），所以宁可报错。
+    """
+    if session is None:
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "context_session_unavailable", "message": "数据库会话不可用。"},
+        )
+    news_limit = (
+        context_adapter.EXPANDED_NEWS_LIMIT
+        if include_full_timeline
+        else context_adapter.DEFAULT_NEWS_LIMIT
+    )
+    readings = await context_adapter.load_macro_readings(session, as_of=as_of)
+    events = await context_adapter.load_calendar_events(session, as_of=as_of)
+    news = await context_adapter.load_news_references(
+        session,
+        instrument_id=instrument.instrument_id,
+        asset=instrument.asset,
+        as_of=as_of,
+        limit=news_limit,
+    )
+    return context_adapter.ContextInputs(readings=readings, events=events, news=news)
+
+
+@router.get("/context")
+async def read_workspace_context(
+    market: str = Query("crypto"),
+    horizon: str = Query("daily"),
+    instrument_id: str = Query("btc-usdt-perp"),
+    as_of: str | None = Query(None, description="ISO8601（带时区）；省略则用请求墙钟"),
+    include_full_timeline: bool = Query(
+        False, description="True 时下发窗口内全部事件与更多媒体参考（摘要仍 ≤3）"
+    ),
+    include_folded_values: bool = Query(False, description="True 时展开每组折叠项（原值+来源）"),
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """工作区环境上下文：三组环境摘要（每组 ≤3 核心值）+ 相关工作区事件（≤3 条）。
+
+    与 ``/opportunities`` 的分工：机会端点回答"现在能做什么"，本端点回答"环境如何、
+    有哪些事件"。两者**不互相替代**，因此没有把 context 塞进机会响应（避免每次机会
+    扫描都额外做一轮宏观/事件读库，也避免两个不同新鲜度的块共用一个 ``snapshot_id``）。
+
+    诚实性合同（这些是硬约束，不是可选优化）：
+
+    1. **发布时钟不可核验 ⇒ 不标 ready**：``available_at`` 只来自显式声明字段；
+       生产库 ``indicator_observations`` 只有 ``observation_ts`` / ``inserted_at``，
+       所以当全部读数都缺发布时钟时，块级 ``availability="missing"``，
+       每个默认核心值 ``missing_reason="publication_clock_unverifiable"``、``value=None``
+       ——**不填零、不冒充实时宏观**。
+    2. **``as_of`` 之后可知的一律排除**（G-D03）：读数用 ``received_at``/``event_time``
+       双重拒绝，事件用 ``version_at(as_of)`` 回放，新闻按 ``ts_event``/``ts_ingest`` 双过滤。
+    3. **按 instrument 过滤**：媒体参考只来自 ``market_event_instruments`` 的已见证链接；
+       时间线按 ``asset``（BTC 不收到股票专属结论）与显式 ``AssetImpactRule`` 收窄。
+    4. **无数据 ⇒ ``availability="missing"`` + 原因**，不返回空成功也不返回 0。
+    """
+    profile, interval = _profile_for(market, horizon)
+    instrument = await _instrument_contract(session, market, instrument_id)
+    if instrument is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "instrument_identity_incomplete",
+                "message": (
+                    f"标的 {instrument_id} 缺少交易工作区合同所需身份字段"
+                    "（venue/product/乘数/日历）或市场不符，不能生成环境上下文。"
+                ),
+            },
+        )
+    resolved_as_of, as_of_source = _parse_as_of(as_of)
+    try:
+        inputs = await _load_context_inputs(
+            session,
+            instrument=instrument,
+            as_of=resolved_as_of,
+            include_full_timeline=include_full_timeline,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 — 明确 503，不静默空成功
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "context_inputs_unavailable",
+                "message": f"环境上下文读取失败：{exc}",
+            },
+        ) from exc
+
+    payload = context_adapter.build_context_payload(
+        asset=instrument.asset,
+        horizon=horizon,
+        as_of=resolved_as_of,
+        readings=inputs.readings,
+        events=inputs.events,
+        news=inputs.news,
+        instrument_id=instrument.instrument_id,
+        include_folded_values=include_folded_values,
+        include_full_timeline=include_full_timeline,
+    )
+    payload["market"] = market
+    payload["horizon"] = horizon
+    payload["instrument_id"] = instrument.instrument_id
+    payload["bar_interval"] = interval
+    payload["profile_id"] = profile.profile_id
+    payload["as_of_source"] = as_of_source
+    payload["requested_as_of"] = as_of
+    payload["summary_budget"] = {
+        "core_values_per_group": context_adapter.CORE_VALUES_PER_GROUP,
+        "events": context_adapter.EVENT_SUMMARY_LIMIT,
+        "news_references": inputs.news.limit,
+        "full_timeline_requested": include_full_timeline,
+    }
+    return payload
