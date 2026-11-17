@@ -496,8 +496,10 @@ export async function renderPage({ commands } = {}) {
       });
       if (!gate.isCurrent(ticket)) return false;
       // R2：刷新回执不是 LKG——不得 succeed，不得写入 sessionLastGood。
-      // 抛 refresh_pending 交 automaticRead 按 retryMs 重试（G-U04 页面不自建 timer）；
-      // 同一 ticket 超过上限则 gate.fail 终局。轮询 GET 走 dedupe 复用后台任务。
+      // 查公开任务端点终态（R2 错接修复：读 tw_refresh_job，不读内存服务）：
+      // success 则重读 GET 拿新发布（bypass 页面缓存）；failed 则业务原因 fail；
+      // queued/running 则抛 refresh_pending 交 automaticRead 按 retryMs 重试。
+      // 同一 ticket 超过上限则 gate.fail 终局。离页 abort 由 signal 传播取消。
       if (
         loaded.payload &&
         loaded.payload.availability === "refreshing" &&
@@ -512,12 +514,57 @@ export async function renderPage({ commands } = {}) {
           return false;
         }
         render();
-        const pending = new Error("workspace refresh pending");
-        pending.code = "refresh_pending";
-        pending.jobId = loaded.payload.job_id;
-        throw pending;
+        let job = null;
+        try {
+          const response = await fetch(
+            `/api/v1/trading-workspace/opportunities/refresh/${encodeURIComponent(loaded.payload.job_id)}`,
+            { signal, cache: "no-store" }
+          );
+          if (response && response.ok) job = await response.json();
+        } catch (error) {
+          if (error && error.name === "AbortError") throw error;
+          // 任务查询失败不判终局：抛 pending 等下一轮重试。
+        }
+        if (!gate.isCurrent(ticket)) return false;
+        if (job && job.status === "success" && job.snapshot_id) {
+          pollAttempts.delete(ticket.token);
+          // 成功立即绕过页面缓存重读并核新 snapshot（R2）。
+          const fresh = await loadContractPayload({
+            apiUrl:
+              buildWorkspaceApiUrl({
+                pathname: window.location.pathname,
+                horizon: urlState.horizon,
+                instrument: urlState.instrument,
+                product: urlState.product,
+              }) + `&t=${Date.now()}`,
+            signal,
+          });
+          if (!gate.isCurrent(ticket)) return false;
+          if (fresh && fresh.snapshot_id) {
+            loaded.payload = fresh;
+            loaded.degraded = false;
+            loaded.reason = null;
+          } else {
+            const pending = new Error("workspace refresh pending");
+            pending.code = "refresh_pending";
+            pending.jobId = loaded.payload.job_id;
+            throw pending;
+          }
+        } else if (job && (job.status === "failed" || job.status === "error")) {
+          pollAttempts.delete(ticket.token);
+          gate.fail(ticket, job.error_code || "refresh_failed");
+          render();
+          return false;
+        } else {
+          render();
+          const pending = new Error("workspace refresh pending");
+          pending.code = "refresh_pending";
+          pending.jobId = loaded.payload.job_id;
+          throw pending;
+        }
+      } else {
+        pollAttempts.delete(ticket.token);
       }
-      pollAttempts.delete(ticket.token);
       const mismatch = workspaceIdentityMismatch(loaded.payload, {
         market: urlState.market,
         horizon: urlState.horizon,

@@ -525,6 +525,48 @@ async def read_workspace_opportunities(
 
 
 @router.get(
+    "/opportunities/refresh/{job_id}",
+    summary="查询发布刷新任务终态（公开任务查询）",
+    description=(
+        "R2：tw_refresh_job 的公开读接口。前端按机会回执的 job_id 轮询此端点；"
+        "终态 success 后重读 opportunities（绕过页面缓存核新 snapshot）；"
+        "failed 读 error_code/error，不覆盖 LKG。离页取消轮询。"
+    ),
+    responses={
+        200: {"description": "任务回执（含终态 snapshot_id/error）"},
+        404: {"description": "未知 job_id"},
+    },
+)
+async def read_workspace_refresh_job(
+    job_id: str,
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """公开任务查询：读 tw_refresh_job，不读内存服务（R2 错接修复）。"""
+    from app.services.trading_workspace.publication import WorkspaceRefreshService
+
+    receipt = await WorkspaceRefreshService().receipt(job_id)
+    if receipt is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "refresh_job_not_found", "message": f"未知刷新任务 {job_id}"},
+        )
+    return {
+        "job_id": receipt.job_id,
+        "status": receipt.status,
+        "phase": receipt.phase,
+        "progress": receipt.progress,
+        "dedupe_key": receipt.dedupe_key,
+        "view_key": receipt.view_key,
+        "input_version": receipt.input_version,
+        "input_sequence": receipt.input_sequence,
+        "snapshot_id": receipt.snapshot_id,
+        "error_code": receipt.error_code,
+        "error": receipt.error,
+        "is_terminal": receipt.is_terminal,
+    }
+
+
+@router.get(
     "/versions",
     summary="口径版本 + 能力清单",
     description=(

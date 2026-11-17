@@ -753,3 +753,55 @@ def test_published_hit_is_adapted_to_frontend_contract_arrays():
     assert len(out["opportunities"]) == 1
     assert out["contract_version"]
     assert out["market"] == "crypto"
+
+
+def test_refresh_job_endpoint_reads_published_task_store(monkeypatch):
+    """R2：公开任务查询读 tw_refresh_job（不读内存服务）。
+
+    回执含终态 snapshot_id/error，前端 success 后重读 GET，failed 读业务原因。
+    """
+    from app.services.trading_workspace import publication as pub_module
+
+    async def fake_receipt(self, job_id):
+        assert job_id == "twjob_test001"
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            job_id="twjob_test001",
+            status="success",
+            phase="completed",
+            progress=100,
+            dedupe_key="dedupe-test",
+            view_key="btc-usdt-perp|h4|crypto_h4",
+            input_version="okx:history-candles:3:1",
+            input_sequence=1,
+            snapshot_id="snap-1",
+            error_code=None,
+            error=None,
+            is_terminal=True,
+        )
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "receipt", fake_receipt)
+    client = _patched_client(monkeypatch, rows=[])
+    with client:
+        response = client.get("/api/v1/trading-workspace/opportunities/refresh/twjob_test001")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["job_id"] == "twjob_test001"
+    assert payload["status"] == "success"
+    assert payload["snapshot_id"] == "snap-1"
+    assert payload["is_terminal"] is True
+
+
+def test_refresh_job_endpoint_404_for_unknown_job(monkeypatch):
+    from app.services.trading_workspace import publication as pub_module
+
+    async def fake_receipt(self, job_id):
+        return None
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "receipt", fake_receipt)
+    client = _patched_client(monkeypatch, rows=[])
+    with client:
+        response = client.get("/api/v1/trading-workspace/opportunities/refresh/nope")
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "refresh_job_not_found"
