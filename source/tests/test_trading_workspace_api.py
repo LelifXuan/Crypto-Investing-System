@@ -317,8 +317,12 @@ def test_mixed_archive_sources_are_409(monkeypatch):
 
 
 def test_unregistered_source_degrades_instead_of_409(monkeypatch):
-    """来源未登记属能力边界：真实行情照常返回，结构如实标未确认 + 缺口码。"""
-    rows = _archive_rows(300, source="gateio:futures.candlesticks")
+    """来源未登记属能力边界：真实行情照常返回，结构如实标未确认 + 缺口码。
+
+    2026-11-17：gateio:futures.candlesticks 已按适配器实际解析登记（生产库唯一
+    归档来源），故未登记反例改用确实没有契约的来源。
+    """
+    rows = _archive_rows(300, source="binance:futures.klines")
     client = _patched_client(monkeypatch, rows=rows)
     with client:
         response = client.get(
@@ -353,9 +357,7 @@ def test_versions_reports_real_structure_source(monkeypatch):
 
 def test_versions_degrades_structure_but_keeps_quotes_ready(monkeypatch):
     """来源未登记时：行情仍 ready（可显示真实数据），只有结构能力降级。"""
-    client = _patched_client(
-        monkeypatch, rows=_archive_rows(3, source="gateio:futures.candlesticks")
-    )
+    client = _patched_client(monkeypatch, rows=_archive_rows(3, source="binance:futures.klines"))
     with client:
         response = client.get("/api/v1/trading-workspace/versions")
     assert response.status_code == 200, response.text
@@ -375,3 +377,19 @@ def test_versions_stays_unconfirmed_when_no_candles(monkeypatch):
     capabilities = response.json()["capabilities"]["crypto"]
     assert capabilities["structure_source"] == "unconfirmed"
     assert capabilities["reason"] == "no_closed_candles"
+
+
+def test_gateio_archive_source_is_registered_and_quote_basis_is_contracts():
+    """生产库唯一归档来源 gateio:futures.candlesticks 必须有契约，且口径为合约张数。
+
+    该来源未登记时真实请求恒降级 unconfirmed（永远产不出机会）——这是 P0#1 报告的
+    阻塞项 #2。契约登记后仍需保证：成交量口径是 contracts，依赖成交量的派生指标
+    （RVOL/AVWAP）继续不可用，不得把张数当币数。
+    """
+    from app.services.trading_workspace.history_assembly import ARCHIVE_SOURCE_CONTRACTS
+
+    contract = ARCHIVE_SOURCE_CONTRACTS["gateio:futures.candlesticks"]
+    assert contract.provider == "gateio"
+    assert contract.volume_basis("SWAP") == "contracts"
+    assert contract.quote_volume_archived is False
+    assert "quanto_multiplier" in contract.notes
