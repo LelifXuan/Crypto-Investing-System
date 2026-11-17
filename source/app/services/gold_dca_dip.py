@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, fields, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from statistics import mean, pstdev
 from typing import Any, Literal, Sequence
 
@@ -30,11 +30,21 @@ ExecutionAction = Literal["daily_dca_only", "daily_dca_plus_dip_add", "manual_ch
 @dataclass(slots=True)
 class Candle:
     ts: datetime
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: float = 0.0
+    # 价格/数量事实 Decimal 端到端（T3 邻接清偿）：OHLCV 不再经 float 往返。
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal = Decimal("0")
+
+    def __post_init__(self) -> None:
+        # 兼容归一：测试/旧调用方的 float/int 字面量经 str() 转 Decimal，
+        # 归一后存层恒为 Decimal。
+        for key in ("open", "high", "low", "close", "volume"):
+            value = getattr(self, key)
+            if not isinstance(value, Decimal):
+                parsed = _decimal(value)
+                object.__setattr__(self, key, parsed if parsed is not None else Decimal("0"))
 
 
 @dataclass(slots=True)
@@ -94,15 +104,17 @@ class QuoteSnapshot:
 
 @dataclass(slots=True)
 class IndicatorSnapshot:
-    close: float
+    # 价格维 Decimal（T3 邻接清偿）：close/ema_*/atr_14 为价格量纲；
+    # 其余 rsi/percent_b/cci/收益率/回撤/z-score 为无量纲比率，保持 float。
+    close: Decimal
     rsi_14: float | None = None
-    ema_20: float | None = None
-    ema_50: float | None = None
-    ema_200: float | None = None
+    ema_20: Decimal | None = None
+    ema_50: Decimal | None = None
+    ema_200: Decimal | None = None
     percent_b: float | None = None
     cci_20: float | None = None
     kdj_j: float | None = None
-    atr_14: float | None = None
+    atr_14: Decimal | None = None
     natr_14: float | None = None
     obv_slope: float | None = None
     volume_zscore_20: float | None = None
@@ -115,6 +127,13 @@ class IndicatorSnapshot:
     close_vs_ema200_pct: float | None = None
     bollinger_reentry_signal: bool | None = None
     rsi_recovery_signal: bool | None = None
+
+    def __post_init__(self) -> None:
+        # 价格维兼容归一：测试/旧载荷的 float 价格经 str() 转 Decimal。
+        for key in ("close", "ema_20", "ema_50", "ema_200", "atr_14"):
+            value = getattr(self, key)
+            if value is not None and not isinstance(value, Decimal):
+                object.__setattr__(self, key, _decimal(value))
 
 
 @dataclass(slots=True)
@@ -184,6 +203,12 @@ class ExecutionPlan:
     diagnostics: dict[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
+        indicators_dict = _dataclass_to_dict(self.indicators) if self.indicators else None
+        if indicators_dict is not None:
+            # indicators 载荷 JSON 边界：价格维 Decimal 转十进制字符串。
+            indicators_dict = {
+                key: _indicator_value_to_json(value) for key, value in indicators_dict.items()
+            }
         return {
             "symbol": self.symbol,
             "as_of": self.as_of.isoformat(),
@@ -191,12 +216,14 @@ class ExecutionPlan:
             "daily_dca": _dataclass_to_dict(self.daily_dca),
             "dip_add": _dataclass_to_dict(self.dip_add),
             "execution": self.execution,
-            "indicators": _dataclass_to_dict(self.indicators) if self.indicators else None,
+            "indicators": indicators_dict,
             "diagnostics": self.diagnostics,
         }
 
 
 def _dataclass_to_dict(obj: Any) -> dict[str, Any]:
+    # 金额 Decimal 原样透出（DcaDecision/DipDecision 的 amount/qty 由
+    # Pydantic Response 模型按 Decimal 字段解析，不在此转字符串）。
     result: dict[str, Any] = {}
     for field_info in fields(obj):
         value = getattr(obj, field_info.name)
@@ -207,7 +234,35 @@ def _dataclass_to_dict(obj: Any) -> dict[str, Any]:
     return result
 
 
+def _indicator_value_to_json(value: Any) -> Any:
+    # indicators 载荷 JSON 边界：价格维 Decimal 转十进制字符串，
+    # 无量纲 float/bool/None 保持原样。
+    if isinstance(value, Decimal):
+        return str(value)
+    return value
+
+
+def _decimal(value: Any) -> Decimal | None:
+    """价格维解码：Decimal 端到端，禁止经 float 往返（T3 邻接清偿）。
+
+    非有限值与缺失一律返回 None，由调用方按缺数据处理。
+    """
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        parsed = value
+    elif isinstance(value, bool):
+        return None
+    else:
+        try:
+            parsed = Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError, AttributeError):
+            return None
+    return parsed if parsed.is_finite() else None
+
+
 def _float(value: Any) -> float | None:
+    # 无量纲比率解码（rsi/percent_b/cci/收益率/阈值）：保持 float。
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -219,46 +274,56 @@ def _field(candle: Any, key: str) -> Any:
     return candle.get(key) if isinstance(candle, dict) else getattr(candle, key, None)
 
 
-def _pct_change(current: float, previous: float | None) -> float | None:
+def _pct_change(current: Decimal | float, previous: Decimal | float | None) -> float | None:
+    # 输出为无量纲收益率，保持 float；输入兼容 Decimal 价格。
     if previous is None or previous == 0:
         return None
-    return (current / previous) - 1.0
+    try:
+        return float(Decimal(str(current)) / Decimal(str(previous)) - 1)
+    except (InvalidOperation, ValueError, TypeError, ZeroDivisionError):
+        return None
 
 
-def _ema(values: Sequence[float], window: int) -> float | None:
+def _ema(values: Sequence[Decimal | float], window: int) -> Decimal | None:
+    # 价格均线 Decimal 精确计算（T3 邻接清偿）；调用方按价格维消费。
     if not values:
         return None
-    multiplier = 2.0 / (window + 1.0)
-    current = values[0]
-    for value in values[1:]:
+    decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in values]
+    multiplier = Decimal(2) / (Decimal(window) + Decimal(1))
+    current = decimals[0]
+    for value in decimals[1:]:
         current = ((value - current) * multiplier) + current
     return current
 
 
-def _rsi(values: Sequence[float], window: int = 14) -> float | None:
+def _rsi(values: Sequence[Decimal | float], window: int = 14) -> float | None:
     if window <= 0 or len(values) < window + 1:
         return None
     value = rsi_wilder_series(values, window).current_value
     return float(value) if value is not None else None
 
 
-def _bollinger_percent_b(values: Sequence[float], window: int = 20) -> float | None:
+def _bollinger_percent_b(values: Sequence[Decimal | float], window: int = 20) -> float | None:
+    # %B 为无量纲输出，保持 float；输入经 float 兼容（不进金额计算）。
     if len(values) < window:
         return None
-    chunk = values[-window:]
-    middle = mean(chunk)
-    sigma = pstdev(chunk)
+    floats = [float(v) for v in values[-window:]]
+    middle = mean(floats)
+    sigma = pstdev(floats)
     upper = middle + 2.0 * sigma
     lower = middle - 2.0 * sigma
     if upper == lower:
         return None
-    return (values[-1] - lower) / (upper - lower)
+    return (floats[-1] - lower) / (upper - lower)
 
 
 def _cci(candles: Sequence[Candle], window: int = 20) -> float | None:
     if len(candles) < window:
         return None
-    typical = [(item.high + item.low + item.close) / 3.0 for item in candles[-window:]]
+    # CCI 为无量纲输出，保持 float；典型价经 float 兼容（不进金额计算）。
+    typical = [
+        float((item.high + item.low + item.close) / Decimal(3)) for item in candles[-window:]
+    ]
     typical_mean = mean(typical)
     mean_deviation = mean(abs(item - typical_mean) for item in typical)
     if mean_deviation == 0:
@@ -266,10 +331,11 @@ def _cci(candles: Sequence[Candle], window: int = 20) -> float | None:
     return (typical[-1] - typical_mean) / (0.015 * mean_deviation)
 
 
-def _atr(candles: Sequence[Candle], window: int = 14) -> float | None:
+def _atr(candles: Sequence[Candle], window: int = 14) -> Decimal | None:
+    # ATR 为价格量纲，Decimal 精确计算（T3 邻接清偿）。
     if len(candles) < window:
         return None
-    ranges: list[float] = [candles[0].high - candles[0].low]
+    ranges: list[Decimal] = [candles[0].high - candles[0].low]
     for idx in range(1, len(candles)):
         previous = candles[idx - 1].close
         current = candles[idx]
@@ -280,16 +346,17 @@ def _atr(candles: Sequence[Candle], window: int = 14) -> float | None:
                 abs(current.low - previous),
             )
         )
-    current_atr = mean(ranges[:window])
+    current_atr = sum(ranges[:window], Decimal(0)) / Decimal(window)
     for value in ranges[window:]:
-        current_atr = ((current_atr * (window - 1)) + value) / window
+        current_atr = ((current_atr * (window - 1)) + value) / Decimal(window)
     return current_atr
 
 
 def _volume_zscore(candles: Sequence[Candle], window: int = 20) -> float | None:
     if len(candles) < window:
         return None
-    volumes = [item.volume for item in candles[-window:]]
+    # 成交量 z-score 为无量纲输出，保持 float；输入经 float 兼容。
+    volumes = [float(item.volume) for item in candles[-window:]]
     sigma = pstdev(volumes)
     if sigma == 0:
         return None
@@ -298,18 +365,24 @@ def _volume_zscore(candles: Sequence[Candle], window: int = 20) -> float | None:
 
 def normalize_candle(item: Any) -> Candle | None:
     ts = _field(item, "ts") or _field(item, "ts_open") or _field(item, "timestamp")
-    close = _float(_field(item, "close"))
+    close = _decimal(_field(item, "close"))
     if ts is None or close is None:
         return None
     if isinstance(ts, str):
         ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+    def _price_or_close(key: str) -> Decimal:
+        parsed = _decimal(_field(item, key))
+        return parsed if parsed is not None else close
+
+    volume = _decimal(_field(item, "volume"))
     return Candle(
         ts=ts,
-        open=_float(_field(item, "open")) or close,
-        high=_float(_field(item, "high")) or close,
-        low=_float(_field(item, "low")) or close,
+        open=_price_or_close("open"),
+        high=_price_or_close("high"),
+        low=_price_or_close("low"),
         close=close,
-        volume=_float(_field(item, "volume")) or 0.0,
+        volume=volume if volume is not None else Decimal("0"),
     )
 
 
@@ -321,18 +394,28 @@ def build_indicator_snapshot(
     precomputed = precomputed or {}
 
     def precomputed_or(key, fallback):
+        # 无量纲槽：float 解码。
         value = _float(precomputed.get(key))
+        return value if value is not None else fallback()
+
+    def precomputed_price_or(key, fallback):
+        # 价格维槽：Decimal 解码（T3 邻接清偿）。
+        value = _decimal(precomputed.get(key))
         return value if value is not None else fallback()
 
     closes = [item.close for item in candles]
     latest = closes[-1]
-    ema_20 = precomputed_or("ema_20", lambda: _ema(closes, 20))
-    ema_50 = precomputed_or("ema_50", lambda: _ema(closes, 50))
-    ema_200 = precomputed_or("ema_200", lambda: _ema(closes, 200))
-    atr_14 = precomputed_or("atr_14", lambda: _atr(candles, 14))
-    natr_14 = precomputed_or(
-        "natr_14", lambda: (atr_14 / latest) if atr_14 is not None and latest else None
-    )
+    ema_20 = precomputed_price_or("ema_20", lambda: _ema(closes, 20))
+    ema_50 = precomputed_price_or("ema_50", lambda: _ema(closes, 50))
+    ema_200 = precomputed_price_or("ema_200", lambda: _ema(closes, 200))
+    atr_14 = precomputed_price_or("atr_14", lambda: _atr(candles, 14))
+    try:
+        natr_14 = precomputed_or(
+            "natr_14",
+            lambda: float(atr_14 / latest * 100) if atr_14 is not None and latest else None,
+        )
+    except (InvalidOperation, ValueError, TypeError, ZeroDivisionError):
+        natr_14 = None
     high_30 = max(closes[-30:]) if len(closes) >= 30 else max(closes)
     high_60 = max(closes[-60:]) if len(closes) >= 60 else max(closes)
     precomputed_rsi = _float(precomputed.get("rsi_14"))
@@ -366,22 +449,32 @@ def build_indicator_snapshot(
 def indicator_from_mapping(payload: dict[str, Any] | None) -> IndicatorSnapshot | None:
     if not payload:
         return None
-    close = _float(payload.get("close"))
+    close = _decimal(payload.get("close"))
     if close is None:
         return None
     allowed = {field.name for field in fields(IndicatorSnapshot)}
     values = {key: payload.get(key) for key in allowed if key in payload}
     values["close"] = close
-    return IndicatorSnapshot(**values)
+    # 价格维（ema_*/atr_14）按 Decimal 归一；无量纲槽保持 float。
+    for key in ("ema_20", "ema_50", "ema_200", "atr_14"):
+        if key in values:
+            parsed = _decimal(values[key])
+            values[key] = parsed
+    try:
+        return IndicatorSnapshot(**values)
+    except TypeError:
+        return None
 
 
-def _format_card_value(value: float | bool | None, unit: str, digits: int) -> str:
+def _format_card_value(value: Decimal | float | bool | None, unit: str, digits: int) -> str:
     if value is None:
         return "-"
     if isinstance(value, bool):
         return "是" if value else "否"
     if unit == "%":
-        return f"{value * 100:.{digits}f}%"
+        return f"{float(value) * 100:.{digits}f}%"
+    if isinstance(value, Decimal):
+        return f"{value:.{digits}f}"
     return f"{value:.{digits}f}"
 
 
@@ -441,13 +534,22 @@ def _bias_for_indicator(
 
 
 def _status_for_value(
-    value: float | bool | None, *, lower: float | None = None, upper: float | None = None
+    value: Decimal | float | bool | None,
+    *,
+    lower: float | None = None,
+    upper: float | None = None,
 ) -> str:
     if value is None:
         return "数据不足"
-    if lower is not None and isinstance(value, float) and value <= lower:
+    if isinstance(value, bool):
+        return "可用"
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return "可用"
+    if lower is not None and numeric <= lower:
         return "偏低"
-    if upper is not None and isinstance(value, float) and value >= upper:
+    if upper is not None and numeric >= upper:
         return "偏高"
     return "可用"
 

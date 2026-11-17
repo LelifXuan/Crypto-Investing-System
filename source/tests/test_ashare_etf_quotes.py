@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 
 import pytest
 
@@ -38,15 +39,15 @@ class SuccessfulProvider(EastmoneyDirectETFClient):
                 group_label=str(item["group_label"]),
                 market=str(item["market"]),
                 secid=str(item["secid"]),
-                last_price=1.23,
+                last_price=Decimal("1.23"),
                 change_pct=0.45,
-                change_amount=0.01,
-                volume=1000,
-                amount=1230,
-                high=1.25,
-                low=1.2,
-                open=1.21,
-                prev_close=1.22,
+                change_amount=Decimal("0.01"),
+                volume=Decimal("1000"),
+                amount=Decimal("1230"),
+                high=Decimal("1.25"),
+                low=Decimal("1.2"),
+                open=Decimal("1.21"),
+                prev_close=Decimal("1.22"),
                 turnover_rate=None,
                 volume_ratio=None,
                 quote_time=None,
@@ -90,7 +91,9 @@ def test_sina_quote_parser_preserves_live_source_and_utc_timestamp() -> None:
     assert len(quotes) == 1
     assert quotes[0].status == "ok"
     assert quotes[0].source == "sina_quote"
-    assert quotes[0].last_price == pytest.approx(1.12)
+    assert quotes[0].last_price == Decimal("1.12")
+    assert quotes[0].prev_close == Decimal("1.09")
+    assert quotes[0].change_amount == Decimal("1.12") - Decimal("1.09")
     assert quotes[0].change_pct == pytest.approx((1.12 - 1.09) / 1.09 * 100)
     assert quotes[0].quote_time is not None
     assert quotes[0].quote_time.isoformat() == "2026-08-24T06:30:00+00:00"
@@ -155,7 +158,7 @@ async def test_etf_provider_failure_returns_persistent_cached_quotes(tmp_path) -
     assert stale_payload["cache_status"] == "stale"
     assert len(rows) == 7
     assert all(item["status"] == "ok" for item in rows)
-    assert all(item["last_price"] == 1.23 for item in rows)
+    assert all(item["last_price"] == "1.23" for item in rows)
 
 
 @pytest.mark.asyncio

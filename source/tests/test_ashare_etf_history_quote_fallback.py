@@ -85,5 +85,7 @@ async def test_daily_history_is_explicit_stale_fallback(monkeypatch, tmp_path) -
     assert payload["source_status"] == "stale"
     assert payload["cache_status"] == "history_fallback"
     assert payload["freshness_state"] == "usable_stale"
-    assert item["last_price"] == 1.04
+    assert item["last_price"] == "1.04"
+    # 价格事实 Decimal 端到端：to_dict 输出十进制字符串（T2-residual 清偿）。
+    assert item["prev_close"] == "1.0"
     assert item["source"] == "sina_kline"

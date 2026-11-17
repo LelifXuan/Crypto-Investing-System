@@ -134,6 +134,34 @@ class PrecomputeWorker:
                 task.timeframe,
             )
             return
+        if task.page_type == "strategy_unified" and task.instrument_id:
+            # T5-residual 清偿：构建在读 session（写锁外），发布在短 writer
+            # 事务（写锁内无网络）。旧兜底分支全程持 writer 已移除。
+            from app.services.strategy_unified.unified_service import UnifiedStrategyService
+            from app.services.strategy_unified.write_journal import (
+                StrategyWriteJournal,
+            )
+
+            async with db_manager.session() as session:
+                journal = StrategyWriteJournal()
+                service = UnifiedStrategyService(
+                    MarketRepository(session),
+                    write_journal=journal,
+                    session_source=db_manager,
+                )
+                payload = await service.build_unified_strategy(
+                    task.instrument_id,
+                    force=task.reason != "strategy_bundle_published",
+                )
+            async with db_manager.writer_session() as session:
+                await precompute_service._execute_task(
+                    MarketRepository(session), task, unified_payload=payload
+                )
+            logger.info(
+                "strategy_unified precompute completed instrument=%s",
+                task.instrument_id,
+            )
+            return
         async with db_manager.writer_session() as session:
             await precompute_service._execute_task(MarketRepository(session), task)
 

@@ -64,9 +64,11 @@ SQLite会话初始化失败遗留写锁状态的问题已修复，取消事务�
 | ID | 优先级 / 状态 | 核查结果 | 下一步与验收 |
 |---|---|---|---|
 | E5 | P2 / CONDITIONAL | 初始 Alembic 迁移引用不存在的 `source/db/schema.sql`，也缺少 Alembic 配置。当前用户确认本机单用户SQLite，不能据此声称PostgreSQL历史迁移可重建。 | 若将来需要PostgreSQL，先独立核对12个迁移与ORM差异，建立空库和旧版本升级测试，再选择历史基线或新版本边界。当前不操作运行库。 |
-| I2 | P1 / OPEN | [只读审计](stash-audit-20261009.md)覆盖保存的跟踪文件及6个新测试；已恢复符合现行合同的监控并发读取与刷新竞态保护。旧宏观同步的客户端和服务端超时不一致仍未解决，旧stash原对象保留。 | 解决旧宏观同步的异步状态或有界超时，验证慢来源、取消和旧快照；不直接 pop 旧stash。 |
+| I2 | P1 / DONE（2026-11-17） | 宏观同步超时不一致已修：`services/macro/sync_pipeline.py::run_macro_sync` prepare 无 writer 取源、短 publish 事务内重查输入身份、整批 `macro_sync_batch_timeout_seconds=180s` 有界 + `_assert_no_ambient_writer` 防穿透（`tests/test_macro_sync_pipeline.py` + `test_macro_failure_boundaries.py` 28 项）。旧 stash 原对象保留未 pop。 | 保持 DONE；慢来源/取消/旧快照回归由上述 28 项守卫。 |
 | B3 | P2 / OPEN | ETF、技术分析及BTC衍生品已有隔离真实worker证据；宏观单个FRED来源和Blockworks新闻也有独立实测，其他来源不能由此推断。 | 继续按来源用隔离空库核对真实数据、终态、日志和快照换代；失败显示可恢复错误并保留旧值。 |
-| T2 | P3 / CONDITIONAL | 已恢复现行筹码模块测试；pandas-ta/TA-Lib 三个对照测试仍依赖可选库。 | 核心 Decimal 指标测试始终运行；可支持的第三方组合安装后执行对照。skip 注明缺失依赖，不豁免生产公式测试。 |
+| T2 | P3 / CONDITIONAL | 已恢复现行筹码模块测试；pandas-ta/TA-Lib 三个对照测试仍依赖可选库。**2026-11-17 残留清偿**：`AShareETFQuote` 价格维 Decimal 端到端（`to_decimal_or_none` + `to_dict` 十进制字符串）、`NavSeries.points` 存层 Decimal（`__post_init__` + `_as_price` 兼容归一）。 | 核心 Decimal 指标测试始终运行；可支持的第三方组合安装后执行对照。skip 注明缺失依赖，不豁免生产公式测试。 |
+| T3邻接 | P2 / DONE（2026-11-17） | 黄金执行引擎三项已迁移：`Candle` OHLCV + `IndicatorSnapshot.close/ema_*/atr_14` + `_ema/_atr/_pct_change` Decimal 精确计算；indicators 载荷 JSON 边界十进制字符串；无量纲（rsi/%B/cci/收益率/阈值）保持 float。`float_caliber.py` 已登记 + `ADJACENT_OPEN_ITEMS` 清空 + 守卫更新（36 项过）。 | 保持 DONE；`gold_direction._num()` 价格比较仍 float 中间量（无量纲输出），登记在册，不进金额计算。 |
+| T5-residual | P2 / DONE（2026-11-17） | strategy_unified 已读写分离：worker 新增 `strategy_unified` 分支（读 session 构建 + `write_journal`/`session_source=db_manager` 六周期独立读 + 短 writer 发布）；`_execute_task` 新增 `unified_payload` 直发通道（40 项过）。**范围外如实挂账**：`strategy`（非 unified）分支仍走兜底 writer，`indicator_monitoring` 8 处旧直写路径未删。 | strategy 分支与旧直写路径另卡处理，不在本残留范围关闭。 |
 | T5 | P3 / OPEN | [43条时长清单](motion-inventory-20261031.md)已分类，页面入场和监控骨架采用原token；语义反馈180ms仍同时存在CSS与JS定时清理。 | 将CSS反馈动画与JS生命周期作为一个合同处理；验证中断、状态重入和减弱动效，其他不同语义不机械合并。 |
 | U6 | P3 / OPEN | BTC隔离真实六源、四图及Blockworks单源20条旧新闻已有完整截图；不代表其他图表、新闻来源均有真实满载。 | 有相应真实数据后等待API settle并展开内容，2560×1440 fullPage核对遗漏图表、来源和新鲜度。 |
 | U7 | P2 / OPEN | [18组根表面对比度](contrast-baseline-20261009.md)指出的根文本token已修正并测量实际页面；透明叠层、渐变与各交互态尚未完整获证。 | 基于最终级联核对disabled/hover/focus及透明叠层的实际背景与字号，保留截图与对比数据。 |

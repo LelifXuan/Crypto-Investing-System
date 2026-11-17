@@ -9,6 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from app.core.config import settings
 from app.repositories.market_repository import MarketRepository
@@ -890,6 +891,7 @@ class PrecomputeService:
         analysis_inputs: PreparedAnalysisInputs | None = None,
         alert_inputs: PreparedCandleRefresh | None = None,
         structure_inputs: PreparedCandleRefresh | None = None,
+        unified_payload: dict[str, Any] | None = None,
     ) -> None:
         if task.page_type == "analysis" and task.instrument_id and task.timeframe:
             service = AnalysisBundleService(repository)
@@ -945,13 +947,23 @@ class PrecomputeService:
             from app.services.strategy_unified.publication import (
                 ensure_degraded_does_not_replace_lkg,
             )
-            from app.services.strategy_unified.unified_service import UnifiedStrategyService
 
+            # T5-residual 清偿：构建已在 worker 读 session 完成（写锁外），
+            # 此处只做短 writer 发布（写锁内无网络）。直调兼容：未带 payload
+            # 的旧调用走一次性构建（仅测试/兜底，生产走 worker 分支）。
             started = time.perf_counter()
-            payload = await UnifiedStrategyService(repository).build_unified_strategy(
-                task.instrument_id,
-                force=task.reason != "strategy_bundle_published",
-            )
+            if unified_payload is None:
+                from app.services.strategy_unified.unified_service import (
+                    UnifiedStrategyService,
+                )
+
+                assert repository is not None
+                unified_payload = await UnifiedStrategyService(repository).build_unified_strategy(
+                    task.instrument_id,
+                    force=task.reason != "strategy_bundle_published",
+                )
+            payload = unified_payload
+            assert repository is not None
             await ensure_degraded_does_not_replace_lkg(repository, task.cache_key, payload)
             now = datetime.now(timezone.utc)
             await repository.upsert_page_snapshot_cache(

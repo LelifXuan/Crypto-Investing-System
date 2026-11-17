@@ -1,5 +1,13 @@
 # 并行实施任务索引（2026-11-16）
 
+## 当前审查回执（2026-11-17，优先于下方历史状态）
+
+当前主目录候选HEAD `6cca512` 已由Codex审查6个相关模块，362项通过；这不是实网／浏览器／完整产品验收。integration维护代码未更新，但本目录存在独立新增成果，二者不能混报。每项后续交付写明代码根、HEAD、dirty差异及证据；禁止整树覆盖另一版本。
+
+D1/provider问题已按[C71](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/DECISIONS.md>)批准受约束方案A。优先交付真实来源身份→后台发布→只读GET→无fixture回退页面；同步继续自动信号复盘／计划／图表产品链。下方“P05.2完成”“P0#3闭合”等只保留对应模块证据，GET实际消费publication之前不能称生产链闭合。新代码继续由ZCODE实现，本轮Codex仅修改反馈文档。
+
+传统首批已定QQQ代币XQQQ-USDT与XAUT-USDT，撤销“等待用户选品”的阻断；NYSE／换月不属当前前置。自动信号复盘按C67纳入PD1；前台不加免责套话，知识百科不改。完整下一交付和当前状态以[产品路线图](<../../../Crypto Investing System.worktrees/integration/docs/trading-workspace-implementation-roadmap-20261111.md>)及[STATUS](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/STATUS.md>)为准，既有算法／历史事实不因旧任务降级而删除。
+
 按 `docs/codex-parallel-development-plan-20261111.md` 组织；本文件由主控 M 维护，
 执行槽只读。状态取值：待就绪 / 运行 / 待集成 / 验证失败 / 完成。
 
@@ -263,9 +271,15 @@ G-P01—P04 性能、G-M01—M04 退役校验、P10 退役（0/10）、P11 总�
 
 | # | 阻断项 | 代理 | 目标文件 |
 |---|---|---|---|
-| P1#8 | P07.4 ETH 与山寨币逐个开通 | 在飞 | instrument_universe.py（能力矩阵 + BTC 专属隔离 + 未登记拒绝） |
-| P1#10 | P03.4 新旧结果影子对照（G-V01） | 在飞 | shadow_compare.py（四类差异互斥 + 不可比单列 + 未解释=0 才可切换） |
-| P1#11 | P09.1—P09.3 回放/消融/成本压力 | 在飞 | replay.py（purge+embargo、消融三组、2 倍成本、预算竞争、insufficient_sample） |
+| P1#8 | P07.4 ETH 与山寨币逐个开通 | **完成** `a77956c` | instrument_universe.py 120 测：能力矩阵显式登记、未登记 raise、btc_only 隔离、not_available 带 gap_code |
+| P1#10 | P03.4 新旧结果影子对照（G-V01） | **判定器完成** `dc894a6` | shadow_compare.py 54 测：四类差异互斥、不可比单列、门禁三条件；旧链对接未完成 |
+| P1#11 | P09.1—P09.3 回放/消融/成本压力 | **完成** `a30f4c6` | replay.py 2657 行 / 76 测：purge+embargo、消融三组、2 倍成本、预算竞争、insufficient_sample；每份报告 edge_claim=none |
 
 三项共用纪律：不伪造真实结论；无真实数据的能力标 not_available / insufficient_sample；
 真实纵向案例与收益有效性结论需真实样本积累，不在本轮宣称完成。
+
+## P1 收口（2026-11-17 10:30）
+
+三项 P1 已完成判定器/框架层：P07.4 标的宇宙（120 测）、P03.4 影子对照（54 测，待接旧链）、
+P09 回放框架（76 测，不产出收益结论）。剩余 P0#2 接线在飞（market_context/events 进端点），
+P2（G-P/G-M 门禁、运行器统一）与 P10/P11 收口待办。

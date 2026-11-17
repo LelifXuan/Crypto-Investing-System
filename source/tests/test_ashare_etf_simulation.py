@@ -1321,7 +1321,7 @@ def test_rebalance_fires_only_when_overweight_beyond_band_and_sells() -> None:
     # 561560(目标25%,带宽5%)在 2025-11-01 后价格翻倍 → 权重大幅超配。
     boosted = []
     for d, p in nav["561560"].points:
-        boosted.append((d, p * 2.0 if d >= date(2025, 11, 1) else p))
+        boosted.append((d, p * Decimal("2") if d >= date(2025, 11, 1) else p))
     nav["561560"] = _build_nav("561560", "SH", boosted)
 
     result = run_simulation(

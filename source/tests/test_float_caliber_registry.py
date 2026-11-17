@@ -103,8 +103,10 @@ def test_dimensionless_entries_are_all_registered_float():
 
 
 def test_adjacent_open_items_are_documented_not_silently_dropped():
-    assert ADJACENT_OPEN_ITEMS
-    assert all("gold_dca_dip" in item for item in ADJACENT_OPEN_ITEMS)
+    # 2026-11-17 起 gold_dca_dip 三项已迁移为 Decimal 并登记在册，
+    # ADJACENT 必须为空；若未来新增遗留，必须显式登记、禁止静默吞掉。
+    assert ADJACENT_OPEN_ITEMS == ()
+    assert all("gold_dca_dip" not in str(item) for item in ADJACENT_OPEN_ITEMS)
 
 
 # ── 金额/价格合同迁移行为（technical_signal_classifier）─────────────────────

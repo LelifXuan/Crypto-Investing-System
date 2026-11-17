@@ -1,5 +1,7 @@
 # 交易工作区重构：实施路线图与工作安排
 
+**现行入口（2026-11-17）：** 本文下方保留原设计工作包，当前产品交付顺序、用户后续确认和裁决统一见[现行产品路线图](<../../Crypto Investing System.worktrees/integration/docs/trading-workspace-implementation-roadmap-20261111.md>)与[当前交接入口](<../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/START_HERE.md>)。本目录`dev/20261116-archive`有独立实现，尚未与integration合并；测试与完成状态必须分别记录。下一交付为BTC独立多周期判断、研究计划及自动信号复盘。传统首批已定OKX XQQQ-USDT／XAUT-USDT，不再待选品；不因本文旧“复盘UI不扩建”、fixture阶段、NYSE／换月规划覆盖用户新要求。
+
 日期：2026-11-11。版本：设计稿v1。全部工作包均为待实施，本文不代表已完成代码重构或应用验收。
 更新：2026-11-12。人工式工作量粗估仅保留为历史参考，撤回其到Codex连续运行日历工期的换算。
 

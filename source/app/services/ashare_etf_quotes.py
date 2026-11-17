@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from dataclasses import asdict, dataclass
@@ -60,13 +61,28 @@ def market_for_code(code: str) -> str:
     return "SH" if str(code).startswith(("5", "6")) else "SZ"
 
 
-def to_float_or_none(value: Any) -> float | None:
+def to_decimal_or_none(value: Any) -> Decimal | None:
     if value in (None, "", "-", "--"):
         return None
     try:
-        return float(Decimal(str(value)))
+        # 价格/金额/数量事实：Decimal 端到端，禁止经 float 往返（T2-residual 清偿）。
+        # Decimal(str(...)) 保留原始十进制精度；非有限值一律视为缺失。
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError, ArithmeticError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def to_float_or_none(value: Any) -> float | None:
+    # 无量纲比率（涨跌幅/换手率/量比）仍用 float：仅作展示统计，不进金额计算。
+    # 价格/金额字段禁止调用本函数，须用 to_decimal_or_none。
+    if value in (None, "", "-", "--"):
+        return None
+    try:
+        number = float(Decimal(str(value)))
     except (InvalidOperation, ValueError, TypeError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def ts_to_datetime_or_none(value: Any) -> datetime | None:
@@ -87,15 +103,17 @@ class AShareETFQuote:
     group_label: str
     market: str
     secid: str
-    last_price: float | None
+    # 价格/金额/数量事实：Decimal 端到端（T2-residual 清偿）。
+    # 无量纲比率（change_pct/turnover_rate/volume_ratio）保持 float。
+    last_price: Decimal | None
     change_pct: float | None
-    change_amount: float | None
-    volume: float | None
-    amount: float | None
-    high: float | None
-    low: float | None
-    open: float | None
-    prev_close: float | None
+    change_amount: Decimal | None
+    volume: Decimal | None
+    amount: Decimal | None
+    high: Decimal | None
+    low: Decimal | None
+    open: Decimal | None
+    prev_close: Decimal | None
     turnover_rate: float | None
     volume_ratio: float | None
     quote_time: datetime | None
@@ -104,7 +122,22 @@ class AShareETFQuote:
     error_message: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        # JSON/cache 边界：Decimal 转十进制字符串（与 AShareEtfQuoteRead.Money
+        # 的 PlainSerializer 口径一致）；float 比率与 datetime 保持原样。
+        payload = asdict(self)
+        for key in (
+            "last_price",
+            "change_amount",
+            "volume",
+            "amount",
+            "high",
+            "low",
+            "open",
+            "prev_close",
+        ):
+            value = payload.get(key)
+            payload[key] = str(value) if isinstance(value, Decimal) else None
+        return payload
 
 
 class EastmoneyDirectETFClient:
@@ -193,15 +226,15 @@ class EastmoneyDirectETFClient:
                 group_label=str(item.get("group_label") or ""),
                 market=market_for_code(code),
                 secid=secid_for_code(code),
-                last_price=to_float_or_none(row.get("f2")),
+                last_price=to_decimal_or_none(row.get("f2")),
                 change_pct=to_float_or_none(row.get("f3")),
-                change_amount=to_float_or_none(row.get("f4")),
-                volume=to_float_or_none(row.get("f5")),
-                amount=to_float_or_none(row.get("f6")),
-                high=to_float_or_none(row.get("f15")),
-                low=to_float_or_none(row.get("f16")),
-                open=to_float_or_none(row.get("f17")),
-                prev_close=to_float_or_none(row.get("f18")),
+                change_amount=to_decimal_or_none(row.get("f4")),
+                volume=to_decimal_or_none(row.get("f5")),
+                amount=to_decimal_or_none(row.get("f6")),
+                high=to_decimal_or_none(row.get("f15")),
+                low=to_decimal_or_none(row.get("f16")),
+                open=to_decimal_or_none(row.get("f17")),
+                prev_close=to_decimal_or_none(row.get("f18")),
                 turnover_rate=to_float_or_none(row.get("f8")),
                 volume_ratio=to_float_or_none(row.get("f10")),
                 quote_time=ts_to_datetime_or_none(row.get("f124")),
@@ -321,19 +354,22 @@ class SinaETFQuoteClient:
                 )
                 continue
             code = str(item["code"])
-            open_price = to_float_or_none(fields[1])
-            prev_close = to_float_or_none(fields[2])
-            last_price = to_float_or_none(fields[3])
+            open_price = to_decimal_or_none(fields[1])
+            prev_close = to_decimal_or_none(fields[2])
+            last_price = to_decimal_or_none(fields[3])
             change_amount = (
                 last_price - prev_close
                 if last_price is not None and prev_close is not None
                 else None
             )
-            change_pct = (
-                change_amount / prev_close * 100
-                if change_amount is not None and prev_close
-                else None
-            )
+            try:
+                change_pct = (
+                    float(change_amount / prev_close * 100)
+                    if change_amount is not None and prev_close
+                    else None
+                )
+            except (InvalidOperation, ValueError, TypeError, ZeroDivisionError):
+                change_pct = None
             quote_time = None
             try:
                 quote_time = (
@@ -355,10 +391,10 @@ class SinaETFQuoteClient:
                     last_price=last_price,
                     change_pct=change_pct,
                     change_amount=change_amount,
-                    volume=to_float_or_none(fields[8]),
-                    amount=to_float_or_none(fields[9]),
-                    high=to_float_or_none(fields[4]),
-                    low=to_float_or_none(fields[5]),
+                    volume=to_decimal_or_none(fields[8]),
+                    amount=to_decimal_or_none(fields[9]),
+                    high=to_decimal_or_none(fields[4]),
+                    low=to_decimal_or_none(fields[5]),
                     open=open_price,
                     prev_close=prev_close,
                     turnover_rate=None,
@@ -616,16 +652,19 @@ class AShareETFQuoteService:
                     raise ValueError("no verified final daily bar")
                 latest = points[-1]
                 previous = points[-2] if len(points) > 1 else {}
-                close = to_float_or_none(latest.get("close"))
-                previous_close = to_float_or_none(previous.get("close"))
+                close = to_decimal_or_none(latest.get("close"))
+                previous_close = to_decimal_or_none(previous.get("close"))
                 if close is None:
                     raise ValueError("daily history has no close")
                 change_amount = close - previous_close if previous_close is not None else None
-                change_pct = (
-                    change_amount / previous_close * 100
-                    if change_amount is not None and previous_close
-                    else None
-                )
+                try:
+                    change_pct = (
+                        float(change_amount / previous_close * 100)
+                        if change_amount is not None and previous_close
+                        else None
+                    )
+                except (InvalidOperation, ValueError, TypeError, ZeroDivisionError):
+                    change_pct = None
                 trade_date = datetime.fromisoformat(str(latest["date"]))
                 quote_time = trade_date.replace(tzinfo=UTC)
                 output.append(
@@ -640,11 +679,11 @@ class AShareETFQuoteService:
                         last_price=close,
                         change_pct=change_pct,
                         change_amount=change_amount,
-                        volume=to_float_or_none(latest.get("volume")),
-                        amount=to_float_or_none(latest.get("amount")),
-                        high=to_float_or_none(latest.get("high")),
-                        low=to_float_or_none(latest.get("low")),
-                        open=to_float_or_none(latest.get("open")),
+                        volume=to_decimal_or_none(latest.get("volume")),
+                        amount=to_decimal_or_none(latest.get("amount")),
+                        high=to_decimal_or_none(latest.get("high")),
+                        low=to_decimal_or_none(latest.get("low")),
+                        open=to_decimal_or_none(latest.get("open")),
                         prev_close=previous_close,
                         turnover_rate=None,
                         volume_ratio=None,

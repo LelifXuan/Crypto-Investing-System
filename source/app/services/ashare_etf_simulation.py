@@ -105,11 +105,24 @@ def _split_period_cash(
 class NavSeries:
     code: str
     market: str
-    points: list[tuple[date, float]]  # sorted ascending
+    # 价格事实 Decimal 端到端（T2-residual 清偿）：上游 EtfKlinePoint.close
+    # 本就是 Decimal，存层不再经 float 往返。__post_init__ 保留对历史
+    # float 字面量（测试/旧缓存）的兼容归一化，归一后存层恒为 Decimal。
+    points: list[tuple[date, Decimal]]  # sorted ascending
     name: str | None = None
 
+    def __post_init__(self) -> None:
+        normalized: list[tuple[date, Decimal]] = []
+        for trade_date, price in self.points:
+            if price is None:
+                continue
+            parsed = price if isinstance(price, Decimal) else Decimal(str(price))
+            if parsed.is_finite() and parsed > 0:
+                normalized.append((trade_date, parsed))
+        object.__setattr__(self, "points", normalized)
+
     @property
-    def by_date(self) -> dict[date, float]:
+    def by_date(self) -> dict[date, Decimal]:
         return dict(self.points)
 
 
@@ -173,7 +186,7 @@ class _DrawdownTracker:
 
 def _drawdown_portfolio_value(
     state: _SimState,
-    prices_by_code: dict[str, dict[date, float]],
+    prices_by_code: dict[str, dict[date, Decimal]],
     day: date,
 ) -> Decimal | None:
     """Value every held share at that day's price without inventing observations."""
@@ -185,7 +198,7 @@ def _drawdown_portfolio_value(
         price = prices_by_code.get(code, {}).get(day)
         if price is None or price <= 0:
             return None
-        value += (Decimal(shares) * Decimal(str(price))).quantize(Decimal("0.01"))
+        value += (Decimal(shares) * price).quantize(Decimal("0.01"))
     return value.quantize(Decimal("0.01"))
 
 
@@ -200,15 +213,39 @@ def _bandwidth_for(code: str, params: EtfSimulationParams) -> Decimal:
     return max(target * params.bandwidth_pct, params.bandwidth_floor_pp).quantize(Decimal("0.0001"))
 
 
-def _order_cost(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
+def _as_price(value: Decimal | float | int | str | None) -> Decimal | None:
+    """内部价格入参兼容归一：Decimal 直接用，float/int/str 经 str() 转 Decimal。
+
+    生产链路传入的已是 Decimal 存层价格；测试/旧调用方的 float 字面量
+    在此归一，避免在每个调用点重复 Decimal(str(...)) 往返。
+    非有限值与非正值一律视为缺失（调用方按 HOLD/拒绝处理）。
+    """
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        parsed = value
+    else:
+        try:
+            parsed = Decimal(str(value))
+        except Exception:
+            return None
+    if not parsed.is_finite() or parsed <= 0:
+        return None
+    return parsed
+
+
+def _order_cost(
+    price: Decimal | float | int | str | None, lots: int, params: EtfSimulationParams
+) -> Decimal:
     """Cash needed for a BUY of ``lots`` whole lots at ``price``.
 
     Buy price pays slippage (ask = price × (1+slip)); commission is
     ``max(notional × rate, min_commission)`` on the pre-slippage notional.
     """
+    clean = _as_price(price)
     return estimate_order(
         lots * params.lot_size,
-        Decimal(str(price)),
+        clean if clean is not None else Decimal("0"),
         params.commission_rate,
         params.min_commission,
         params.slippage_rate,
@@ -216,15 +253,18 @@ def _order_cost(price: float, lots: int, params: EtfSimulationParams) -> Decimal
     )[3]
 
 
-def _sell_proceeds(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
+def _sell_proceeds(
+    price: Decimal | float | int | str | None, lots: int, params: EtfSimulationParams
+) -> Decimal:
     """Cash proceeds of SELLING ``lots`` whole lots at ``price``.
 
     Sell price absorbs slippage (bid = price × (1−slip)); commission is
     deducted. Never negative (defensive against absurd price inputs).
     """
+    clean = _as_price(price)
     return estimate_order(
         lots * params.lot_size,
-        Decimal(str(price)),
+        clean if clean is not None else Decimal("0"),
         params.commission_rate,
         params.min_commission,
         params.slippage_rate,
@@ -232,11 +272,14 @@ def _sell_proceeds(price: float, lots: int, params: EtfSimulationParams) -> Deci
     )[3]
 
 
-def _order_friction(price: float, lots: int, params: EtfSimulationParams) -> Decimal:
+def _order_friction(
+    price: Decimal | float | int | str | None, lots: int, params: EtfSimulationParams
+) -> Decimal:
     """Total friction (slippage + commission) of an order for accounting."""
+    clean = _as_price(price)
     _, commission, slippage, _ = estimate_order(
         lots * params.lot_size,
-        Decimal(str(price)),
+        clean if clean is not None else Decimal("0"),
         params.commission_rate,
         params.min_commission,
         params.slippage_rate,
@@ -245,7 +288,11 @@ def _order_friction(price: float, lots: int, params: EtfSimulationParams) -> Dec
     return commission + slippage
 
 
-def _max_affordable_lots(cash: Decimal, price: float, params: EtfSimulationParams) -> int:
+def _max_affordable_lots(
+    cash: Decimal,
+    price: Decimal | float | int | str | None,
+    params: EtfSimulationParams,
+) -> int:
     """Largest whole-lot count one order can afford without breaching the reserve.
 
     Commission grows with notional so ``_order_cost`` is monotonic in lots —
@@ -270,7 +317,7 @@ def _max_affordable_lots(cash: Decimal, price: float, params: EtfSimulationParam
 def _target_shares(
     code: str,
     portfolio_value: Decimal,
-    price: float,
+    price: Decimal | float | int | str | None,
     params: EtfSimulationParams,
     *,
     band: Decimal | None = None,
@@ -293,17 +340,18 @@ def _target_shares(
     if band is not None:
         raw_weight = max(raw_weight - band, Decimal("0"))
     target_value = (portfolio_value * raw_weight).quantize(Decimal("0.01"))
-    if price is None or price <= 0:
+    clean = _as_price(price)
+    if clean is None:
         return 0
     lots = int(
-        (target_value / (Decimal(str(price)) * Decimal(params.lot_size))).quantize(
+        (target_value / (clean * Decimal(params.lot_size))).quantize(
             Decimal("0"), rounding=ROUND_HALF_UP
         )
     )
     return lots * params.lot_size
 
 
-def _last_price_on_or_before(nav: NavSeries | None, asof: date) -> float | None:
+def _last_price_on_or_before(nav: NavSeries | None, asof: date) -> Decimal | None:
     """Last known close on-or-before ``asof`` (binary search; points ascending).
 
     Used ONLY for mark-to-market valuation of the cashflow sleeve: when a
@@ -316,7 +364,7 @@ def _last_price_on_or_before(nav: NavSeries | None, asof: date) -> float | None:
     if nav is None or not nav.points:
         return None
     lo, hi = 0, len(nav.points) - 1
-    best: float | None = None
+    best: Decimal | None = None
     while lo <= hi:
         mid = (lo + hi) // 2
         d, close = nav.points[mid]
@@ -339,7 +387,7 @@ def _halo_portfolio_value(
         price = _price_for_held_position(state, nav_by_code, code, asof)
         if price is None or price <= 0:
             continue
-        total += Decimal(state.shares[code]) * Decimal(str(price))
+        total += Decimal(state.shares[code]) * price
     return total.quantize(Decimal("0.01"))
 
 
@@ -348,7 +396,7 @@ def _price_for_held_position(
     nav_by_code: dict[str, NavSeries],
     code: str,
     asof: date,
-) -> Decimal | float | None:
+) -> Decimal | None:
     price = nav_by_code[code].by_date.get(asof)
     if (price is None or price <= 0) and state.shares[code] > 0:
         raise ValueError(f"{code} 在 {asof} 的持仓价格缺失，无法可靠回放；请先更新历史行情")
@@ -465,7 +513,9 @@ def _initial_build(
 # ---------------------------------------------------------------------------
 
 
-def _month_end_trading_day(month_first: date, nav_by_date: dict[date, float]) -> date | None:
+def _month_end_trading_day(
+    month_first: date, nav_by_date: dict[date, Decimal | None]
+) -> date | None:
     """Return the last trading day on-or-before the calendar month-end.
 
     ``month_first`` is the first day of the month. We walk forward up to
@@ -490,7 +540,7 @@ def _month_end_trading_day(month_first: date, nav_by_date: dict[date, float]) ->
 def _advance_trading_days(
     anchor: date,
     n: int,
-    nav_by_date: dict[date, float],
+    nav_by_date: dict[date, Decimal | None],
 ) -> date | None:
     """Return the trading day that is exactly ``n`` trading days after ``anchor``.
 
@@ -517,7 +567,7 @@ def _advance_trading_days(
 
 def _first_trading_day(
     month_first: date,
-    nav_by_date: dict[date, float],
+    nav_by_date: dict[date, Decimal | None],
 ) -> date | None:
     """Return the first trading day on-or-after ``month_first`` with NAV.
 
@@ -557,7 +607,7 @@ def _iso_week_key(d: date) -> str:
 def _funding_dates_in_month(
     month_first: date,
     month_end: date,
-    calendar: dict[date, float],
+    calendar: dict[date, Decimal | None],
     frequency: str,
     *,
     completed_through: date | None = None,
@@ -697,7 +747,7 @@ def run_simulation(
         coverage_end = min(coverage_end, latest_common)
     else:
         merged_dates = set()
-    merged_calendar: dict[date, float] = {d: None for d in merged_dates}
+    merged_calendar: dict[date, Decimal | None] = {d: None for d in merged_dates}
 
     state = _SimState(
         shares={c: 0 for c in ALL_HALO_CODES},
@@ -1111,11 +1161,9 @@ def _quarterly_rebalance(
     current_w: dict[str, float] = {}
     for code in ALL_HALO_CODES:
         price = nav_by_code[code].by_date.get(asof)
-        v = (
-            Decimal(state.shares[code]) * Decimal(str(price))
-            if price is not None and price > 0
-            else Decimal("0")
-        )
+        # 权重比较为无量纲比率：Decimal 精确算出权重后一次性转 float 比较
+        # （阈值语义与历史一致，不进金额计算）。价格本身已是 Decimal 存层。
+        v = Decimal(state.shares[code]) * price if price is not None and price > 0 else Decimal("0")
         current_w[code] = float((v / total_value).quantize(Decimal("0.000001")))
     target_w = {
         code: float(params.target_weights.get(code, Decimal("0"))) for code in ALL_HALO_CODES

@@ -295,6 +295,35 @@ FLOAT_CALIBER_REGISTRY: tuple[FloatCaliberEntry, ...] = (
         REGISTERED_FLOAT,
         "RSI/%B/CCI/z-score 阈值与 vote/score，无量纲",
     ),
+    # ── gold 执行引擎价格维（app/services/gold_dca_dip.py · T3 邻接清偿）─────
+    FloatCaliberEntry(
+        "app/services/gold_dca_dip.py",
+        "Candle OHLCV（open/high/low/close/volume）",
+        PRICE,
+        DECIMAL_CONTRACT,
+        "Decimal 端到端；normalize_candle 经 _decimal 解码，不再经 float 往返",
+    ),
+    FloatCaliberEntry(
+        "app/services/gold_dca_dip.py",
+        "IndicatorSnapshot.close/ema_20/ema_50/ema_200/atr_14",
+        PRICE,
+        DECIMAL_CONTRACT,
+        "价格维 Decimal；indicators 载荷 JSON 边界输出十进制字符串",
+    ),
+    FloatCaliberEntry(
+        "app/services/gold_dca_dip.py",
+        "_ema/_atr/_pct_change 价格计算管线",
+        PRICE,
+        DECIMAL_CONTRACT,
+        "EMA/ATR Decimal 精确计算；_pct_change 输出无量纲 float，输入兼容 Decimal",
+    ),
+    FloatCaliberEntry(
+        "app/services/gold_dca_dip.py",
+        "_rsi/_bollinger_percent_b/_cci/_volume_zscore + 信号阈值/卡片",
+        DIMENSIONLESS,
+        REGISTERED_FLOAT,
+        "无量纲输出保持 float；_bollinger/_cci/_volume 输入经 float 兼容",
+    ),
 )
 
 # 已核对为无 float 承载（全 Decimal 或无浮点）的 T3 作用域模块。
@@ -315,15 +344,9 @@ T3_SCOPE_MODULES: frozenset[str] = (
     frozenset(entry.module for entry in FLOAT_CALIBER_REGISTRY) | CLEAN_MODULES
 )
 
-# 相邻遗留（不在本卡迁移范围，禁止静默吞掉）：黄金执行引擎的指标快照仍以
-# float 承载价格并进入 /gold/execution/plan 的 indicators 载荷
-# （IndicatorSnapshot.close/ema_*/atr_14、Candle OHLCV、normalize_candle
-# float 解码）。建议后续单独卡按同一规则迁移为 Decimal。
-ADJACENT_OPEN_ITEMS: tuple[str, ...] = (
-    "app/services/gold_dca_dip.py:IndicatorSnapshot.close/ema_20/ema_50/ema_200/atr_14",
-    "app/services/gold_dca_dip.py:Candle OHLCV + normalize_candle float 解码",
-    "app/services/gold_dca_dip.py:_ema/_atr/_rsi/_bollinger/_cci 价格中间量 float 管线",
-)
+# 相邻遗留：2026-11-17 起为空。黄金执行引擎三项（IndicatorSnapshot 价格维、
+# Candle OHLCV、价格中间量管线）已按同一规则迁移为 Decimal 并登记在册。
+ADJACENT_OPEN_ITEMS: tuple[str, ...] = ()
 
 
 def contract_violations() -> list[FloatCaliberEntry]:
