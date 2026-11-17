@@ -72,27 +72,32 @@ def render_page(request: Request, title: str, page_id: str):
 
 @web_router.get("/macro-calendar-page")
 async def macro_calendar_page(request: Request):
-    return render_page(request, PAGE_TITLES["macro-calendar"], "macro-calendar")
+    # P10 退役：宏观日历并入 /context 时间线。旧链接显式重定向，不渲染旧页。
+    return RedirectResponse(url="/context", status_code=307)
 
 
 @web_router.get("/research-page")
 async def research_page(request: Request):
-    return render_page(request, PAGE_TITLES["research-workbench"], "research-workbench")
+    # P10 退役：研究工作台由 /crypto 工作区主体替代。
+    return RedirectResponse(url="/crypto", status_code=307)
 
 
 @web_router.get("/market-events-page")
 async def market_events_page(request: Request):
-    return render_page(request, PAGE_TITLES["market-events"], "market-events")
+    # P10 退役：市场事件并入 /context 时间线。
+    return RedirectResponse(url="/context", status_code=307)
 
 
 @web_router.get("/monitoring-page")
 async def monitoring_page(request: Request):
-    return render_page(request, PAGE_TITLES["monitoring-overview"], "monitoring-overview")
+    # P10 退役：监控总览由 /context 环境摘要替代。
+    return RedirectResponse(url="/context", status_code=307)
 
 
 @web_router.get("/dashboard")
 async def dashboard_page(request: Request):
-    return render_page(request, PAGE_TITLES["monitoring-overview"], "monitoring-overview")
+    # P10 退役：旧 dashboard 别名同监控总览一并重定向。
+    return RedirectResponse(url="/context", status_code=307)
 
 
 @web_router.get("/structure-page")
@@ -119,17 +124,21 @@ async def knowledge_page(request: Request):
 
 @web_router.get("/ashare-etf-page")
 async def ashare_etf_page(request: Request):
-    return render_page(request, PAGE_TITLES["ashare-etf"], "ashare-etf")
+    # P10 退役：A股 ETF 独立页退役（不迁入工作区）。旧链接重定向到工作区，
+    # 不渲染已下线的定投/HALO 流程。
+    return RedirectResponse(url="/crypto", status_code=307)
 
 
 @web_router.get("/etf-page")
 async def etf_page(request: Request):
-    return render_page(request, PAGE_TITLES["ashare-etf"], "ashare-etf")
+    # P10 退役：旧 ETF 别名同步退役。
+    return RedirectResponse(url="/crypto", status_code=307)
 
 
 @web_router.get("/gold-allocation-page")
 async def gold_allocation_page(request: Request):
-    return render_page(request, "黄金配置", "gold-allocation")
+    # P10 退役：黄金配置独立页退役（黄金走传统 XAUT 现货）。旧链接重定向。
+    return RedirectResponse(url="/traditional", status_code=307)
 
 
 @web_router.get("/btc-derivatives-page")
@@ -143,7 +152,8 @@ async def btc_derivatives_page(request: Request):
 
 @web_router.get("/strategy-page")
 async def strategy_page(request: Request):
-    return render_page(request, PAGE_TITLES["ai-strategy"], "ai-strategy")
+    # P10 退役：机会扫描并入 /crypto 机会列表（扫描/详情同一发布）。
+    return RedirectResponse(url="/crypto", status_code=307)
 
 
 # 交易工作区（P05.1，2026-11-16）：五个交易级别视图共用同一页面模块，

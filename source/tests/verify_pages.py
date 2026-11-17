@@ -45,18 +45,13 @@ BASELINE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ----- 路由表(page_id → URL 路径) -----
 PAGE_ROUTES = {
-    "research-workbench": "/research-page",
+    # P10 退役页（research-workbench/monitoring-overview/market-events/macro-calendar/
+    # ai-strategy/ashare-etf/gold-allocation）已 307 到替代面，不再冷启验证；
+    # 旧 URL 行为由重定向测试覆盖。indicators/structure/btc-derivatives 保留。
     "market-analysis": "/indicators-page",
-    "monitoring-overview": "/monitoring-page",
     "market-structure": "/structure-page",
-    "market-events": "/market-events-page",
-    "macro-calendar": "/macro-calendar-page",
-    "alert-center": "/alerts-page",
     "knowledge-base": "/knowledge-page",
-    "ashare-etf": "/ashare-etf-page",
     "btc-derivatives": "/btc-derivatives-page",
-    "ai-strategy": "/strategy-page",
-    "gold-allocation": "/gold-allocation-page",
     # 交易工作区（W1 集成 2026-11-16）：/traditional 走同一 pageId 的第二个入口，
     # 目前登记主入口 /crypto；traditional 由 P05.4 双入口用例单独覆盖。
     "trading-workspace": "/crypto",
@@ -71,17 +66,11 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 # Pages NOT in this set either have no link (e.g. legacy URLs) or are routed
 # to other pages. The SPA-switch test only iterates this subset.
 SPA_NAV_PAGES = {
-    "research-workbench",
-    "monitoring-overview",
+    # P10 退役页已无侧栏入口，不参与 SPA 切换。
     "market-analysis",
     "market-structure",
-    "market-events",
-    "macro-calendar",
     "knowledge-base",
-    "ashare-etf",
     "btc-derivatives",
-    "ai-strategy",
-    "gold-allocation",
     # P06：环境与事件合并页有侧栏入口，纳入 SPA 切换。
     "market-context",
 }
@@ -94,26 +83,11 @@ REAL_CONTENT_SELECTORS = {
     "trading-workspace-traditional": [".tws-root", "[data-region='chart']"],
     # P06：环境与事件页真实内容标记。
     "market-context": [".mc-root", ".mc-group"],
-    "research-workbench": [".research-workbench", ".research-matrix"],
-    "monitoring-overview": [".macro-home-groups", ".monitoring-summary-surface"],
+    # P10 退役页 selector 已移除；保留页如下。
     "market-analysis": [".analysis-hero-grid", ".analysis-chart-grid"],
     "market-structure": [".structure-page"],
-    "market-events": [".events-feed-shell", ".events-feed-card", "#market-events-root"],
-    "macro-calendar": [".macro-calendar-card", ".macro-calendar-head"],
-    # UI3-NAV-001: alert-center 页面已退役; /alerts-page 现在 307 重定向到 /strategy-page
-    # (见 app/web/router.py)，因此此处的真实内容选择器就是 AI 策略页的挂载标记。
-    "alert-center": [".strategy-scan-page", ".strategy-v2-toolbar"],
     "knowledge-base": [".knowledge-hero", ".knowledge-sections"],
-    "ashare-etf": ["#etf-overview", "#etf-equity-curve"],
     "btc-derivatives": [".btc-derivatives-page", ".btc-chart-overview"],
-    "ai-strategy": [
-        ".strategy-scan-page",
-        ".strategy-v2-toolbar",
-        "#strategy-scan-matrix",
-    ],
-    # The template provides a stable first-paint shell while the page module
-    # loads. Only the workbench selector proves that the JS page has mounted.
-    "gold-allocation": [".gold-workbench-grid", ".gold-chart-grid", ".gold-governance-grid"],
 }
 ERROR_SELECTOR = ".error-state, .render-fatal, [data-render-fatal]"
 

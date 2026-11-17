@@ -2,6 +2,8 @@
 
 ## 当前审查回执（2026-11-17，优先于下方历史状态）
 
+用户新增的前台与验收要求按[C72及当前交付总账](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/DECISIONS.md>)执行：v1顶层100项可扩展，原范围细分用P091.1等子项不增分母，独立新增范围登记版本／依赖／最终gate变化。UA1—UA5由用户亲自确认页面逻辑、视觉、交互和整体验收；先备妥可点击候选和技术证据再提出验收，无回复不通过，无依赖开发继续。当前均NOT_READY，不是已获用户页面批准。
+
 当前主目录候选HEAD `6cca512` 已由Codex审查6个相关模块，362项通过；这不是实网／浏览器／完整产品验收。integration维护代码未更新，但本目录存在独立新增成果，二者不能混报。每项后续交付写明代码根、HEAD、dirty差异及证据；禁止整树覆盖另一版本。
 
 D1/provider问题已按[C71](<../../../Crypto Investing System.worktrees/integration/docs/zcode-handoff-20261112/DECISIONS.md>)批准受约束方案A。优先交付真实来源身份→后台发布→只读GET→无fixture回退页面；同步继续自动信号复盘／计划／图表产品链。下方“P05.2完成”“P0#3闭合”等只保留对应模块证据，GET实际消费publication之前不能称生产链闭合。新代码继续由ZCODE实现，本轮Codex仅修改反馈文档。

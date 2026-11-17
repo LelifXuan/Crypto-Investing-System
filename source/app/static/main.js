@@ -72,6 +72,8 @@ const PAGE_META = {
   "knowledge-base": { title: "知识百科", group: "参考", route: "/knowledge-page", layout: "reference" },
   "trading-workspace": { title: "Crypto 工作区", group: "交易工作区", route: "/crypto", layout: "workbench" },
   "trading-workspace-traditional": { title: "大宗与美股", group: "交易工作区", route: "/traditional", layout: "workbench" },
+  // P06：环境与事件合并页。
+  "market-context": { title: "环境与事件", group: "研究", route: "/context", layout: "overview" },
 };
 
 let activeController = null;
