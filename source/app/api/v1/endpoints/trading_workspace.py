@@ -23,6 +23,7 @@ GET 不再直调。缺序列身份/单位/来源/可核验 ``received_at`` 时�
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -61,6 +62,19 @@ from app.services.trading_workspace.service import (
 from app.services.trading_workspace.setups import SETUP_RULES_VERSION
 
 router = APIRouter(prefix="/trading-workspace", tags=["trading-workspace"])
+
+# 测试注入点（生产为 None 即用默认 db_manager；测试可替换为独立库 service）。
+_refresh_service_override: Any | None = None
+
+
+def _refresh_service() -> Any:
+    """WorkspaceRefreshService 工厂（测试可注入独立库实例）。"""
+    if _refresh_service_override is not None:
+        return _refresh_service_override
+    from app.services.trading_workspace.publication import WorkspaceRefreshService
+
+    return WorkspaceRefreshService()
+
 
 # 首版 CRYPTO 24x7 + 传统首批（C71：XQQQ-USDT/XAUT-USDT 为 OKX 现货代币，
 # 7x24 可交易，不依赖 NYSE 日历；传统只有周/日两视图，无 4h）。
@@ -256,6 +270,96 @@ def _row_source(row: Any) -> str:
     return str(value) if value else "unknown"
 
 
+def _as_decimal(value: Any) -> Decimal | None:
+    """演变计算的价格解码：Decimal，缺失/非法返回 None（不冒充 0）。"""
+    if value is None:
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except Exception:
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+async def _judgment_evolution(
+    session: AsyncSession | None,
+    *,
+    instrument_id: str,
+    horizon: str,
+    judgments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """基于当前已闭合 K 线派生每条留存的触发/失效/目标状态（纯读）。
+
+    long：触发 = 最低价曾进区间；失效 = 最低价触及 protective_stop；
+    目标 = 最高价曾达 target。short 反向。缺价位/缺 K 线单列 unknown。
+    """
+    import json as _json
+
+    if not judgments:
+        return {"status": "no_judgments", "bars_checked": 0, "states": []}
+    latest = judgments[0]
+    try:
+        trigger = _json.loads(latest.get("trigger_json") or "{}")
+        invalidation = _json.loads(latest.get("invalidation_json") or "{}")
+    except (TypeError, ValueError):
+        trigger, invalidation = {}, {}
+    direction = str(latest.get("direction") or "").lower()
+    entry_low = _as_decimal(trigger.get("entry_zone_low"))
+    entry_high = _as_decimal(trigger.get("entry_zone_high"))
+    target = _as_decimal(trigger.get("target"))
+    stop = _as_decimal(invalidation.get("protective_stop"))
+    interval = {"weekly": "1w", "daily": "1d", "h4": "4h"}.get(horizon, "1d")
+    rows = await _load_candles(session, instrument_id, interval, 500)
+    states: list[dict[str, Any]] = []
+    checked = 0
+    for row in rows:
+        if isinstance(row, dict):
+            high, low = _as_decimal(row.get("high")), _as_decimal(row.get("low"))
+            ts = row.get("ts_open") or row.get("ts_open_ms")
+        else:
+            high, low = (
+                _as_decimal(getattr(row, "high", None)),
+                _as_decimal(getattr(row, "low", None)),
+            )
+            ts = getattr(row, "ts_open", None) or getattr(row, "ts_open_ms", None)
+        if high is None or low is None:
+            continue
+        checked += 1
+        if direction == "short":
+            triggered = entry_low is not None and high >= entry_low
+            invalidated = stop is not None and high >= stop
+            targeted = target is not None and low <= target
+        else:
+            triggered = entry_high is not None and low <= entry_high
+            invalidated = stop is not None and low <= stop
+            targeted = target is not None and high >= target
+        states.append(
+            {
+                "ts": str(ts),
+                "triggered": triggered if entry_low is not None or entry_high is not None else None,
+                "invalidated": invalidated if stop is not None else None,
+                "target_reached": targeted if target is not None else None,
+            }
+        )
+    summary: dict[str, Any] = {"status": "no_data", "bars_checked": checked}
+    if states:
+        summary = {
+            "status": "evolving",
+            "bars_checked": checked,
+            "ever_triggered": any(s["triggered"] for s in states if s["triggered"] is not None),
+            "ever_invalidated": any(
+                s["invalidated"] for s in states if s["invalidated"] is not None
+            ),
+            "ever_target_reached": any(
+                s["target_reached"] for s in states if s["target_reached"] is not None
+            ),
+            "latest": states[-1] if states else None,
+        }
+    if not states:
+        summary = {"status": "unknown_no_bars", "bars_checked": 0}
+    return summary
+
+
 def _compute_closure(
     *,
     instrument_id: str,
@@ -407,12 +511,11 @@ async def read_workspace_opportunities(
 
     from app.services.trading_workspace.publication import (
         RefreshScope,
-        WorkspaceRefreshService,
     )
 
     # 同一标的同一级别同一产品共用一条发布头（product 位用 profile_id）。
     view_key = f"{instrument_id}|{horizon}|{profile.profile_id}"
-    refresh = WorkspaceRefreshService()
+    refresh = _refresh_service()
     served = await refresh.served_view(view_key)
     # 当前最新闭合 K 线身份（读操作）：用于判断发布是否落后（R4）。
     rows = await _load_candles(session, instrument_id, interval, limit)
@@ -542,9 +645,8 @@ async def read_workspace_refresh_job(
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> dict[str, Any]:
     """公开任务查询：读 tw_refresh_job，不读内存服务（R2 错接修复）。"""
-    from app.services.trading_workspace.publication import WorkspaceRefreshService
 
-    receipt = await WorkspaceRefreshService().receipt(job_id)
+    receipt = await _refresh_service().receipt(job_id)
     if receipt is None:
         raise HTTPException(
             status_code=404,
@@ -564,6 +666,415 @@ async def read_workspace_refresh_job(
         "error": receipt.error,
         "is_terminal": receipt.is_terminal,
     }
+
+
+@router.get(
+    "/opportunities/{opportunity_id}/judgments",
+    summary="判断留存与后续演变（J1/C67：零手填复盘）",
+    description=(
+        "发布时自动留存的冻结判断（原条件/触发/失效/目标/时钟），按机会查修订链；"
+        "演变基于当前已闭合 K 线派生计算（读操作，不推进状态、不写 ledger）。"
+    ),
+    responses={
+        200: {"description": "留存记录 + 后续演变"},
+        404: {"description": "无该机会的留存"},
+    },
+)
+async def read_workspace_judgments(
+    opportunity_id: str,
+    instrument_id: str = Query(...),
+    horizon: str = Query("daily"),
+    limit: int = Query(20, ge=1, le=100),
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """J1 演变查询：留存 + 当前 K 线派生的触发/失效/目标状态。"""
+    from sqlalchemy import text as _text
+
+    store = _refresh_service().store
+    await store.ensure_schema()
+    async with store.database.session() as read_session:
+        rows = (
+            (
+                await read_session.execute(
+                    _text(
+                        "SELECT judgment_id, snapshot_id, view_key, instrument_id, "
+                        "horizon, opportunity_id, episode_id, direction, setup, state, "
+                        "trigger_json, invalidation_json, as_of, published_at "
+                        "FROM tw_judgment WHERE opportunity_id = :oid "
+                        "AND instrument_id = :iid AND horizon = :hz "
+                        "ORDER BY published_at DESC LIMIT :limit"
+                    ),
+                    {"oid": opportunity_id, "iid": instrument_id, "hz": horizon, "limit": limit},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    if not rows:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "judgment_not_found", "message": f"无机会 {opportunity_id} 的留存判断"},
+        )
+    judgments = [dict(row) for row in rows]
+    # 演变：基于当前已闭合 K 线派生（读操作，不写 ledger、不推进状态）。
+    evolution = await _judgment_evolution(
+        session, instrument_id=instrument_id, horizon=horizon, judgments=judgments
+    )
+    return {
+        "opportunity_id": opportunity_id,
+        "instrument_id": instrument_id,
+        "horizon": horizon,
+        "judgments": judgments,
+        "evolution": evolution,
+    }
+
+
+def _plan_row_to_dict(row: Any) -> dict[str, Any]:
+    item = dict(row) if not isinstance(row, dict) else dict(row)
+    return {
+        "plan_id": item.get("plan_id"),
+        "idempotency_key": item.get("idempotency_key"),
+        "opportunity_id": item.get("opportunity_id"),
+        "snapshot_id": item.get("snapshot_id"),
+        "instrument_id": item.get("instrument_id"),
+        "horizon": item.get("horizon"),
+        "direction": item.get("direction"),
+        "amount": item.get("amount_text"),
+        "expected_budget_version": item.get("expected_budget_version"),
+        "budget_version": item.get("budget_version"),
+        "status": item.get("status"),
+        "created_at": item.get("created_at"),
+        "updated_at": item.get("updated_at"),
+    }
+
+
+@router.post(
+    "/plans",
+    summary="保存研究计划（U2：资格预检 + 幂等）",
+    description=(
+        "研究假设资金（非实账）。资格预检：instrument 身份完整 + 机会留存存在 + "
+        "金额为正 + 预算版本显式。CE4：同 key 同 payload 重放原回执；"
+        "CE5：同 key 不同 payload 冲突拒绝。"
+    ),
+    responses={
+        200: {"description": "计划回执（含 plan_id/终态重放）"},
+        400: {"description": "缺参/金额非法"},
+        409: {"description": "身份缺失/机会不存在/CE5 键冲突"},
+    },
+)
+async def create_workspace_plan(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    """U2 保存：幂等键 + 资格预检。GET 内无计算，只有读与单行写。”"""
+    from sqlalchemy import text as _text
+
+    from app.services.trading_workspace.budget import BUDGET_VERSION
+
+    instrument_id = str(payload.get("instrument_id") or "")
+    horizon = str(payload.get("horizon") or "daily")
+    opportunity_id = str(payload.get("opportunity_id") or "")
+    snapshot_id = str(payload.get("snapshot_id") or "")
+    idempotency_key = str(payload.get("idempotency_key") or "")
+    amount_text = str(payload.get("amount") if payload.get("amount") is not None else "")
+    expected_budget_version = payload.get("expected_budget_version")
+    if not instrument_id or not opportunity_id or not snapshot_id or not idempotency_key:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_fields_required",
+                "message": "instrument_id/opportunity_id/snapshot_id/idempotency_key 必填。",
+            },
+        )
+    try:
+        amount = Decimal(amount_text)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": "amount 必须为正数（十进制字符串）。",
+            },
+        ) from None
+    if amount <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": "amount 必须为正数（十进制字符串）。",
+            },
+        )
+    store = _refresh_service().store
+    await store.ensure_schema()
+    async with store.database.session() as read_session:
+        existing = (
+            (
+                await read_session.execute(
+                    _text("SELECT * FROM tw_plan WHERE idempotency_key = :k"),
+                    {"k": idempotency_key},
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if existing is not None:
+        # CE4/CE5：同 key 同 payload 回放原回执；不同 payload 冲突拒绝（无副作用）。
+        same = (
+            str(existing["opportunity_id"]) == opportunity_id
+            and str(existing["snapshot_id"]) == snapshot_id
+            and str(existing["instrument_id"]) == instrument_id
+            and str(existing["amount_text"]) == str(amount)
+        )
+        if not same:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "plan_idempotency_conflict",
+                    "message": "同 key 不同 payload，必须换 key 提交新意图。",
+                },
+            )
+        return {**_plan_row_to_dict(existing), "replayed": True}
+    # 资格预检：instrument 身份 + 机会留存存在（读操作）。
+    instrument = await _instrument_contract(session, "crypto", instrument_id)
+    if instrument is None:
+        instrument = await _instrument_contract(session, "traditional", instrument_id)
+    if instrument is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "instrument_identity_incomplete",
+                "message": "标的身份缺失，不能建计划。",
+            },
+        )
+    async with store.database.session() as read_session:
+        judged = (
+            (
+                await read_session.execute(
+                    _text(
+                        "SELECT 1 FROM tw_judgment WHERE opportunity_id = :oid "
+                        "AND snapshot_id = :snap LIMIT 1"
+                    ),
+                    {"oid": opportunity_id, "snap": snapshot_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if judged is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "plan_opportunity_not_published",
+                "message": "机会无已发布留存，不能建计划（先等发布成功）。",
+            },
+        )
+    if expected_budget_version is not None and str(expected_budget_version) != BUDGET_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "plan_budget_version_mismatch",
+                "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请按新口径重算后重试。",
+                "current_budget_version": BUDGET_VERSION,
+            },
+        )
+    import uuid as _uuid
+    from datetime import datetime as _datetime
+
+    now = _datetime.now(UTC).isoformat()
+    plan_id = f"twplan_{_uuid.uuid4().hex[:16]}"
+    async with store.database.writer_session() as write_session:
+        await write_session.execute(
+            _text(
+                "INSERT OR IGNORE INTO tw_plan (plan_id, idempotency_key, opportunity_id, "
+                "snapshot_id, instrument_id, horizon, direction, amount_text, "
+                "expected_budget_version, budget_version, status, created_at, updated_at) "
+                "VALUES (:plan_id, :key, :oid, :snap, :iid, :hz, :direction, :amount, "
+                ":expected, :budget, 'draft', :now, :now)"
+            ),
+            {
+                "plan_id": plan_id,
+                "key": idempotency_key,
+                "oid": opportunity_id,
+                "snap": snapshot_id,
+                "iid": instrument_id,
+                "hz": horizon,
+                "direction": str(payload.get("direction") or ""),
+                "amount": str(amount),
+                "expected": str(expected_budget_version or ""),
+                "budget": BUDGET_VERSION,
+                "now": now,
+            },
+        )
+    return {
+        "plan_id": plan_id,
+        "idempotency_key": idempotency_key,
+        "opportunity_id": opportunity_id,
+        "snapshot_id": snapshot_id,
+        "status": "draft",
+        "budget_version": BUDGET_VERSION,
+        "replayed": False,
+    }
+
+
+@router.get(
+    "/plans/{plan_id}",
+    summary="读回研究计划",
+    responses={
+        200: {"description": "计划原文（保存时条件与规则版本）"},
+        404: {"description": "计划不存在"},
+    },
+)
+async def read_workspace_plan(
+    plan_id: str,
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """U2 读回：原条件与规则版本不变。"""
+    from sqlalchemy import text as _text
+
+    store = _refresh_service().store
+    await store.ensure_schema()
+    async with store.database.session() as read_session:
+        row = (
+            (
+                await read_session.execute(
+                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
+                )
+            )
+            .mappings()
+            .first()
+        )
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
+        )
+    return _plan_row_to_dict(row)
+
+
+@router.post(
+    "/plans/{plan_id}/reserve",
+    summary="预留计划预算（U2：版本并发校验）",
+    description=(
+        "CE4：expected_budget_version 与当前口径不一致 → 无副作用拒绝；"
+        "有活动预留时切换配置仍按现有合同阻断（此处为状态机冲突拒绝）。"
+    ),
+    responses={
+        200: {"description": "预留成功（状态 reserved）"},
+        404: {"description": "计划不存在"},
+        409: {"description": "版本不匹配/状态冲突"},
+    },
+)
+async def reserve_workspace_plan(
+    plan_id: str,
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """U2 预留：预算版本并发校验 + 状态机推进（draft→reserved）。"""
+    from datetime import datetime as _datetime
+
+    from sqlalchemy import text as _text
+
+    from app.services.trading_workspace.budget import BUDGET_VERSION
+
+    store = _refresh_service().store
+    await store.ensure_schema()
+    now = _datetime.now(UTC).isoformat()
+    async with store.database.writer_session() as session:
+        row = (
+            (
+                await session.execute(
+                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
+            )
+        if str(row["status"]) != "draft":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "plan_state_conflict",
+                    "message": f"计划已是 {row['status']}，不能重复预留。",
+                },
+            )
+        if str(row["budget_version"]) != BUDGET_VERSION:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "plan_budget_version_mismatch",
+                    "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请重建计划。",
+                    "current_budget_version": BUDGET_VERSION,
+                },
+            )
+        await session.execute(
+            _text(
+                "UPDATE tw_plan SET status = 'reserved', budget_version = :bv, "
+                "updated_at = :now WHERE plan_id = :pid AND status = 'draft'"
+            ),
+            {"bv": BUDGET_VERSION, "now": now, "pid": plan_id},
+        )
+    row = dict(row)
+    row["status"] = "reserved"
+    row["budget_version"] = BUDGET_VERSION
+    row["updated_at"] = now
+    return _plan_row_to_dict(row)
+
+
+@router.post(
+    "/plans/{plan_id}/release",
+    summary="释放计划预留（U2：重放语义）",
+    description="释放只推进状态机（reserved→released），不改写历史行；重复释放返回原状态。",
+    responses={
+        200: {"description": "释放成功/已释放（幂等）"},
+        404: {"description": "计划不存在"},
+        409: {"description": "未预留不能释放"},
+    },
+)
+async def release_workspace_plan(
+    plan_id: str,
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """U2 释放：幂等（已 released 返回原行），不虚构成交盈亏。"""
+    from datetime import datetime as _datetime
+
+    from sqlalchemy import text as _text
+
+    store = _refresh_service().store
+    await store.ensure_schema()
+    now = _datetime.now(UTC).isoformat()
+    async with store.database.writer_session() as session:
+        row = (
+            (
+                await session.execute(
+                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
+            )
+        if str(row["status"]) == "released":
+            return {**_plan_row_to_dict(row), "replayed": True}
+        if str(row["status"]) != "reserved":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "plan_state_conflict", "message": "未预留的计划不能释放。"},
+            )
+        await session.execute(
+            _text("UPDATE tw_plan SET status = 'released', updated_at = :now WHERE plan_id = :pid"),
+            {"now": now, "pid": plan_id},
+        )
+    row = dict(row)
+    row["status"] = "released"
+    row["updated_at"] = now
+    return {**_plan_row_to_dict(row), "replayed": False}
 
 
 @router.get(

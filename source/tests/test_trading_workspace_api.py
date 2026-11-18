@@ -805,3 +805,176 @@ def test_refresh_job_endpoint_404_for_unknown_job(monkeypatch):
         response = client.get("/api/v1/trading-workspace/opportunities/refresh/nope")
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "refresh_job_not_found"
+
+
+def test_judgments_endpoint_returns_retained_and_evolution(monkeypatch):
+    """J1 演变查询：留存记录 + 基于当前 K 线的触发/失效/目标状态（读操作）。"""
+    from app.services.trading_workspace import publication as pub_module
+
+    judgments = [
+        {
+            "judgment_id": "snap-1#opp-1",
+            "snapshot_id": "snap-1",
+            "view_key": "btc-usdt-perp|daily|crypto_daily",
+            "instrument_id": "btc-usdt-perp",
+            "horizon": "daily",
+            "opportunity_id": "opp-1",
+            "episode_id": "ep-1",
+            "direction": "long",
+            "setup": "trend_pullback",
+            "state": "active",
+            "trigger_json": '{"entry_zone_low": "100", "entry_zone_high": "101", "target": "110"}',
+            "invalidation_json": '{"protective_stop": "99"}',
+            "as_of": "2026-11-17T00:00:00+00:00",
+            "published_at": "2026-11-17T00:00:01+00:00",
+        }
+    ]
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def execute(self, *args, **kwargs):
+
+            class R:
+                def mappings(self):
+                    return self
+
+                def all(self):
+                    return judgments
+
+            return R()
+
+    class FakeDB:
+        def session(self):
+            return FakeSession()
+
+        async def writer_session(self):
+            return FakeSession()
+
+    class _FakeStore:
+        database = FakeDB()
+
+        async def ensure_schema(self):
+            return None
+
+        async def read_published(self, view_key):
+            return None
+
+    class _FakeService:
+        store = _FakeStore()
+
+        async def receipt(self, job_id):
+            return None
+
+    monkeypatch.setattr(pub_module, "WorkspaceRefreshService", lambda: _FakeService())
+
+    async def fake_candles(session, instrument_id, interval, limit):
+        from decimal import Decimal as D
+
+        return [
+            {"high": D("105"), "low": D("100.5"), "ts_open": "2026-11-17T00:00:00+00:00"},
+            {"high": D("112"), "low": D("104"), "ts_open": "2026-11-18T00:00:00+00:00"},
+        ]
+
+    client = _patched_client(monkeypatch, rows=[])
+    monkeypatch.setattr(endpoint_module, "_load_candles", fake_candles)
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/opportunities/opp-1/judgments",
+            params={"instrument_id": "btc-usdt-perp", "horizon": "daily"},
+        )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["opportunity_id"] == "opp-1"
+    assert len(payload["judgments"]) == 1
+    evo = payload["evolution"]
+    assert evo["bars_checked"] == 2
+    # 第一根进入区间（触发），第二根达到目标；止损 99 未触及。
+    assert evo["ever_triggered"] is True
+    assert evo["ever_invalidated"] is False
+    assert evo["ever_target_reached"] is True
+
+
+def test_plan_save_replay_conflict_and_lifecycle(monkeypatch, tmp_path):
+    """U2 闭环：保存→同key重放→异payload冲突→读回→预留→重复预留拒→释放→重释放回放。"""
+    from app.services.trading_workspace.publication import WorkspaceRefreshService
+
+    svc_holder = {}
+
+    async def seed():
+        from app.core.config import settings
+        from app.core.db import DatabaseManager
+
+        mgr = DatabaseManager()
+        monkeypatch.setattr(
+            settings, "database_url", f"sqlite+aiosqlite:///{tmp_path.as_posix()}/u2.db"
+        )
+        await mgr.connect()
+        try:
+            svc = WorkspaceRefreshService(database=mgr)
+        finally:
+            pass
+        svc_holder["svc"] = svc
+        svc_holder["mgr"] = mgr
+        await svc.store.ensure_schema()
+        async with svc.store.database.writer_session() as s:
+            from sqlalchemy import text as _text
+
+            await s.execute(
+                _text(
+                    "INSERT OR IGNORE INTO tw_judgment (judgment_id, snapshot_id, "
+                    "view_key, instrument_id, horizon, opportunity_id, state, "
+                    "trigger_json, invalidation_json, as_of, published_at) VALUES "
+                    "('snap-1#opp-1','snap-1','btc-usdt-perp|daily|crypto_daily',"
+                    "'btc-usdt-perp','daily','opp-1','active','{}','{}',"
+                    "'2026-11-17T00:00:00+00:00','2026-11-17T00:00:01+00:00')"
+                )
+            )
+        monkeypatch.setattr(endpoint_module, "_refresh_service_override", svc)
+
+    import asyncio
+
+    asyncio.get_event_loop_policy().new_event_loop().run_until_complete(seed())
+    client = _patched_client(monkeypatch, rows=_archive_rows(300))
+    # _patched_client 内部 mock _instrument_contract；seed 已用独立库，无需 db_manager。
+    with client:
+        base = {
+            "instrument_id": "btc-usdt-perp",
+            "horizon": "daily",
+            "opportunity_id": "opp-1",
+            "snapshot_id": "snap-1",
+            "direction": "long",
+            "amount": "1000",
+        }
+        r1 = client.post(
+            "/api/v1/trading-workspace/plans",
+            json={**base, "idempotency_key": "k-001"},
+        )
+        assert r1.status_code == 200, r1.text
+        pid = r1.json()["plan_id"]
+        # 同 key 同 payload → 回放。
+        r2 = client.post(
+            "/api/v1/trading-workspace/plans",
+            json={**base, "idempotency_key": "k-001"},
+        )
+        assert r2.json()["replayed"] is True
+        assert r2.json()["plan_id"] == pid
+        # 同 key 不同 payload → 冲突。
+        r3 = client.post(
+            "/api/v1/trading-workspace/plans",
+            json={**base, "idempotency_key": "k-001", "amount": "2000"},
+        )
+        assert r3.status_code == 409
+        # 读回。
+        assert client.get(f"/api/v1/trading-workspace/plans/{pid}").status_code == 200
+        # 预留 → 重复预留拒 → 释放 → 重释放回放。
+        assert client.post(f"/api/v1/trading-workspace/plans/{pid}/reserve").status_code == 200
+        assert client.post(f"/api/v1/trading-workspace/plans/{pid}/reserve").status_code == 409
+        rel = client.post(f"/api/v1/trading-workspace/plans/{pid}/release")
+        assert rel.status_code == 200
+        rel2 = client.post(f"/api/v1/trading-workspace/plans/{pid}/release")
+        assert rel2.json()["replayed"] is True

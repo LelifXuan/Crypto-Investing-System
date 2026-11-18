@@ -1405,3 +1405,36 @@ async def test_assembly_rejection_is_recorded_with_stable_reason_code(
     assert done.status == JobStatus.FAILED.value
     assert done.error_code == "no_closed_candles"
     assert done.error == "后台任务仍无已闭合 K 线"
+
+
+async def test_publish_records_judgments_idempotently(
+    database: DatabaseManager,
+) -> None:
+    """J1 留存（C67）：发布成功同事务写 tw_judgment，每条机会一条；
+    同一快照重复发布不 duplicat（修订追加新快照行）。
+    """
+    service = WorkspaceRefreshService(database=database)
+    await service.ensure_schema()
+
+    receipt = await service.request(SCOPE, lambda: _await(_workspace()))
+    done = await service.await_job(receipt.job_id)
+    assert done.status == JobStatus.SUCCESS.value
+    assert done.snapshot_id is not None
+
+    first = await _count(
+        database,
+        "SELECT COUNT(*) FROM tw_judgment WHERE snapshot_id = :snap",
+        snap=done.snapshot_id,
+    )
+    assert first >= 1
+
+    # 同一输入重复请求：去重复用同一任务，不新增 judgment 行。
+    again = await service.request(SCOPE, lambda: _await(_workspace()))
+    again_done = await service.await_job(again.job_id)
+    assert again_done.snapshot_id == done.snapshot_id
+    second = await _count(
+        database,
+        "SELECT COUNT(*) FROM tw_judgment WHERE snapshot_id = :snap",
+        snap=done.snapshot_id,
+    )
+    assert second == first

@@ -54,3 +54,28 @@ Query：`market/horizon/instrument_id` 同上；`as_of`（ISO8601 带时区，�
 `traditional_instrument_not_onboarded`；其他传统市场（交易所日历未接入）409
 `traditional_calendar_not_integrated`。前端传统视图能力未就绪时渲染缺口，
 禁止回退 fixture 示例（C71）。
+
+## GET /opportunities/refresh/{job_id}
+
+公开任务查询（R2）：读 `tw_refresh_job`，不读内存服务。前端按回执 job_id 轮询；
+success 后重读 opportunities（bypass 缓存核新 snapshot）；failed 读 error_code/error，
+不覆盖 LKG。404 未知 job。
+
+## GET /opportunities/{opportunity_id}/judgments
+
+J1 演变查询（C67 零手填复盘）：发布时自动留存的冻结判断（原条件/触发/失效/
+目标/时钟），按机会查修订链；`evolution` 基于当前已闭合 K 线派生
+（触发/失效/目标状态，读操作，不写 ledger、不推进状态）。
+Query：`instrument_id`（必填）、`horizon`、`limit`。
+404 无该机会的留存。
+
+## POST /plans、GET /plans/{id}、POST /plans/{id}/reserve|release
+
+U2 研究计划闭环（研究假设资金，非实账）：
+
+- POST /plans：资格预检（instrument 身份 + 机会留存存在 + 金额为正 +
+  预算版本显式）→ draft。CE4：同 key 同 payload 重放原回执；
+  CE5：同 key 不同 payload 冲突拒绝（409，无副作用）。
+- GET /plans/{id}：读回（原条件与规则版本不变）。
+- POST /plans/{id}/reserve：预算版本并发校验（CE4）+ draft→reserved。
+- POST /plans/{id}/release：reserved→released 幂等；不虚构成交盈亏。

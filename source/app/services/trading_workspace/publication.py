@@ -705,6 +705,55 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
     CREATE INDEX IF NOT EXISTS ix_tw_publication_scope
         ON tw_publication (view_key, created_at)
     """,
+    # J1（C67）：判断留存。发布成功时同事务写入每条机会的冻结条件；
+    # 幂等：同一快照同一机会只记一条（修订追加新快照行，不覆盖）。
+    """
+    CREATE TABLE IF NOT EXISTS tw_judgment (
+        judgment_id TEXT PRIMARY KEY,
+        snapshot_id TEXT NOT NULL,
+        view_key TEXT NOT NULL,
+        instrument_id TEXT NOT NULL,
+        horizon TEXT NOT NULL,
+        opportunity_id TEXT NOT NULL,
+        episode_id TEXT,
+        direction TEXT,
+        setup TEXT,
+        state TEXT,
+        trigger_json TEXT NOT NULL DEFAULT '{}',
+        invalidation_json TEXT NOT NULL DEFAULT '{}',
+        as_of TEXT NOT NULL,
+        published_at TEXT NOT NULL,
+        UNIQUE (snapshot_id, opportunity_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_tw_judgment_instrument
+        ON tw_judgment (instrument_id, horizon)
+    """,
+    # U2（PD1 计划闭环）：研究计划（非实账）。幂等键唯一，同 key 同 payload
+    # 重放原回执（CE4）；同 key 不同 payload 冲突拒绝（CE5）；预留/释放只改
+    # 状态机，不改写历史行。
+    """
+    CREATE TABLE IF NOT EXISTS tw_plan (
+        plan_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        opportunity_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        instrument_id TEXT NOT NULL,
+        horizon TEXT NOT NULL,
+        direction TEXT,
+        amount_text TEXT NOT NULL DEFAULT '0',
+        expected_budget_version TEXT,
+        budget_version TEXT,
+        status TEXT NOT NULL DEFAULT 'draft',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS ix_tw_plan_opportunity
+        ON tw_plan (opportunity_id, snapshot_id)
+    """,
 )
 
 _COLUMNS = (
@@ -957,6 +1006,16 @@ class PublicationStore:
             )
             self.stats["published_versions"] += 1
             self.stats["head_advanced"] += 1
+            # J1 留存（C67）：同事务写入每条机会的冻结判断。幂等：
+            # INSERT OR IGNORE（snapshot_id, opportunity_id）唯一。
+            await self._store_judgments(
+                session,
+                view_key=view_key,
+                snapshot_id=draft.snapshot_id,
+                as_of=draft.as_of,
+                published_at=timestamp,
+                body=draft.body,
+            )
             return PublishOutcome(
                 pub_id=pub_id,
                 snapshot_id=draft.snapshot_id,
@@ -966,6 +1025,76 @@ class PublicationStore:
             )
 
         return await self._write(work)
+
+    @staticmethod
+    async def _store_judgments(
+        session: Any,
+        *,
+        view_key: str,
+        snapshot_id: str,
+        as_of: str,
+        published_at: str,
+        body: Mapping[str, Any],
+    ) -> int:
+        """J1 留存：发布体 opportunities → tw_judgment（同写事务，幂等）。
+
+        instrument_id/horizon 从 view_key（instrument|horizon|product）解析；
+        与 body 顶层 instrument_id 不一致时以后者为准（显式优于派生）。
+        同一快照重复发布只记一条（INSERT OR IGNORE），修订追加新快照行。
+        """
+        opportunities = body.get("opportunities")
+        if not isinstance(opportunities, (list, tuple)) or not opportunities:
+            return 0
+        parts = str(view_key).split("|")
+        view_instrument = parts[0] if len(parts) > 0 else ""
+        view_horizon = parts[1] if len(parts) > 1 else ""
+        count = 0
+        for item in opportunities:
+            if not isinstance(item, Mapping):
+                continue
+            opportunity_id = str(item.get("opportunity_id") or "")
+            if not opportunity_id:
+                continue
+            instrument_id = str(
+                item.get("instrument_id") or body.get("instrument_id") or view_instrument
+            )
+            horizon = str(item.get("primary_horizon") or body.get("horizon") or view_horizon)
+            judgment_id = f"{snapshot_id}#{opportunity_id}"
+            try:
+                trigger_json = _canonical_json(dict(item.get("trigger") or {}))
+                invalidation_json = _canonical_json(dict(item.get("invalidation") or {}))
+            except (TypeError, ValueError):
+                trigger_json = "{}"
+                invalidation_json = "{}"
+            result = await session.execute(
+                text(
+                    "INSERT OR IGNORE INTO tw_judgment ("
+                    "judgment_id, snapshot_id, view_key, instrument_id, horizon, "
+                    "opportunity_id, episode_id, direction, setup, state, "
+                    "trigger_json, invalidation_json, as_of, published_at) VALUES ("
+                    ":judgment_id, :snapshot_id, :view_key, :instrument_id, :horizon, "
+                    ":opportunity_id, :episode_id, :direction, :setup, :state, "
+                    ":trigger_json, :invalidation_json, :as_of, :published_at)"
+                ),
+                {
+                    "judgment_id": judgment_id,
+                    "snapshot_id": snapshot_id,
+                    "view_key": view_key,
+                    "instrument_id": instrument_id,
+                    "horizon": horizon,
+                    "opportunity_id": opportunity_id,
+                    "episode_id": str(item.get("episode_id") or "") or None,
+                    "direction": str(item.get("direction") or "") or None,
+                    "setup": str(item.get("setup") or "") or None,
+                    "state": str(item.get("state") or "") or None,
+                    "trigger_json": trigger_json,
+                    "invalidation_json": invalidation_json,
+                    "as_of": as_of,
+                    "published_at": published_at,
+                },
+            )
+            count += int(result.rowcount or 0)
+        return count
 
     @staticmethod
     def _reject_late_response(head: Mapping[str, Any], draft: PublicationDraft) -> None:
