@@ -944,6 +944,25 @@ def _rejected_reason_for(series: str, present: Sequence[Mapping[str, Any]]) -> s
 # ---------------------------------------------------------------------------
 
 
+def _group_availability(counts: Mapping[str, int]) -> str:
+    """一组核心值的**组级**可用态（最坏态；只用合同既有词汇）。
+
+    - 任一 ``missing`` / ``unavailable`` → ``missing``
+    - 否则任一 ``stale`` → ``stale``
+    - 否则（全部 ready）→ ``ready``
+    - 全为 ``not_applicable`` → ``not_applicable``
+    """
+    if counts.get("missing", 0) or counts.get("unavailable", 0):
+        return AvailabilityState.MISSING.value
+    if counts.get("stale", 0):
+        return AvailabilityState.STALE.value
+    if counts.get("ready", 0):
+        return AvailabilityState.READY.value
+    if counts.get("not_applicable", 0):
+        return AvailabilityState.NOT_APPLICABLE.value
+    return AvailabilityState.MISSING.value
+
+
 def _empty_value(spec: CoreValueSpec) -> dict[str, Any]:
     """所有环境值的**共同字段集**：核心项与折叠项结构完全一致（折叠不删证据）。"""
     return {
@@ -1376,6 +1395,11 @@ def _build_environment(
             {
                 "group_id": group.value,
                 "label": GROUP_LABELS[group],
+                # 组级可用态（2026-11-19）：此前只有 counts，没有单一的 availability，
+                # 前端按 ``group.availability`` 读 → 恒为 undefined → 三组全渲染成
+                # 「暂无数据」，与块级 availability 不一致。这里显式给出最坏态：
+                # 全 ready 才 ready；有 stale 且无缺失为 stale；否则 missing。
+                "availability": _group_availability(counts),
                 "core_values": core_values,
                 "core_value_count": len(core_values),
                 "core_value_limit": CORE_VALUES_PER_GROUP,
@@ -1495,9 +1519,29 @@ def _timeline_entry(
     # "该发布了但还没收到发布值"：事件时刻已过，而 as_of 当时只有一个不含数值的版本
     # （只有排期或新闻引用）。此时**不填**任何假数值，只标记待发布。
     pending_release = timing == "realized" and value_state != "actual_values"
+    # 展示名：来源目录声明的 title 优先（适配器写入 ``EventRecord.context``），
+    # 缺省回退到事件身份键。机器的 event_key/event_uid 仍照常下发供审计与稳定
+    # 引用；前台只拿 display_title 作可读标签，不再显示裸键。
+    # MergedEvent 本身不带 context（它只保存版本与引用），因此从该版本的
+    # evidence 记录里取第一条带 display_title 的声明。
+    display_title = ""
+    for record in version.evidence:
+        candidate = str(record.context.get("display_title", "") or "").strip()
+        if candidate:
+            display_title = candidate
+            break
+    if not display_title:
+        for record in event.references:
+            candidate = str(record.context.get("display_title", "") or "").strip()
+            if candidate:
+                display_title = candidate
+                break
+    if not display_title:
+        display_title = event.key
     return {
         "event_uid": event.uid,
         "event_key": event.key,
+        "display_title": display_title,
         "event_type": event.event_type,
         "publisher": event.publisher,
         "subject": event.subject,
@@ -1518,6 +1562,19 @@ def _timeline_entry(
         "unit": version.unit,
         "caliber": version.caliber,
         "value_state": value_state,
+        # 2026-11-21（Codex 复核）：来源给了值、但我们不知道它何时可知时的**现期
+        # 参考读数**。它与 ``values`` 是不同身份：``values`` 只装"某时点已可知"
+        # 的发布值（参与 PIT 回放），``reference`` 只用于当前展示并标明时间待核。
+        # 历史回放不消费它，因此不存在"把后来拿到的值倒填到过去决策"。
+        "reference_value": version.evidence[0].context.get("reference_value")
+        if version.evidence and version.evidence[0].context.get("reference_value")
+        else None,
+        "reference_unit": version.evidence[0].context.get("reference_unit")
+        if version.evidence
+        else None,
+        "reference_clock": version.evidence[0].context.get("reference_clock")
+        if version.evidence
+        else None,
         "source_ids": list(version.source_ids),
         "relevance": relevance,
         "impact_channels": [dict(item) for item in impacts],

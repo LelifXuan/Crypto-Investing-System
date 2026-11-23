@@ -4,13 +4,13 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Inexact, localcontext
 from fractions import Fraction
-from hashlib import sha256
 from pathlib import Path
 from random import Random
 
 import execution_fx_v1_oracle as oracle
 import pytest
 
+from app.core.migration_hash import candidate_digests
 from app.domain.execution.fx import (
     DirectQuote,
     NativeAmount,
@@ -56,9 +56,15 @@ def value(item):
 
 
 def test_legacy_oracle_retains_the_exact_pre_shared_loop_source():
-    assert (
-        sha256(Path(__file__).with_name("execution_fx_v1_oracle.py").read_bytes()).hexdigest()
-        == "a0e41cbe1c27675038a230fb2199166aa8372dbc5dfcb62aede3ac65ad5bc865"
+    """冻结 oracle 原文：按签名口径（CRLF）比对。
+
+    断言值 a0e41cbe… 是**CRLF** 版本；仓库检出一律 LF（.gitattributes 未固定、
+    core.autocrlf=false），直接对磁盘字节取哈希会误判为"原文被改"。
+    规范化为签名口径后再比，内容改动仍会失败。
+    """
+    raw = Path(__file__).with_name("execution_fx_v1_oracle.py").read_bytes()
+    assert "a0e41cbe1c27675038a230fb2199166aa8372dbc5dfcb62aede3ac65ad5bc865" in (
+        candidate_digests(raw)
     )
 
 

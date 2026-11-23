@@ -5,14 +5,22 @@
  * 不引入新的十六进制颜色；颜色语义遵循手册 3.2：warning/danger/bearish 只出现在
  * 对应 chip 与细边，不做大面积背景。字号下限 11px（手册 4.1）。
  *
- * 布局（p00 冻结 1.2）：左列表 / 中图表 / 右条件 三列 + 下方证据带整行；
- * 1180px 以下两列（条件面板下沉），900px 以下单列。
+ * 布局（2026-11-19）：顶部标的与周期、通栏主图、图下条件与证据；
+ * 不为标的选择或空机会状态保留侧栏。
  */
 
 .tws-root {
   display: flex;
   flex-direction: column;
   gap: var(--content-gap);
+}
+
+.tws-gap-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 /* --- 页头：上下文行 + 交易级别切换 + 可选重试 --------------------------- */
@@ -227,11 +235,22 @@
   font-size: 13px;
 }
 
-/* --- 三列骨架 + 证据带 --------------------------------------------------- */
+/* 结论可用性说明条（gaps / structure_reason / freshness）。
+   与「非法参数回落」说明区分：这里是每条载荷自己的证据，需要与内容留出间距。 */
+.tws-gap-notices {
+  margin: 0 0 12px;
+}
+
+.tws-gap-notices .tws-notice {
+  border-left-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+/* --- 通栏主图 + 条件与证据 --------------------------------------------------- */
 
 .tws-grid {
   display: grid;
-  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) minmax(320px, 380px);
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--content-gap);
   align-items: start;
 }
@@ -284,6 +303,17 @@
   font-size: 11px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+/* 几何来源标注（2026-11-22）：用户假设 / 来源未知都必须读起来与"发布事实"不同。
+   只改字重与颜色，不引入新色板、不加背景块——它是一句限定语，不是告警。 */
+.tws-caption.is-assumption {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.tws-caption.is-unknown {
+  font-style: italic;
 }
 
 .tws-mono {
@@ -371,6 +401,145 @@
   padding: var(--space-card);
 }
 
+/* 有真实观测时改为实线卡片 + 纵向排布（图在上、说明在下）。 */
+.tws-chart-slot[data-ws-chart-state="ready"] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 10px;
+  border-style: solid;
+  border-color: var(--border);
+  background: var(--surface-elevated);
+  background-image: none;
+  padding: 12px;
+}
+
+.tws-chart-svg {
+  display: block;
+  width: 100%;
+  height: clamp(360px, 54vh, 620px);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tws-chart-grid line {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+.tws-chart-line {
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.tws-chart-last {
+  fill: var(--accent);
+  stroke: var(--surface-elevated);
+  stroke-width: 1.5;
+}
+
+/* 关键位：与价格线区分（虚线 + 中性色），文字用次要色，不抢主结论。 */
+.tws-chart-level {
+  stroke: var(--text-tertiary, var(--text-secondary));
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+
+.tws-chart-level-label {
+  fill: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tws-chart-axis {
+  fill: var(--text-tertiary, var(--text-secondary));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- 主图读值交互（P045） ------------------------------------------------ */
+
+.tws-chart-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tws-chart-btn {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong, var(--border));
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tws-chart-btn:hover {
+  background: var(--surface-muted);
+}
+
+.tws-chart-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 读值行：等宽数字，最小高度固定，避免内容变化时整块跳动。 */
+.tws-chart-readout {
+  margin-left: auto;
+  min-height: 20px;
+  color: var(--ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.tws-chart-canvas {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  cursor: crosshair;
+  /* 拖拽平移时不要选中相邻文本 */
+  user-select: none;
+  touch-action: pan-y;
+}
+
+.tws-chart-canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.tws-chart-crosshair-v,
+.tws-chart-crosshair-h {
+  stroke: var(--text-tertiary, var(--text-secondary));
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  pointer-events: none;
+}
+
+.tws-chart-crosshair-dot {
+  fill: var(--accent);
+  stroke: var(--surface-elevated);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.tws-chart-crosshair[hidden] {
+  display: none;
+}
+
 .tws-levels {
   display: flex;
   flex-direction: column;
@@ -431,6 +600,311 @@
   font-size: 13px;
 }
 
+/* --- U2 研究计划闭环：资格说明 / 表单 / 预览 / 预算 -----------------------
+   设计约束（docs/design-guidelines.md）：
+   - 只用语义令牌，不引入十六进制颜色；
+   - 字号下限 11px，金额/价格列 tabular-nums；
+   - 危险色只用于字段级拒绝文案与细边，不做大面积背景。 */
+
+.tws-plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding-top: var(--space-card);
+  border-top: 1px solid var(--border);
+}
+
+.tws-plan h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+}
+
+/* 资格拒绝：逐条列出机制原因（不是"暂无数据"）。 */
+.tws-plan-blockers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-plan-blockers li {
+  padding: 8px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.tws-plan-blocker__text {
+  display: block;
+}
+
+/* 计划编辑器：未保存时展开，保存后折叠（页面高度守卫：只展示已保存结论，
+   需要改条件时再展开）。折叠体内部仍是完整表单，不删除任何字段。 */
+.tws-plan-editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.tws-plan-editor > summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.tws-plan-editor > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tws-plan-editor[open] > summary {
+  margin-bottom: var(--space-action);
+}
+
+/* 表单：右栏宽度上限 380px，两列会把 20+ 位 Decimal 价格截断（实测 4194.2673…
+   被切成 4194.26733777800），所以默认单列；只有容器本身够宽时才分两列。
+   契约价格是未舍入的 Decimal 字符串，截断等于让用户核对错的数。 */
+.tws-plan-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-control);
+}
+
+/* 容器够宽（>= 520px 的计划编辑区）才并两列；用容器查询而非视口。 */
+@supports (container-type: inline-size) {
+  .tws-plan-editor,
+  .tws-plan-costs {
+    container-type: inline-size;
+  }
+
+  @container (min-width: 520px) {
+    .tws-plan-fields {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+}
+
+.tws-plan-fields--costs {
+  margin-top: var(--space-action);
+}
+
+.tws-plan-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tws-plan-field--wide {
+  grid-column: 1 / -1;
+}
+
+.tws-plan-label {
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.tws-plan-field input,
+.tws-plan-budget-form input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tws-plan-field input:focus-visible,
+.tws-plan-budget-form input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tws-plan-field input:disabled,
+.tws-plan-budget-form input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 字段级拒绝文案：危险色只出现在文字与左细边。 */
+.tws-plan-error {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 2px solid var(--danger);
+  border-radius: 4px;
+  background: var(--surface-muted);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.tws-plan-notice {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-card);
+  background: var(--info-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.tws-plan-notice.is-danger {
+  border-left-color: var(--danger);
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+
+/* 计划性质说明：研究记录不是下单入口，用中性细框，不用告警色。 */
+.tws-plan-nature {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.tws-plan-nature p {
+  margin: 0;
+}
+
+.tws-plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-action);
+}
+
+/* 计划按钮基线：覆盖全站实心按钮规则（与 .tws-horizon-btn 同一处理）。 */
+#page-root .tws-root .tws-btn {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  background-image: none;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: none;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+#page-root .tws-root .tws-btn:hover:not([disabled]) {
+  background: var(--surface-elevated);
+  border-color: var(--border-strong);
+}
+
+#page-root .tws-root .tws-btn:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+#page-root .tws-root .tws-btn[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 主操作（保存/声明）：品牌色描边 + 弱底，不用大面积实心色块。 */
+#page-root .tws-root .tws-btn--primary {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+#page-root .tws-root .tws-btn--primary:hover:not([disabled]) {
+  border-color: var(--accent-strong);
+}
+
+.tws-plan-preview {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.tws-plan-preview .tws-caption {
+  display: block;
+  margin-top: 2px;
+}
+
+.tws-plan-notes {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.tws-plan-costs {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  padding: 8px 12px;
+}
+
+.tws-plan-costs summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 2px 0;
+}
+
+.tws-plan-costs summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 预算现状：只读事实行 + 声明入口。 */
+.tws-plan-budget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+}
+
+.tws-plan-budget-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding-top: var(--space-action);
+  border-top: 1px dashed var(--border-strong);
+}
+
+.tws-plan-saved {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding-top: var(--space-action);
+  border-top: 1px dashed var(--border-strong);
+}
+
 /* --- 证据带 ------------------------------------------------------------- */
 
 .tws-evidence-grid {
@@ -457,6 +931,36 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-action);
+}
+
+/* 证据区折叠：完整观测清单默认收起，避免长历史把页面拉成数万像素。 */
+.tws-evidence-fold {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-action);
+}
+
+.tws-evidence-fold__summary {
+  cursor: pointer;
+  color: var(--accent-strong, var(--ink));
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+.tws-evidence-fold__summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tws-evidence-fold[open] .tws-evidence-fold__summary {
+  margin-bottom: var(--space-action);
+}
+
+/* 折叠体内的长清单用 content-visibility 跳过屏外渲染：
+   默认收起时浏览器不会为这 200+ 条建布局，展开后也只渲染视口附近。
+   这是浏览器原生优化，不改变 DOM 语义（读屏/查找仍可见完整内容）。 */
+.tws-evidence-list--folded > .tws-evidence-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
 }
 
 .tws-evidence-item {
@@ -578,13 +1082,233 @@
   }
 }
 
-/* --- 响应式：1180 两列，900 单列 ----------------------------------------- */
+/* --- J1 信号记录与复盘（C67 零手填复盘） -------------------------------
+   放在证据带末尾（整行宽度）。视觉约束与计划区一致：
+   - 只用语义令牌，不引入十六进制颜色；
+   - 字号下限 11px；
+   - 歧义态用 warning 细边 + 文字，绝不用多空方向色表达"输赢"；
+   - 长追踪事实默认折叠（页面高度守卫：history 不在首屏无限铺开）。 */
+
+.tws-judgment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-card);
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.tws-judgment-subhead {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.tws-judgment-headrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-action);
+}
+
+.tws-judgment-record {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding: var(--space-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+}
+
+/* 事实行在本区块收窄标签列：整行宽度下 38% 的标签列会把数值推到近 700px
+   之外，眼睛要在两列之间长途跳转。这里按内容宽度给标签列一个上限。 */
+.tws-judgment .tws-fact-row {
+  grid-template-columns: minmax(96px, 168px) minmax(0, 1fr);
+}
+
+/* chip 与紧随其后的说明文字之间必须有间隙（否则会贴成一个词）。 */
+.tws-judgment-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-inline);
+}
+
+.tws-judgment-records {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-card);
+}
+
+/* 冻结口径缺失：明说"未冻结"，不出任何金额。虚线边框表示"这条留白是事实"，
+   而不是错误；不用 danger 色（缺口径不是故障）。 */
+.tws-judgment-missing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+}
+
+.tws-judgment-missing__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tws-judgment-reasons {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.tws-judgment-unknown {
+  padding-top: var(--space-action);
+  border-top: 1px dashed var(--border);
+}
+
+/* 追踪状态块：状态 chip + 说明 + 游标事实。 */
+.tws-judgment-tracking {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+/* 跟踪状态未知：读失败不是"没有结果"。warning 细边 + 文字，不用 danger
+   大面积底色（那是故障告警语义，这里的正确处置是重新读取）。 */
+.tws-judgment-unavailable {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+}
+
+.tws-judgment-unavailable__title {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 追踪事实列表：每条一个卡片，与证据项同一密度。 */
+.tws-judgment-event {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+}
+
+/* 路径歧义：独立成态。warning 左侧粗边 + 明确文案，既不进"到达目标"的
+   语气，也不进"止损/失败"的语气。 */
+.tws-judgment-event--ambiguous {
+  border-left: 3px solid var(--warning);
+  background: var(--surface);
+}
+
+.tws-judgment-ambiguous__copy {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+/* 逐类计数：不做胜率，只列事实类别与条数。 */
+.tws-judgment-counts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-action);
+}
+
+.tws-judgment-counts li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-inline);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 修订链：版本序 + 变更性质 + 前版链接。 */
+.tws-judgment-chain {
+  margin: 0;
+  padding: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+}
+
+.tws-judgment-chain__row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-elevated);
+}
+
+/* 只读重算：与追踪事实**视觉上区分开**（虚线 + info 细边），避免被读成
+   落库事实。这不是"待确认"状态，而是"另一种口径"。 */
+.tws-judgment-evolution {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-action);
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-left: 3px solid var(--info);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+/* 旧库尚未升级：缺失字段是未知，不是零。 */
+.tws-judgment-schema {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.tws-judgment-schema p {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tws-judgment-event,
+  .tws-judgment-tracking,
+  .tws-judgment-evolution {
+    transition: none;
+  }
+}
+
+/* --- 响应式：证据与事实行 ----------------------------------------- */
 
 @media (max-width: 1180px) {
-  .tws-grid {
-    grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
-  }
-  .tws-right,
   .tws-evidence {
     grid-column: 1 / -1;
   }
@@ -597,7 +1321,6 @@
   .tws-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .tws-left,
   .tws-center {
     grid-column: 1 / -1;
   }
@@ -609,3 +1332,93 @@
     gap: 2px;
   }
 }
+
+/* Compact navigation; give the chart and trading conditions the reading width. */
+.tws-conditions .section-head { display: block; }
+.tws-panel .section-head h2 { text-wrap: balance; margin-bottom: 12px; }
+.tws-evidence-grid:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.tws-facts small { display: block; color: var(--text-secondary); }
+
+/* Shared reference results: interpretation first; identities remain in the DTO. */
+.tws-reading-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.tws-reading-grid > section { min-width: 0; }
+.tws-reading-head, .tws-structure-card > div { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.tws-reading-head h3 { margin: 0; }
+.tws-reading-head > span { color: var(--text-secondary); font-size: 12px; }
+.tws-reading-head a { margin-left: auto; font-size: 13px; color: var(--accent-strong); min-height: 40px; display: inline-flex; align-items: center; }
+.tws-technical-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 24px; }
+.tws-technical-readings article, .tws-structure-card { border-top: 1px solid var(--border); padding: 14px 0; }
+.tws-technical-readings h4, .tws-structure-card h4 { margin: 0 0 8px; font-size: 15px; }
+.tws-technical-readings p, .tws-structure-card li, .tws-structure-reading p { font-size: 14px; line-height: 1.7; margin: 0; text-wrap: pretty; }
+.tws-structure-card ul { padding-left: 20px; margin: 8px 0 0; }
+.tws-structure-card > div > span { font-size: 13px; color: var(--text-secondary); }
+.tws-structure-reading { margin-top: 20px; }
+.tws-chart-title { margin: 0 0 12px; font-weight: 600; }
+.tws-candle line, .tws-candle rect { vector-effect: non-scaling-stroke; stroke-width: 1; }
+.tws-candle.is-up { stroke: var(--bullish); fill: var(--bullish-soft); }
+.tws-candle.is-down { stroke: var(--bearish); fill: var(--bearish-soft); }
+.tws-pattern-region { fill: var(--accent-soft); fill-opacity: .35; stroke: none; }
+.tws-pattern-boundary { stroke: var(--accent-strong); stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+.tws-pattern-swing { stroke: var(--info); stroke-width: 1.4; stroke-dasharray: 5 5; vector-effect: non-scaling-stroke; }
+@media (max-width: 1300px) { .tws-technical-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .tws-technical-readings { grid-template-columns: 1fr; } }
+
+.tws-mini-chart, .tws-structure-chart { margin: 0 0 12px; min-width: 0; }
+.tws-structure-evidence { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 24px; }
+.tws-structure-evidence:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.tws-mini-chart svg { display: block; width: 100%; height: 168px; overflow: hidden; }
+.tws-structure-chart svg { display: block; width: 100%; height: 340px; overflow: hidden; }
+.tws-mini-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 30px; font-size: 12px; }
+.tws-mini-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.tws-mini-legend i { display: inline-block; width: 12px; height: 2px; background: currentColor; }
+.tws-mini-legend .tws-mini-range { margin-left: auto; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.tws-mini-line { fill: none; stroke: currentColor; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.tws-mini-bar { fill: currentColor; opacity: .6; }
+.tws-mini-chart .tone-ink { color: var(--ink); }
+.tws-mini-chart .tone-accent { color: var(--accent-strong); }
+.tws-mini-chart .tone-info { color: var(--info); }
+.tws-mini-chart .tone-bull { color: var(--bullish); }
+.tws-mini-chart .tone-bear { color: var(--bearish); }
+.tws-mini-chart .tone-muted, .tws-mini-chart .tone-direction { color: var(--text-secondary); }
+.tws-mini-guide { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.tws-mini-crosshair { stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.tws-mini-crosshair[hidden] { display: none; }
+.tws-mini-chart figcaption, .tws-structure-chart figcaption { display: flex; justify-content: space-between; gap: 12px; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tws-mini-chart output { display: block; min-height: 34px; padding-top: 6px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tws-mini-chart:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; border-radius: 4px; }
+.tws-mini-empty { display: grid; place-items: center; height: 168px; color: var(--text-secondary); background: var(--surface-muted); font-size: 13px; }
+.tws-structure-levels { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0; color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tws-structure-levels b { color: var(--ink); font-weight: 600; }
+.tws-reference-candle line, .tws-reference-candle rect { vector-effect: non-scaling-stroke; stroke-width: 1; }
+.tws-reference-candle.is-up { stroke: var(--bullish); fill: var(--bullish-soft); }
+.tws-reference-candle.is-down { stroke: var(--bearish); fill: var(--bearish-soft); }
+@media (max-width: 600px) { .tws-structure-chart svg { height: 260px; } }
+@media (max-width: 900px) { .tws-structure-evidence { grid-template-columns: minmax(0, 1fr); } }
+
+.tws-judgment[data-ws-judgment-stage="idle"] { padding: 14px 0 0; background: none; border: 0; }
+.tws-judgment[data-ws-judgment-stage="idle"] .section-head { margin: 0; }
+.tws-judgment[data-ws-judgment-stage="idle"] .section-head h2 { font-size: 16px; }
+.tws-judgment[data-ws-judgment-stage="idle"] .tws-empty { padding: 0; min-height: 0; border: 0; background: none; }
+
+.tws-chart-canvas.is-panning { cursor: grabbing; }
+.tws-chart-btn:disabled { opacity: .4; cursor: default; }
+
+/* Full-width workspace: compact scope controls, chart, then trading conditions. */
+.tws-instrument-bar { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 300px; }
+.tws-instrument-label { font-size: 13px; font-weight: 600; color: var(--text-secondary); flex: 0 0 auto; }
+.tws-instrument-options { display: flex; gap: 8px; min-width: 0; padding: 2px; overflow-x: auto; }
+.tws-instrument-options .tws-instrument-item { display: inline-flex; flex-direction: row; align-items: center; gap: 12px; width: auto; min-height: 40px; flex: 0 0 auto; padding: 8px 14px; }
+.tws-instrument-bar .tws-skeleton { width: 180px; }
+.tws-instrument-bar .tws-skeleton-row:not(:first-child), .tws-instrument-bar .tws-skeleton .tws-caption { display: none; }
+.tws-condition-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 24px; align-items: start; }
+.tws-condition-grid > div { min-width: 0; }
+.tws-condition-empty { margin: 0; color: var(--text-secondary); font-size: 14px; }
+.tws-conditions:has(.tws-condition-empty):not(:has(.tws-condition-plan, .tws-condition-budget)) { flex-direction: row; align-items: center; justify-content: space-between; padding-block: 16px; }
+.tws-conditions:has(.tws-condition-empty) .section-head h2 { margin: 0; }
+.tws-structure-reading .tws-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); column-gap: 24px; }
+.tws-chart-svg .tws-chart-axis, .tws-chart-svg .tws-chart-level-label { font-size: 13px; }
+@media (max-width: 700px) {
+  .tws-conditions:has(.tws-condition-empty):not(:has(.tws-condition-plan, .tws-condition-budget)) { flex-direction: column; align-items: stretch; gap: 8px; }
+}
+
+#page-root .tws-conditions:has(.tws-condition-empty) .section-head h2 { font-size: 16px; }

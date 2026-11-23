@@ -1,7 +1,7 @@
 // Presentation-only projections of one published dashboard. Never mutate the
 // source chart, resample missing days, or treat a shorter window as a new fact.
 export const HISTORY_WINDOWS = Object.freeze({
-  leverage_pressure_timeline: "90D",
+  leverage_pressure_timeline: "30D",
   key_levels_history: "180D",
   "options_risk_premium_history-sentiment": "180D",
   "options_risk_premium_history-hedge_cost": "180D",
@@ -77,7 +77,7 @@ export function historyRangeLabel(coverage) {
   return `${start}${start === end ? "" : ` 至 ${end}`} UTC`;
 }
 
-export function projectBtcChart(chart, { window, asOf, strikeRangePct, spotPrice } = {}) {
+export function projectBtcChart(chart, { window, asOf, strikeRangePct, spotPrice, trimEmptyEdges = false } = {}) {
   if (!chart) return chart;
   const labels = chart.labels || [];
   let indices = labels.map((_, i) => i);
@@ -104,6 +104,14 @@ export function projectBtcChart(chart, { window, asOf, strikeRangePct, spotPrice
         return Number.isFinite(strike) && Math.abs(strike - spot) / spot <= range + 1e-12;
       });
     }
+  }
+  if (trimEmptyEdges) {
+    const observed = (index) => (chart.datasets || []).some((dataset) => finiteValue(dataset.data?.[index]));
+    const first = indices.findIndex(observed);
+    let last = indices.length - 1;
+    while (last >= 0 && !observed(indices[last])) last -= 1;
+    // Only trim outside the observed window. Interior holes must remain holes.
+    indices = first < 0 ? [] : indices.slice(first, last + 1);
   }
   return {
     ...chart,

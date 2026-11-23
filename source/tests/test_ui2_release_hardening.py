@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_running_app_installs_revalidation_policy():
     base = os.getenv("BASE_URL", "http://127.0.0.1:8002")
     with httpx.Client(base_url=base, trust_env=False) as client:
-        page = client.get("/monitoring-page")
+        # 2026-11-22：/monitoring-page 已随 P10 退役（307）。本用例断言的是
+        # 前端资源的缓存头，与页面内容无关，改用任一在役页面即可。
+        page = client.get("/crypto")
         assert page.status_code == 200
         assert page.headers["cache-control"] == "no-cache"
         asset = client.get("/static/core/commandRegistry.js")

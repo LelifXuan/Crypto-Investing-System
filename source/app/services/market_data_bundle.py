@@ -98,10 +98,32 @@ class MarketDataBundleService:
             and (cached_status == "fresh" or (allow_stale and cached_status == "stale"))
         ):
             payload = dict(cached.payload_json)
-            payload["cache_state"] = cached_status
-            payload["candles"] = payload.get("candles", [])[-limit:]
-            payload["requested_limit"] = limit
-            return payload
+            # 2026-11-21（Codex 复核 T03/T02）：缓存里若含**不可核验的尾根**，
+            # 不能原样发给页面。判定不额外读库——缓存行自带 source_data_ts，
+            # 而"这根现在还可不可核验"只需要一个归属事实：缓存写入时它是否已收盘。
+            #
+            # 具体做法：缓存 payload 记录写入时的 verified_max_ts（见 _build_payload）；
+            # 命中时若该字段缺失（旧 v5 之前的缓存）或与 source_data_ts 不符，视为
+            # 不含可核验窗口，直接落到下方重算。保持"缓存命中零 I/O"的既有契约。
+            sentinel = object()
+            cached_verified = payload.get("verified_max_ts", sentinel)
+            cached_max = payload.get("source_max_ts")
+            # 字段缺失 = 旧格式缓存（无法判断）→ 重算；字段存在时只要与
+            # source_max_ts 一致即可（null==null 表示"确实是空窗口"）。
+            if cached_verified is sentinel or cached_verified != cached_max:
+                logger.info(
+                    "market_bundle_cache_window_unverified instrument=%s timeframe=%s "
+                    "source_max_ts=%s verified_max_ts=%s",
+                    normalized_instrument,
+                    cache_timeframe,
+                    cached_max,
+                    cached_verified,
+                )
+            else:
+                payload["cache_state"] = cached_status
+                payload["candles"] = payload.get("candles", [])[-limit:]
+                payload["requested_limit"] = limit
+                return payload
 
         provider_failed = False
         if refresh or prepared_candles is not None:
@@ -142,12 +164,14 @@ class MarketDataBundleService:
                         limit=limit_bucket,
                         to_ts=live_ts,
                         source=prepared_candles[0].source,
+                        verified_only=True,
                     )
                 else:
                     stored = await self.repository.list_candles(
                         instrument_id=normalized_instrument,
                         timeframe=cache_timeframe,
                         limit=limit_bucket,
+                        verified_only=True,
                     )
                 stored_ts = stored[-1].ts_open if stored else None
                 stored_ts = (
@@ -189,12 +213,14 @@ class MarketDataBundleService:
                     instrument_id=normalized_instrument,
                     timeframe=cache_timeframe,
                     limit=limit_bucket,
+                    verified_only=True,
                 )
         else:
             candles = await self.repository.list_candles(
                 instrument_id=normalized_instrument,
                 timeframe=cache_timeframe,
                 limit=limit_bucket,
+                verified_only=True,
             )
             # A partial local window remains partial. Acquisition belongs to
             # an explicit refresh, never a hidden provider call during a read
@@ -294,6 +320,9 @@ class MarketDataBundleService:
             "requested_limit": requested_limit,
             "limit_bucket": limit_bucket,
             "source_max_ts": source_max_ts,
+            # 这份 payload 的最后一根**已核验收盘**时刻。缓存命中时用它判断
+            # "窗口是否仍可核验"，不需要再读库（见 get_bundle 的命中分支）。
+            "verified_max_ts": source_max_ts,
             "generated_at": datetime.now(timezone.utc),
             "cache_state": "fresh" if candles else "missing",
             "candles": candle_payload,

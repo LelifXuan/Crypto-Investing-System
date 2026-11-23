@@ -367,7 +367,11 @@ async def test_source_read_and_refresh_crop_forming_bar_and_preserve_requested_c
     assert actual == rows and len(actual) == 30
     if path == "readonly":
         service.market_data.get_bundle.assert_not_awaited()
-        repository.list_candles.assert_awaited_once_with("hype-usdt-perp", "4h", 31)
+        # 2026-11-21：结构快照只采信可核验收盘（verified_only=True），
+        # 未收盘/未确认的最后一根不再进窗口，因此这里钉住该口径。
+        repository.list_candles.assert_awaited_once_with(
+            "hype-usdt-perp", "4h", 31, verified_only=True
+        )
 
 
 def test_only_forming_input_has_no_published_market_snapshot(monkeypatch):

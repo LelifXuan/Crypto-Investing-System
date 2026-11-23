@@ -1,3 +1,4 @@
+import { classicPatternCandidates, primaryStructure, referenceScopeFromUrl } from "./structureReading.js";
 import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {
   chartSkeleton,
@@ -786,10 +787,6 @@ window.toggleOverlayLayer = function(layer) {
   }
 };
 
-function classicPatternCandidates(classicPatterns) {
-  if (!classicPatterns || !["classic-pattern-region-v1", "classic-pattern-region-v2"].includes(classicPatterns.version)) return [];
-  return [classicPatterns.primary, ...(classicPatterns.candidates || [])].filter(Boolean);
-}
 
 function classicPatternPoint(point) {
   return {
@@ -1508,8 +1505,7 @@ function renderSummary(snapshot) {
   const panel = document.getElementById("structure-summary-panel");
   const orderedSystems = ["swing", "classic", "profile"].map((key) => systems.find((item) => item.system === key) || null);
 
-  const mainShape = classicPatternCandidates(snapshot.classic_patterns)
-    .find((item) => item.display_role === "primary" && item.renderable !== false);
+  const mainShape = primaryStructure(snapshot);
 
   panel.setAttribute("aria-busy", "false");
   panel.innerHTML = displayStructureTerminology(`
@@ -1784,6 +1780,7 @@ function attachEvents(loadData) {
 }
 
 export async function renderStructure() {
+  Object.assign(appState, referenceScopeFromUrl(window.location.search, appState.instruments || [], TIMEFRAMES));
   const currentUrl = new URL(window.location.href);
   if (currentUrl.searchParams.has("inspect") || currentUrl.searchParams.has("keep")) {
     currentUrl.searchParams.delete("inspect");

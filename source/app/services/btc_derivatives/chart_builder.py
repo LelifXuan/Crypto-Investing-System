@@ -438,6 +438,7 @@ def build_consolidated_dashboard_charts(
                     "zscore",
                     grid=False,
                 ),
+                "y_funding_rate": _axis("centeredZero", "right", "rate", grid=False),
             },
             [
                 _dataset(
@@ -463,6 +464,14 @@ def build_consolidated_dashboard_charts(
                     "centeredZero",
                     "line",
                     "zscore",
+                ),
+                _dataset(
+                    "Funding Rate",
+                    _values(price_history, "funding_rate"),
+                    "y_funding_rate",
+                    "centeredZero",
+                    "line",
+                    "percent",
                 ),
             ],
             # 2026-07-25: surface upstream "series resumed after a

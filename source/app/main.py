@@ -131,6 +131,7 @@ def _should_start_worker(name: str) -> bool:
             "market_events_feed",
             "research_public",
             "research_coinglass",
+            "trading_judgment_tracker",
         }
         return name in enabled
     if profile == "desktop_full":
@@ -143,6 +144,7 @@ def _should_start_worker(name: str) -> bool:
             "precompute",
             "research_public",
             "research_coinglass",
+            "trading_judgment_tracker",
         }
         return name in enabled
     return True
@@ -181,6 +183,10 @@ def _load_worker(name: str):
         from app.workers.precompute_worker import precompute_worker
 
         return precompute_worker
+    if name == "trading_judgment_tracker":
+        from app.workers.trading_judgment_tracker import trading_judgment_tracker_worker
+
+        return trading_judgment_tracker_worker
     raise KeyError(name)
 
 
@@ -240,6 +246,9 @@ async def lifespan(app: FastAPI):
         ("market_events_feed", "market_events_feed"),
         ("market_event_translation", "market_event_translation"),
         ("precompute", "precompute"),
+        # J1（C67）：判断后台追踪。它只读已闭合 K 线 + 追加结果事实，不抓源、
+        # 不发布、不改写历史；页面关掉也继续推进，重启由游标补偿恢复。
+        ("trading_judgment_tracker", "trading_judgment_tracker"),
     ]
 
     async def start_workers(names=worker_names) -> None:
@@ -335,6 +344,7 @@ async def lifespan(app: FastAPI):
             "indicator_monitor",
             "market_stream",
             "event_bus",
+            "trading_judgment_tracker",
         ):
             with suppress(Exception):
                 await _load_worker(worker_name).stop()

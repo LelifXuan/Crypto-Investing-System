@@ -10,9 +10,9 @@ from app import __version__  # noqa: I001
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_app_version_is_2_6_0() -> None:
-    """V2.6 uses the semantic package version 2.6.0."""
-    assert __version__ == "2.6.0"
+def test_app_version_is_3_0_0() -> None:
+    """V3.0 uses the semantic package version 3.0.0."""
+    assert __version__ == "3.0.0"
 
 
 def test_pyproject_version_matches_app_version() -> None:
@@ -27,7 +27,7 @@ def test_pyproject_version_matches_app_version() -> None:
 
 def test_current_release_labels_match_app_version() -> None:
     """Keep the active README, launcher, and sample environment in sync."""
-    release_label = "V2.6"
+    release_label = "V3.0"
     readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
     launcher = (ROOT.parent / "start.bat").read_text(encoding="utf-8")
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
@@ -42,8 +42,8 @@ def test_current_release_labels_match_app_version() -> None:
     source_readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"Current product release: **{release_label}**" in source_readme
     changelog = (ROOT.parent / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "## V2.6 — 2026-10-23" in changelog
-    assert "## V2.5 — 2026-10-21" in changelog  # Preserve release history.
+    assert "## V3.0 — 2026-11-22" in changelog
+    assert "## V2.6 — 2026-10-23" in changelog  # Preserve release history.
     assert f"APP_VERSION={__version__}" in env_example.splitlines()
 
 

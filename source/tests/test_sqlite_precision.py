@@ -1,5 +1,6 @@
 """Real legacy DDL, minimal rows, typed recovery and every transactional boundary."""
 
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -96,6 +97,23 @@ def legacy(path, *, ddl_overrides=None):
         connection.execute("INSERT INTO opaque_ledger VALUES('original',?,?)", (b"\x00\xff", 0.1))
         connection.commit()
     return path
+
+
+def _ensure_columns(path):
+    """把 schema_compat 的增量列补到旧库上（同步测试里的 async 适配）。"""
+
+    async def _run():
+        from sqlalchemy.ext.asyncio import create_async_engine
+
+        from app.core.schema_compat import ensure_schema_compatibility
+
+        engine = create_async_engine(f"sqlite+aiosqlite:///{Path(path).as_posix()}")
+        try:
+            await ensure_schema_compatibility(engine)
+        finally:
+            await engine.dispose()
+
+    return _run()
 
 
 def migrate(path):
@@ -372,10 +390,18 @@ def test_exact_decimal_read_semantics_survive_old_numeric_storage(tmp_path):
     path = legacy(tmp_path / "reads.db")
     engine = create_engine(f"sqlite:///{path}")
     try:
-        with Session(engine) as session:
-            before = session.scalar(select(MarketCandle)).close
+        # 2026-11-22：ORM 已含 `market_candles.closed_confirmed_at`（收盘后确认
+        # 证据），而这里建的是**升级前**的旧 schema。在 migrate 之前用 ORM 读会
+        # 直接 `no such column` —— 那不是缺陷，正是"必须先迁移"的证据。
+        # 用最简 SQL 读旧字节，确认迁移前后值不变。
+        with closing(sqlite3.connect(path)) as connection:
+            raw_close = connection.execute("SELECT close FROM market_candles").fetchone()[0]
+        before = Decimal(str(raw_close))
         assert before == Decimal("9.7654321")
         migrate(path)
+        # 精度迁移只改存储类型；schema 加列（如 closed_confirmed_at）由
+        # `ensure_schema_compatibility` 负责，两者职责不同，测试要都执行。
+        asyncio.run(_ensure_columns(path))
         with Session(engine) as session:
             assert session.scalar(select(MarketCandle)).close == before
             row = session.scalar(select(MarketCandle))

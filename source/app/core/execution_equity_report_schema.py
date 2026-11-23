@@ -1,6 +1,5 @@
 """Explicit additive equity_report migration; the prior ledger stays unchanged."""
 
-import hashlib
 import json
 import sqlite3
 import time
@@ -12,6 +11,7 @@ from app.core import execution_basis_schema as basis_schema
 from app.core import execution_cash_schema as cash_schema
 from app.core import execution_report_schema as report_schema
 from app.core import execution_schema, sqlite_migrations
+from app.core.migration_hash import matches
 
 VERSION = "execution-equity-reports-20261026-v1"
 RESOURCE_SHA256 = "1108d9f01f54e3707411c16de18091ea42ace7aa1763f404a7be2fc5c51def49"
@@ -21,7 +21,9 @@ JOURNAL = "execution_equity_report_schema_migrations"
 
 def resource():
     raw = RESOURCE.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != RESOURCE_SHA256:
+    # 换行口径规范化后比对：同批资源分别按 CRLF / LF 签名，而检出一律是 LF。
+    # 只统一换行，内容改动仍会被拒绝（见 app/core/migration_resource_checksum.py）。
+    if not matches(raw, RESOURCE_SHA256):
         raise ValueError("equity_report_migration_resource_checksum_mismatch")
     result = json.loads(raw)
     if not isinstance(result, dict) or any(

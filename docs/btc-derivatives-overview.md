@@ -1,5 +1,19 @@
 # 衍生品概述读模型
 
+## 2026-11-19 价格、持仓与实际结算费率
+
+`GET /api/v1/btc-derivatives/dashboard` 的既有图表
+`futures.charts.leverage_pressure_timeline.datasets` 兼容追加 `Funding Rate`：
+`display_label=日均结算费率`、`y_axis_id=y_funding_rate`、`value_format=percent`。
+原生比例仍以原单位输出，显示时乘100并保留四位百分比小数，不是单次8h费率。
+使用既有完整UTC日核验后的日均值；不要求Z基期就绪。原 `Funding Z` 仍保留供兼容，
+前端有实际费率时优先显示实际费率；旧发布只有Z时按原名显示。没有持仓和费率时不画
+价格单线，保留可切换历史窗口的紧凑缺失态。单平台OI以USDT名义金额显示，不能视作
+全市场持仓或合约数量。通用图表DTO/OpenAPI结构不变，未新增端点。
+
+默认30D，以历史最后闭合UTC日截止；旧日度数据与新数据混合时也不能用当天未闭合
+日期破坏窗口可用性。内部缺口和真实零值继续保留，不补造OI、日均费率或Z值。
+
 ## 2026-10-30 观测、组装与发布时间分离
 
 REST仪表盘兼容追加`data_clock_version: string | null`，当前为`btc-source-clock.v1`。

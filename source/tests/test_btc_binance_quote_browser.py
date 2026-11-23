@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from test_btc_binance_funding_browser import payload
 from test_btc_derivatives_overview_browser import install
 from test_btc_native_history_browser import chart
-from test_workbench_browser_contract import capture_workbench
+from test_workbench_browser_contract import capture_workbench, reveal_tools
 
 
 def mixed_payload():
@@ -74,8 +74,9 @@ def test_quote_groups_and_native_quantity_recover_without_mixed_totals(base_url)
         page.set_viewport_size({"width": 1280, "height": 800})
         capture_workbench(page, "quote-groups-1280")
         assert page.locator("#btc-refresh").count() == 0
-        page.locator('[data-page-link="monitoring-overview"]').click()
-        page.wait_for_url("**/monitoring-page")
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').click()
+        page.wait_for_url("**/knowledge-page")
         expect(page.locator("[data-futures-details]")).to_have_count(0)
         assert not errors
         browser.close()

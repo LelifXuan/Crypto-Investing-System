@@ -53,7 +53,16 @@ async def test_fresh_cache_does_not_swallow_explicit_refresh(refresh, monkeypatc
     from app.services import market_data_bundle
 
     monkeypatch.setattr(market_data_bundle, "dataset_cache_status", lambda _: "fresh")
-    cached = SimpleNamespace(payload_json={"candles": [], "cache_state": "fresh"})
+    # 缓存 payload 必须带 verified_max_ts 才算"含可核验窗口"，否则会被判失效
+    # 并重算（2026-11-21）。这里用空 candles 表示"已核验但无数据"。
+    cached = SimpleNamespace(
+        payload_json={
+            "candles": [],
+            "cache_state": "fresh",
+            "source_max_ts": None,
+            "verified_max_ts": None,
+        }
+    )
     repo = SimpleNamespace(
         get_computed_dataset_cache=AsyncMock(return_value=cached),
         list_candles=AsyncMock(return_value=[]),
@@ -93,7 +102,14 @@ async def test_refresh_failure_preserves_nonempty_lkg_or_local_facts(
         source="local-test",
     )
     wire = {key: getattr(row, key) for key in ("open", "high", "low", "close", "volume")}
-    original = {"candles": [wire], "warnings": [], "source_max_ts": row.ts_open}
+    # 缓存 payload 现在记录"最后一根已核验收盘时刻"（2026-11-21）；
+    # 夹具必须与产出一致，否则会被判成不含可核验窗口而重算。
+    original = {
+        "candles": [wire],
+        "warnings": [],
+        "source_max_ts": row.ts_open,
+        "verified_max_ts": row.ts_open,
+    }
     cached = SimpleNamespace(payload_json=deepcopy(original)) if has_cache else None
     repo = SimpleNamespace(
         get_computed_dataset_cache=AsyncMock(return_value=cached),

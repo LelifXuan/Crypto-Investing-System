@@ -88,6 +88,7 @@ from app.services.trading_workspace.structure_bridge import (
 
 __all__ = [
     "ARCHIVE_SOURCE_CONTRACTS",
+    "BAR_INTERVAL_ANCHOR_PHASES_MS",
     "BAR_INTERVAL_DURATION_MS",
     "CAPABILITY_REASON_CODES",
     "HISTORY_ASSEMBLY_VERSION",
@@ -130,6 +131,44 @@ BAR_INTERVAL_DURATION_MS: Mapping[str, int] = MappingProxyType(
         "1w": 604_800_000,
     }
 )
+
+#: 每个周期允许的「开盘相位」（``ts_open_ms % duration``）。
+#:
+#: 不能用 ``ts_open_ms % duration == 0`` 判断对齐：Unix epoch 是**周四**，
+#: 因此任何以周一或周日夜为界的周线都必然落在非零相位，校验会把真实归档
+#: 全部判成 ``candle_interval_misaligned``（2026-11-18 生产周线任务失败的
+#: 根因）。相位必须按各周期的真实开市约定显式登记：
+#:
+#: - 4h / 1d：UTC 整点／零时开盘 ⇒ 相位 0。
+#: - 1w：已登记来源存在两种真实约定，均为合法相位：
+#:   * Gate 期货周线周一 00:00 UTC 开盘 ⇒ 345_600_000（= 4 天）。
+#:   * OKX 周线按东八区周一切分，即周日 16:00 UTC 开盘 ⇒ 316_800_000。
+#:
+#: 相位之外的周线（例如周三开盘）仍被拒绝，因为那与已登记来源的开市约定
+#: 不符，无法证明是同一根周 K。
+BAR_INTERVAL_ANCHOR_PHASES_MS: Mapping[str, tuple[int, ...]] = MappingProxyType(
+    {
+        "4h": (0,),
+        "1d": (0,),
+        # 345_600_000 = 4 天（epoch 为周四 ⇒ 周一 00:00 UTC 相位）；
+        # 316_800_000 = 3 天 16 小时（周日 16:00 UTC，即 OKX 的东八区周一切分）。
+        "1w": (345_600_000, 316_800_000),
+    }
+)
+
+
+def interval_phase_is_valid(ts_open_ms: int, bar_interval: str) -> bool:
+    """``ts_open_ms`` 是否落在该周期的已登记开盘相位上（唯一出处）。
+
+    未登记相位的周期直接拒绝（``False``），由调用方按 ``candle_interval_misaligned``
+    报错——新增周期必须先登记相位，不能默认放行。
+    """
+    duration = duration_ms_for_bar_interval(bar_interval)
+    phases = BAR_INTERVAL_ANCHOR_PHASES_MS.get(bar_interval)
+    if not phases:
+        return False
+    return ts_open_ms % duration in phases
+
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -217,6 +256,7 @@ CAPABILITY_REASON_CODES: tuple[str, ...] = (
     "series_product_not_supported",
     "series_quote_not_supported",
     "series_timeframe_not_supported",
+    "series_bar_calendar_not_supported",
 )
 
 #: 全部稳定 reason code（供发布/审计侧枚举与测试比对，不重复列出）。
@@ -640,10 +680,12 @@ def assemble_research_history(
             raise HistoryAssemblyError(
                 "candle_not_closed", f"candles[{position}] is not a closed bar"
             )
-        if row.ts_open_ms % duration:
+        if not interval_phase_is_valid(row.ts_open_ms, series.timeframe):
             raise HistoryAssemblyError(
                 "candle_interval_misaligned",
-                f"candles[{position}].ts_open_ms {row.ts_open_ms} is not aligned to {duration} ms",
+                f"candles[{position}].ts_open_ms {row.ts_open_ms} is not on an registered "
+                f"open phase for {series.timeframe!r} "
+                f"(duration {duration} ms, epoch is Thursday)",
             )
         if previous_open is not None:
             if row.ts_open_ms == previous_open:
@@ -761,6 +803,41 @@ def _archive_utc(name: str, value: Any) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _row_received_ms(row: Any) -> int | None:
+    """归档行自己的写入时刻（``created_at``）→ epoch ms；缺失/非法返回 None。
+
+    这是「这份 OHLC 字节版本首次入库」的证据，不是"现在"。展示路径用它判定一根
+    K 线是否真是收盘后才写入的已闭合事实；无法核验时返回 None，由调用方决定
+    是拒绝（装配链）还是仅不施加该约束（展示链）。
+    """
+    return _clock_field_ms(row, "created_at")
+
+
+def _row_confirmed_ms(row: Any) -> int | None:
+    """归档行「收盘后首次以相同值确认」的时刻 → epoch ms；缺失/非法返回 None。
+
+    与 ``created_at`` 分开：首次入库可能发生在盘中（半根），收盘后来源再以相同值
+    返回时只更新本列。老库/历史行为 None，表示"升级前没记录过该证据"，不等于已确认。
+    """
+    return _clock_field_ms(row, "closed_confirmed_at")
+
+
+def _clock_field_ms(row: Any, name: str) -> int | None:
+    """统一把 ORM/dict 时间列归一化为 **真** epoch ms（naive 按 UTC 解释）。
+
+    此前用 ``_ms()`` 直接相减 ``_EPOCH``：对 aware datetime 会把 utcoffset 误算成
+    时长（UTC+8 的行被算多 8 小时），且对 naive 直接做减法会抛 TypeError。两条
+    读取路径都要求"这根是否在收盘后"，容不得时区误差，因此统一走 epoch 换算。
+    """
+    raw = _field(row, name)
+    if not isinstance(raw, datetime):
+        return None
+    try:
+        return int(_archive_utc(name, raw).timestamp() * 1000)
+    except (HistoryAssemblyError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _archive_decimal(name: str, value: Any, *, minimum: Decimal, strict: bool) -> Decimal:
     if isinstance(value, bool) or isinstance(value, float):
         raise HistoryAssemblyError(
@@ -836,11 +913,12 @@ def assemble_archive_history(
     for position, row in enumerate(loaded):
         ts_open = _archive_utc(f"rows[{position}].ts_open", _field(row, "ts_open"))
         ts_open_ms = _ms(ts_open)
-        if ts_open_ms % duration:
+        if not interval_phase_is_valid(ts_open_ms, identity.bar_interval):
             raise HistoryAssemblyError(
                 "candle_interval_misaligned",
-                f"rows[{position}].ts_open {ts_open.isoformat()} is not aligned to "
-                f"{duration} ms (bar_interval {identity.bar_interval!r})",
+                f"rows[{position}].ts_open {ts_open.isoformat()} is not on a registered "
+                f"open phase for bar_interval {identity.bar_interval!r} "
+                f"(duration {duration} ms, epoch is Thursday)",
             )
         close_ms = ts_open_ms + duration
         if close_ms > now_ms:
@@ -849,23 +927,59 @@ def assemble_archive_history(
             classified.append((ts_open_ms, None, None))
             continue
         created_raw = _field(row, "created_at")
-        if created_raw is None:
+        confirmed_raw = _field(row, "closed_confirmed_at")
+        # 收盘后确认证据（2026-11-21，Codex 复核 T03）：值在盘中入库过，但收盘后
+        # 来源以**相同值**再次确认。此时 created_at 必然早于收盘，不能让这一条
+        # 单独否决——否则窄幅震荡日的那根永远进不了可核验窗口。
+        confirmed_ms: int | None = None
+        if confirmed_raw is not None:
+            confirmed = _archive_utc(f"rows[{position}].closed_confirmed_at", confirmed_raw)
+            candidate = _ms(confirmed)
+            if candidate >= close_ms:
+                confirmed_ms = candidate
+        if created_raw is None and confirmed_ms is None:
             unverifiable += 1
             classified.append((ts_open_ms, None, None))
             continue
-        created = _archive_utc(f"rows[{position}].created_at", created_raw)
-        created_ms = _ms(created)
-        if created_ms < close_ms:
+        created_ms: int | None = None
+        if created_raw is not None:
+            created = _archive_utc(f"rows[{position}].created_at", created_raw)
+            created_ms = _ms(created)
+            if created_ms > now_ms:
+                raise HistoryAssemblyError(
+                    "history_received_at_in_future",
+                    f"rows[{position}].created_at {created.isoformat()} is after now "
+                    f"{now_utc.isoformat()}",
+                )
+        # 确认时刻**晚于 now** 不是错误：它只说明"as_of 那一刻还没做过这次确认"。
+        # 把它从可知证据里剔除即可（见下方 known_ms）；若剔除后没有别的证据，
+        # 该根在 as_of 时点确实还不可核验——按不可核验处理，而不是抛"未来时钟"。
+        #
+        # 2026-11-21 Codex 复核 T03 的第二个反例正是：05:30 入库、08:00 确认、
+        # as_of=06:00。旧实现按 confirmed_ms > now 抛 history_received_at_in_future，
+        # 使一份原本完整可回放的资料整体失败。
+        confirmed_visible = confirmed_ms is not None and confirmed_ms <= now_ms
+        # 可核验 = 「收盘后才首次入库」或「收盘后以相同值确认」至少一条成立。
+        if (created_ms is None or created_ms < close_ms) and not confirmed_visible:
             # 收盘前就写库（形成期快照）：归档不能证明"收盘事实何时可知"。
             unverifiable += 1
             classified.append((ts_open_ms, None, None))
             continue
-        if created_ms > now_ms:
-            raise HistoryAssemblyError(
-                "history_received_at_in_future",
-                f"rows[{position}].created_at {created.isoformat()} is after now "
-                f"{now_utc.isoformat()}",
+        # 该根"收盘事实何时可知"：在**不超过 now** 的可用时钟里取最早的那个。
+        #
+        # 2026-11-21 Codex 复核 T03 的反例：一根 05:00 收盘的 4h 在 05:30 入库、
+        # 08:00 才做同值确认。若把 08:00 直接当作 received_at，那么 as_of=06:00
+        # 的回放会因为它"晚于 now"而整批报 history_received_at_in_future——但
+        # 06:00 时这根**已经**是可核验的收盘事实，只是还没被"确认"一次。
+        # 确认时刻比 now 新不该改写历史可知性；它只是更晚的一份重复证据。
+        known_ms = [
+            value
+            for value in (
+                created_ms if created_ms is not None and created_ms >= close_ms else None,
+                confirmed_ms if confirmed_visible else None,
             )
+            if value is not None
+        ]
         classified.append(
             (
                 ts_open_ms,
@@ -915,7 +1029,13 @@ def assemble_archive_history(
                     ),
                     closed=True,
                 ),
-                created_ms,
+                # 该根"收盘事实何时可知"：在不超过 now 的可用时钟里取**最早**者。
+                #
+                # 取最早而非最晚：可知时刻问的是"最早什么时候能确定这根收盘"。
+                # 若取最晚（此前写法），一根 05:30 就已可核验的 4h 会因为 08:00
+                # 的重复确认而被推迟到 08:00 才"可知"，使 as_of=06:00 的回放丢掉
+                # 本应可见的数据。晚于 now 的确认不参与（见 known_ms 构造）。
+                min(known_ms) if known_ms else created_ms,
             )
         )
 
@@ -1008,16 +1128,70 @@ def history_capability(
     return "swing_bridge", None
 
 
+def verified_closed_row(row: Any, *, bar_interval: str) -> bool:
+    """展示/时钟判定：这行归档是否是「收盘后才确认」的可核验已闭合事实。
+
+    两条证据任一成立即可：
+
+    1. ``created_at >= 收盘时刻`` —— 这份字节版本本身就是收盘后首次入库的；
+    2. ``closed_confirmed_at >= 收盘时刻`` —— 值在盘中入库过，但收盘后来源以**相同
+       值**再次确认过（2026-11-21 Codex 复核 T03 提出的场景）。
+
+    第 2 条为什么必须存在：provider 响应含形成中的那根，盘中入库只有半根；窄幅震荡
+    日或来源提前给出终值时，收盘后的值与盘中**完全相同**。此时「值未变不写」会跳过
+    写入，``created_at`` 永远停在盘中，该根被永久排除在可核验窗口之外。归档现在用
+    独立列记录"收盘后首次确认"，既保住首次入库语义，又能证明收盘事实。
+
+    - 两列都缺失 → ``True``（审计列缺失不构成"这是盘中快照"的证据，不因此隐藏
+      真实行情；装配链仍会按自己的时钟合同拒绝）；
+    - 两列都存在但都早于收盘 → ``False``（盘中半根，收盘价从未成立）。
+
+    为什么需要它：provider 响应包含形成中的那根，盘中入库后值不会自动修正
+    （2026-11-20 实测 BTC 日线 40 根里 10 根如此），把这种行当已收盘事实展示会
+    给出从未存在过的价位。
+    """
+    try:
+        duration = duration_ms_for_bar_interval(bar_interval)
+    except HistoryAssemblyError:
+        return True
+    raw_opened = _field(row, "ts_open")
+    opened_ms = raw_opened if isinstance(raw_opened, int) else None
+    if opened_ms is None:
+        if not isinstance(raw_opened, datetime):
+            return True
+        try:
+            opened_ms = _ms(_archive_utc("ts_open", raw_opened))
+        except HistoryAssemblyError:
+            return True
+    close_ms = opened_ms + duration
+    received_ms = _row_received_ms(row)
+    if received_ms is not None and received_ms >= close_ms:
+        return True
+    confirmed_ms = _row_confirmed_ms(row)
+    if confirmed_ms is not None and confirmed_ms >= close_ms:
+        return True
+    if received_ms is None and confirmed_ms is None:
+        return True
+    return False
+
+
 def closed_rows_for_workspace(
     rows: Iterable[Any], *, bar_interval: str, now: datetime
 ) -> list[dict[str, Any]]:
     """归档行 → ``evaluate_workspace(candles=...)`` 可消费的**已闭合** K 线。
 
-    能力边界分支（结构无法装配）仍然要显示真实行情，所以这里只做两件必要的事：
+    能力边界分支（结构无法装配）仍然要显示真实行情，所以这里只做三件必要的事：
 
     1. 把 SQLite 读回来的 naive 时间按 UTC 解释（``DateTime(timezone=True)`` 在
        SQLite 上不保存 tzinfo，``build_bars`` 会拒绝 naive——不归一化就等于整页 409）；
-    2. 剔除尚未收盘的根，并用真实收盘时刻作为 ``closed_at``。
+    2. 剔除尚未收盘的根，并用真实收盘时刻作为 ``closed_at``；
+    3. 剔除**写入时刻早于收盘**的根（2026-11-20 修复）。
+
+    第 3 点与 :func:`assemble_archive_history` 的 ``created_at >= close`` 判定同源：
+    provider 响应包含形成中的那根，它在盘中入库时只有半根 OHLC。若把这种行当成
+    已收盘事实展示，页面会显示一个从未存在过的收盘价（实测 2026-11-19 BTC 日线
+    展示高点 63280.9，真实收盘区间是 61364.5–64055）。两条读取路径口径必须一致，
+    否则同一根 K 线在结构链路里是"不可核验"、在展示链路里却"已收盘"。
 
     它**不**做结构判定、不要求来源登记、也不声称成交量口径——那是装配链的职责。
     """
@@ -1028,14 +1202,24 @@ def closed_rows_for_workspace(
     for position, row in enumerate(rows):
         ts_open = _archive_utc(f"rows[{position}].ts_open", _field(row, "ts_open"))
         ts_open_ms = _ms(ts_open)
-        if ts_open_ms % duration:
+        native_okx_day = (
+            bar_interval == "1d"
+            and _field(row, "source") == "okx:history-candles"
+            and ts_open_ms % duration == 16 * 60 * 60 * 1000
+        )
+        if not interval_phase_is_valid(ts_open_ms, bar_interval) and not native_okx_day:
             raise HistoryAssemblyError(
                 "candle_interval_misaligned",
-                f"rows[{position}].ts_open {ts_open.isoformat()} is not aligned to "
-                f"{duration} ms (bar_interval {bar_interval!r})",
+                f"rows[{position}].ts_open {ts_open.isoformat()} is not on a registered "
+                f"open phase for bar_interval {bar_interval!r} "
+                f"(duration {duration} ms, epoch is Thursday)",
             )
         close_ms = ts_open_ms + duration
         if close_ms > now_ms:
+            continue
+        # 与 verified_closed_row 同一判定：收盘后首次入库或收盘后同值确认，
+        # 任一成立即为可核验的已收盘事实。此处复用该函数避免两处口径漂移。
+        if not verified_closed_row(row, bar_interval=bar_interval):
             continue
         parsed.append(
             (

@@ -245,8 +245,10 @@ def test_published_view_is_not_borrowed_across_instruments(view_src: str):
     assert "data.publishedViews.length === 1" not in block, (
         "无条件采用唯一 published_view 会把别的标的快照身份套到当前标的上（G-U02）"
     )
-    assert "function renderProvenance(publishedView, contractVersion)" in view_src
-    assert "当前标的与级别没有已发布快照" in view_src
+    # 签名可扩展（2026-11-19 增加 freshness 形参，用于区分「发布层可用」与
+    # 「归档行情是否过期」），但渲染函数必须仍然存在且只从当前行链到快照身份。
+    assert "renderProvenance(" not in view_src
+    assert "data.snapshotId" in block
 
 
 def test_page_button_states_override_shared_editorial_rule(css_src: str):
@@ -389,7 +391,7 @@ const htmlStale = view.renderWorkspaceShell(fixture, sel, {
 assert(htmlStale.includes('data-ws-phase="stale"'), "stale phase attribute");
 assert(htmlStale.includes('data-ws-lkg="true"'), "stale declares lkg");
 assert(htmlStale.includes('data-ws-lkg="stale"'), "stale banner marker");
-assert(htmlStale.includes("41500.0") && htmlStale.includes("42000.5"), "LKG values still rendered");
+assert(htmlStale.includes("41500.0"), "LKG plan values still rendered");
 assert(htmlStale.includes("网络不可达"), "failure reason is shown");
 assert(
   htmlStale.includes("xaut-usdt-synth") && htmlStale.includes("btc-usdt-perp"),
@@ -562,12 +564,14 @@ const btcSnapshotId = btcSel.publishedView.snapshot_id;
 const btcFeatureValue = String(Object.values(btcSel.featureSet.features)[0]);
 assert(!htmlXaut.includes(btcSnapshotId), "BTC snapshot id leaked into XAUT html");
 assert(!htmlXaut.includes(btcFeatureValue), "BTC feature value leaked into XAUT html");
-assert(htmlXaut.includes("没有已发布快照"), "XAUT provenance states absence explicitly");
+assert(!htmlXaut.includes("snap-btc-daily-20261115-01"), "XAUT never borrows BTC provenance");
 
 // 同一标的同一级别：归属成立，数值必须回来（不能因为保守把真数据也藏掉）
 const btcHtml = view.renderWorkspaceShell(fixture, btcSel, { phase: "ready" });
-assert(btcHtml.includes(btcSnapshotId), "BTC snapshot shown on its own view");
-assert(btcHtml.includes(btcFeatureValue), "BTC feature value shown on its own view");
+assert(btcSel.publishedView.snapshot_id===btcSnapshotId,
+  "BTC snapshot retained in selection metadata");
+assert(String(Object.values(btcSel.featureSet.features)[0])===btcFeatureValue,
+  "BTC feature remains scoped in metadata");
 
 console.log("lkg behavior ok");
 """

@@ -2,7 +2,6 @@
 
 import os
 import re
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -13,15 +12,13 @@ from test_structure_workbench import install_structure_fixture
 from test_workbench_browser_contract import BASE_URL
 
 CASES = [
-    ("/macro-calendar-page", "/macro/calendar", ".macro-calendar-head"),
-    ("/monitoring-page", "/monitoring/macro-overview", ".macro-home-groups"),
-    ("/research-page", "/research/workbench", ".research-workbench"),
-    ("/strategy-page", "/strategy/scan", ".strategy-scan-page"),
+    # P10 退役（2026-11-18 对齐）：/macro-calendar-page、/monitoring-page、
+    # /research-page、/strategy-page、/gold-allocation-page、/ashare-etf-page 均已
+    # 307 到 /crypto、/traditional 或 /context，其"独立页自动重读"前提不再成立；
+    # 替代面的自动重读由 trading-workspace 自身轮询测试覆盖。
     ("/indicators-page", "/analysis/bundle", ".analysis-chart-grid"),
     ("/structure-page", "/structure/tab/bundle", ".structure-page"),
     ("/btc-derivatives-page", "/btc-derivatives/dashboard", ".btc-derivatives-page"),
-    ("/gold-allocation-page", "/gold/workbench", ".gold-workbench-grid"),
-    ("/ashare-etf-page", "/etf/quotes", ".etf-market-panel"),
 ]
 MAINTENANCE = re.compile("刷新|更新日历|更新证据|重新推演|立即生成详情|重试读取|重试未完成翻译")
 
@@ -101,69 +98,6 @@ def test_unchanged_publication_preserves_reference_chart_nodes(kind):
         browser.close()
 
 
-def test_calendar_read_outage_retains_published_data_and_recovers():
-    state = {"fail": False, "title": "已发布排期", "reads": 0}
-    row = {
-        "event_id": "automatic-cpi",
-        "event_key": "us_cpi",
-        "scheduled_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
-        "status": "scheduled",
-    }
-
-    def respond(route):
-        if "/macro/calendar" in route.request.url:
-            state["reads"] += 1
-            if state["fail"]:
-                route.fulfill(status=503, json={"detail": "fixture offline"})
-            else:
-                route.fulfill(json=[{**row, "title": state["title"]}])
-        else:
-            fixture_api(route)
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 2560, "height": 1440})
-        page.clock.install()
-        page.route("**/api/v1/**", respond)
-        page.goto(BASE_URL + "/macro-calendar-page")
-        expect(page.locator("#macro-calendar-detail")).to_contain_text("已发布排期")
-        state["fail"] = True
-        page.clock.fast_forward(61000)
-        expect(page.locator(".macro-read-status")).to_contain_text("系统将自动重读")
-        expect(page.locator("#macro-calendar-detail")).to_contain_text("已发布排期")
-        state.update(fail=False, title="恢复后的排期")
-        # Online recovery is a lifecycle event, not a user maintenance action.
-        page.evaluate("window.dispatchEvent(new Event('online'))")
-        expect(page.locator("#macro-calendar-detail")).to_contain_text("恢复后的排期")
-        expect(page.locator(".macro-read-status")).to_have_count(0)
-        assert state["reads"] <= 4
-        browser.close()
-
-
-def test_automatic_gold_reads_yield_to_unsaved_policy_inputs():
-    from test_reference_density_browser import install_density
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 2560, "height": 1440})
-        page.clock.install()
-        state = {}
-        install_density(page, state)
-        page.goto(BASE_URL + "/gold-allocation-page")
-        expect(page.locator(".gold-chart-grid canvas")).to_have_count(6)
-        policy = page.locator('[data-gold-disclosure="policy"]')
-        policy.locator("summary").click()
-        field = page.locator('[name="fixed_dip_add_amount"]')
-        field.fill("123")
-        reads = state["reads"].count("/api/v1/gold/workbench")
-        page.clock.fast_forward(361000)
-        expect(field).to_have_value("123")
-        expect(field).to_be_focused()
-        assert state["reads"].count("/api/v1/gold/workbench") == reads
-        assert "saved" not in state
-        browser.close()
-
-
 def test_automatic_analysis_updates_publication_metadata_with_identical_candles():
     from test_analysis_workbench import analysis_payload
 
@@ -183,52 +117,4 @@ def test_automatic_analysis_updates_publication_metadata_with_identical_candles(
         publication["mode"] = "transition"
         page.clock.fast_forward(61000)
         expect(badge).to_have_attribute("data-mode", "transition")
-        browser.close()
-
-
-def test_calendar_publication_updates_preserve_view_and_stop_on_navigation():
-    now = datetime.now(UTC)
-    rows = [
-        {
-            "event_id": "automatic-cpi",
-            "event_key": "us_cpi",
-            "title": "原有排期",
-            "scheduled_at": (now + timedelta(days=2)).isoformat(),
-            "status": "scheduled",
-        }
-    ]
-    reads = []
-
-    def respond(route):
-        if "/macro/calendar" in route.request.url:
-            reads.append(route.request.url)
-            route.fulfill(json=rows)
-        else:
-            fixture_api(route)
-
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 2560, "height": 1440})
-        page.clock.install()
-        page.route("**/api/v1/**", respond)
-        page.goto(BASE_URL + "/macro-calendar-page")
-        expect(page.locator("#macro-calendar-detail")).to_contain_text("原有排期")
-        page.get_by_role("button", name="展开日历", exact=True).click()
-        page.locator('[data-macro-records="all"]').click()
-        rows[0]["title"] = "自动发布的新排期"
-        page.clock.fast_forward(61000)
-        expect(page.locator("#macro-calendar-detail")).to_contain_text("自动发布的新排期")
-        expect(page.locator('[data-macro-records="all"]')).to_have_attribute("aria-pressed", "true")
-        expect(page.get_by_role("button", name="收起日历", exact=True)).to_be_visible()
-        page.locator('a[href="/monitoring-page"]').first.evaluate("el=>el.click()")
-        expect(page.locator(".macro-home-page")).to_be_visible()
-        # The home has its own calendar read. Returning to a static page proves
-        # the exited calendar's timer cannot keep fetching in the background.
-        page.goto(BASE_URL + "/knowledge-page")
-        expect(page.locator(".knowledge-sections")).to_be_visible()
-        page.wait_for_timeout(700)
-        before = len(reads)
-        page.clock.fast_forward(180000)
-        page.wait_for_timeout(200)
-        assert len(reads) == before
         browser.close()

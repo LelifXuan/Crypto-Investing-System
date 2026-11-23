@@ -1,8 +1,8 @@
 import { renderContractTables } from "../ui/futuresTable.js";
 import { renderFuturesEvidence, mountFuturesEvidence, futuresVenueLabel } from "../ui/futuresEvidence.js";
 import { api } from "../core/api.js";
-import { HISTORY_WINDOWS, chartViewKey, historyCoverage, historyRangeLabel, historyWindowState, projectBtcChart } from "./btcChartScope.js";
-import { hasHistoryContract, historyAsOf, historyChartOptions } from "./btcHistory.js";
+import { HISTORY_WINDOWS, chartViewKey, historyCoverage, historyRangeLabel, historyWindowState, projectBtcChart } from "./btcChartScope.js?v=btc-leverage-20261119";
+import { hasHistoryContract, historyAsOf, historyChartOptions, leverageAvailability } from "./btcHistory.js?v=btc-leverage-20261119";
 import {
   escapeHtml,
   formatDateTime,
@@ -99,6 +99,7 @@ const RISK_CHART_VIEWS = Object.freeze({
 // 时序图尺寸（大图小信息）。数据点不足以构成时序图时降格为紧凑指标表；
 // 后端积累历史（> 3 个点）后同一张卡自动升格回时序图，无需前端再改。
 const RISK_SNAPSHOT_POINT_LIMIT = 3;
+const SHORT_HISTORY_POINT_LIMIT = 12;
 // 2026-07-25: the wall-migration chart (and the rest of the
 // dashboard) age every minute, but the page had no auto-refresh —
 // users would leave the tab open across a session and see stale
@@ -332,8 +333,6 @@ function renderDirectionalOverview() {
   const optionsOnly = axes.find((a)=>a.id === "options")?.available && !axes.find((a)=>a.id === "futures")?.available && !axes.find((a)=>a.id === "key_levels")?.available;
   const visibleDirection = optionsOnly && ["bullish","bearish"].includes(direction) ? `期权${directionLabel}` : directionLabel;
   const cautions = overview.cautions || [];
-  const conditions = overview.coverage !== "unavailable" && overview.schema_version
-    ? overview.conditions || [] : [];
   const termStates = dashboard?.joint_analysis?.options_direction?.term_states || {};
   const bands = Object.keys(termStates).map(maturityBandLabel).join(" / ");
   return `
@@ -360,7 +359,6 @@ function renderDirectionalOverview() {
         }).join("")}
       </div>
       ${cautions.length ? `<div class="btc-direction-notes">${cautions.map((text) => `<span><b>留意</b>${escapeHtml(text)}</span>`).join("")}</div>` : ""}
-      ${conditions.length ? `<div class="btc-direction-conditions">${conditions.map((item) => `<p><b>${escapeHtml(item.label)}</b><span>${escapeHtml(item.text)}</span></p>`).join("")}</div>` : ""}
     </section>
   `;
 }
@@ -427,6 +425,7 @@ function projectedChart(chartId, riskView = null) {
   const chart = scopedChartSource(chartId, riskView);
   return projectBtcChart(chart, {
     window: chartWindows[key], asOf: historyAsOf(chart, dashboard?.data_timestamp || dashboard?.generated_at),
+    trimEmptyEdges: Boolean(riskView) || chartId === "key_levels_history",
     ...(chartId === "strike_surface" ? {
       strikeRangePct: filters.strikeRangePct, spotPrice: dashboard?.hedge_context?.spot_price,
     } : {}),
@@ -610,26 +609,41 @@ function chartCard(chartId, layout = {}, riskView = null) {
     ? "当前横截面"
     : metadata.actual_window || "";
   const riskConfig = RISK_CHART_VIEWS[riskView];
-  const title = riskConfig?.title || chart.title || chartId;
+  const currentLevels = chartId === "key_levels_history" && !hasData ? renderMaturityKeyLevelsSnapshot() : "";
+  const title = currentLevels ? "当前关键价位" : riskConfig?.title || chart.title || chartId;
   const canvasSuffix = riskView ? `-${riskView}` : "";
-  const pointCount = Array.isArray(chart.labels) ? chart.labels.length : 0;
+  // 降格判定看**横轴宽度**，不是「有观测的点数」。
+  //
+  // 2026-11-22 回归：这里曾写成 dataPoints（historyCoverage 只数至少一条序列有值的
+  // 位置），于是 4 根标签、中间有空洞的序列只数到 3 → 被误判 ≤ RISK_SNAPSHOT_POINT_LIMIT
+  // 而永久降格成表格，画布再也不生成。空洞是数据事实，必须留在图上（spanGaps:false），
+  // 不能因为它把整张卡降级。横轴窄（真的只有 2–3 个时点）才降格。
+  const axisPoints = (chart.labels || []).length;
+  const pointCount = axisPoints || dataPoints;
   const snapshotStrip = riskView && hasData
     && pointCount > 0 && pointCount <= RISK_SNAPSHOT_POINT_LIMIT
     ? renderRiskSnapshotStrip(chartId, chart, riskView, pointCount)
     : "";
+  const leverage = chartId === "leverage_pressure_timeline" ? leverageAvailability(chart) : null;
+  if (leverage && !leverage.oi && !leverage.funding) {
+    return `<article class="card btc-chart-card btc-card-span-${span} btc-leverage-unavailable" data-chart-id="leverage_pressure_timeline">
+      <div class="btc-chart-head"><h3>持仓与资金费率</h3>${chartScopeControls(chartId, riskView)}</div>
+      <p>当前窗口暂无可用持仓和资金费率历史。</p></article>`;
+  }
   return `
-    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${snapshotStrip ? " is-snapshot" : ""}${hasData ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
+    <article class="card btc-chart-card btc-card-span-${span} btc-chart-density-${escapeHtml(density)}${riskView ? " btc-risk-chart-card" : ""}${snapshotStrip || currentLevels ? " is-snapshot" : ""}${historical && pointCount > 0 && pointCount <= SHORT_HISTORY_POINT_LIMIT ? " is-short-history" : ""}${hasData || currentLevels ? "" : " is-empty"}" data-chart-id="${escapeHtml(chartId)}"${riskView ? ` data-risk-chart-view="${escapeHtml(riskView)}"` : ""}>
       <div class="btc-chart-head">
         <div>
           <h2>${escapeHtml(title)}</h2>
-          ${windowLabel ? `<small>${escapeHtml(windowLabel)} · ${number(dataPoints, 0)} 个数据点${sourceLabel ? ` · 来源 ${escapeHtml(sourceLabel)}` : ""}</small>` : ""}
+          ${currentLevels ? '<small>当前到期日横截面</small>' : windowLabel ? `<small>${escapeHtml(windowLabel)} · ${number(dataPoints, 0)} 个数据点${sourceLabel ? ` · 来源 ${escapeHtml(sourceLabel)}` : ""}</small>` : ""}
         </div>
         <div class="btc-chart-head-actions">
           ${chartScopeControls(chartId, riskView)}
-          ${hasData ? "" : '<p class="btc-chart-insight">数据不足</p>'}
+          ${leverage && (!leverage.oi || !leverage.funding) ? `<p class="btc-chart-insight">${leverage.oi ? "资金费率" : "持仓"}历史暂缺</p>` : ""}
+          ${hasData || currentLevels ? "" : '<p class="btc-chart-insight">数据不足</p>'}
         </div>
       </div>
-      ${snapshotStrip || `
+      ${currentLevels || snapshotStrip || `
       <div class="chart-wrap btc-chart-wrap">
         ${hasData ? `<canvas id="btc-chart-${escapeHtml(chartId)}${escapeHtml(canvasSuffix)}" aria-label="${escapeHtml(title)}" role="img"></canvas>` : `<div class="btc-chart-empty">${escapeHtml(chart.empty_reason || "暂无数据")}</div>`}
       </div>`}
@@ -640,13 +654,18 @@ function chartCard(chartId, layout = {}, riskView = null) {
 // UI3-DEN-002: 快照点降格视图。保持与图表完全同源的数据（labels × datasets），
 // 每行一个指标，保留原有单位；点数超阈值后 chartCard 自动改回画布。
 function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
-  const labels = chart.labels || [];
   const datasets = (chart.datasets || [])
     .filter((dataset) => datasetVisibleInRiskView(dataset.label, riskView));
   if (!datasets.length) return "";
-  const head = labels.map((label) => `<th>${escapeHtml(String(label))}</th>`).join("");
+  const indices = (chart.labels || []).map((_, index) => index)
+    .filter((index) => datasets.some((dataset) => finiteSeriesPointCount([dataset.data?.[index]]) > 0));
+  const head = indices.map((index) => {
+    const label = chart.labels[index], stamp = new Date(label);
+    const clock = Number.isFinite(stamp.getTime()) ? stamp.toISOString().slice(0, 16).replace("T", " ") + " UTC" : String(label);
+    return `<th>${escapeHtml(clock)}</th>`;
+  }).join("");
   const rows = datasets.map((dataset) => {
-    const cells = labels.map((_, index) => {
+    const cells = indices.map((index) => {
       const value = dataset.data?.[index];
       const shown = value === null || value === undefined
         ? "—"
@@ -668,7 +687,6 @@ function renderRiskSnapshotStrip(chartId, chart, riskView, pointCount) {
           <tbody>${rows}</tbody>
         </table>
       </div>
-      <p class="btc-risk-snapshot-note">历史样本 ${escapeHtml(String(pointCount))} 个。</p>
     </div>
   `;
 }
@@ -893,37 +911,14 @@ function renderMaturityLadder() {
 }
 
 function renderMaturityKeyLevelsSnapshot() {
-  // 期限结构快照：横轴=到期日，纵轴=价格
-  // 每个到期日标注 Call Wall / Put Wall / Max Pain 位置
-  // 数据来源：maturity_ladder（当前横截面，不依赖历史归档）
-  const rows = dashboard?.options?.maturity_ladder || [];
+  // Published current observations remain useful even without a migration history.
+  const rows = (dashboard?.options?.maturity_ladder || []).filter((row) =>
+    [row.put_wall, row.max_pain, row.call_wall].some((value) => finiteOptionalNumber(value) > 0));
   if (!rows.length) return "";
-  const spot = dashboard?.hedge_context?.spot_price;
-  const fmt = (v) => (v === null || v === undefined ? "—" : optionMoney(v));
-  const items = rows.map((row) => {
-    const label = `${row.maturity_band === "near_term" ? "近月" : row.maturity_band === "medium_term" ? "中期" : "远月"} · ${row.expiry}`;
-    return `
-      <li>
-        <span class="mkl-snapshot-label">${escapeHtml(label)}</span>
-        <span class="mkl-snapshot-row">
-          <m-wall>${fmt(row.put_wall)}</m-wall>
-          <m-strike>${fmt(row.max_pain)}</m-strike>
-          <m-wall>${fmt(row.call_wall)}</m-wall>
-        </span>
-      </li>
-    `;
-  }).join("");
-  return `
-    <article class="card btc-maturity-snapshot-card">
-      <div class="btc-section-heading">
-        <div>
-          <h2>关键价位 · 各到期日</h2>
-        </div>
-        <p>现价 ${spot ? optionMoney(spot) : "—"} · 每个到期日的 Call Wall / Max Pain / Put Wall</p>
-      </div>
-      <ul class="mkl-snapshot-list">${items}</ul>
-    </article>
-  `;
+  return `<div class="btc-table-wrap btc-current-key-levels" data-current-key-levels>
+    <table class="btc-table"><thead><tr><th>到期日</th><th>Put OI 峰值</th><th>Max Pain</th><th>Call OI 峰值</th></tr></thead>
+      <tbody>${rows.map((row) => `<tr><td>${escapeHtml(row.expiry)}</td><td>${optionMoney(row.put_wall)}</td><td>${optionMoney(row.max_pain)}</td><td>${optionMoney(row.call_wall)}</td></tr>`).join("")}</tbody>
+    </table></div>`;
 }
 
 function setAuditGroupCollapsed(collapsed) {
@@ -1290,6 +1285,8 @@ function renderSingleChart(chartId, riskView = null) {
     ? { labels: chart.labels || [], datasets: chart.datasets || [] }
     : expandFundingZeroCrossings(chart.labels || [], chart.datasets || []);
   const datasets = expanded.datasets
+    .filter((dataset) => chartId !== "leverage_pressure_timeline"
+      || !leverageAvailability(chart).rawFunding || dataset.label !== "Funding Z")
     .filter((dataset) => datasetVisibleInRiskView(dataset.label, riskView))
     .filter((dataset) => !nativeHistory || finiteSeriesPointCount(dataset.data) > 0)
     .flatMap((dataset, index) => {
@@ -1309,6 +1306,10 @@ function renderSingleChart(chartId, riskView = null) {
       extra.pointRadius = Math.max(Number(extra.pointRadius) || 0, 4);
       extra.pointHoverRadius = Math.max(Number(extra.pointHoverRadius) || 0, 6);
       extra.pointHitRadius = Math.max(Number(extra.pointHitRadius) || 0, 18);
+    }
+    if (dataset.chart_type !== "bar" && finiteSeriesPointCount(dataset.data) > 1 && finiteSeriesPointCount(dataset.data) <= 3) {
+      extra.pointRadius = Math.max(Number(extra.pointRadius) || 0, 3);
+      extra.pointHoverRadius = Math.max(Number(extra.pointHoverRadius) || 0, 5);
     }
     const label = dataset.display_label || dataset.label;
     const rendered = dataset.chart_type === "bar"
@@ -1345,7 +1346,7 @@ function renderSingleChart(chartId, riskView = null) {
   if (nativeHistory) {
     const active = new Set(datasets.map((dataset) => dataset.yAxisID));
     axes = Object.fromEntries(Object.entries(axes).filter(([id]) => active.has(id)));
-    if (axes.y_oi && !axes.y_funding) axes.y_oi = { ...axes.y_oi, display_ticks: true };
+    if (axes.y_oi) axes.y_oi = { ...axes.y_oi, display_ticks: true };
   }
   const historyOptions = historyChartOptions(chart, expanded.labels, axes);
   renderChart(`btc-derivatives-${chartId}${riskView ? `-${riskView}` : ""}`, canvas, {

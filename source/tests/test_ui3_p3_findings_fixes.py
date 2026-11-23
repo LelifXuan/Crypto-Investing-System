@@ -131,7 +131,16 @@ def test_btc_risk_snapshot_points_demoted_to_compact_table() -> None:
     assert "RISK_SNAPSHOT_POINT_LIMIT = 3" in BTC
     assert "renderRiskSnapshotStrip" in BTC
     assert "pointCount <= RISK_SNAPSHOT_POINT_LIMIT" in BTC
-    assert "历史样本 ${escapeHtml(String(pointCount))} 个" in BTC
+    # 2026-11-22 回归守卫：降格阈值必须按**横轴标签数**判定。曾写成 dataPoints
+    # （只数有观测的位置），4 根标签但中间有空洞的序列被数成 3 → 永久降格成表格，
+    # 画布消失，"空洞保留为空洞"直接测不到。
+    assert "const axisPoints = (chart.labels || []).length" in BTC
+    assert "const pointCount = axisPoints || dataPoints" in BTC
+    # 2026-11-19 收紧：表下的「历史样本 N 个」注记已删除（与卡片头部的
+    # `${number(dataPoints, 0)} 个数据点` 重复表达同一数字）。样本数仍在头部可见，
+    # 因此守卫改为钉住头部那一处，并禁止重复注记回潮。
+    assert "${number(dataPoints, 0)} 个数据点" in BTC
+    assert "历史样本 ${escapeHtml(String(pointCount))} 个" not in BTC
     assert ".btc-risk-snapshot" in STYLES
     # 表格与图表同源并保留单位；普通指标行不再触发重复详情。
     assert "formatChartValue(value, dataset.value_format || dataset.unit" in BTC

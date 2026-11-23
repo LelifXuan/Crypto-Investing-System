@@ -105,13 +105,27 @@ def bar_close_freshness(
     *,
     now: datetime | None = None,
     grace_seconds: int = 90,
+    source: str | None = None,
 ) -> FreshnessState:
+    # Native OKX 1D/1W archive bars close at UTC+8 boundaries. Keep their
+    # recorded UTC instants and compare with that source's actual calendar;
+    # Gate and UTC-bar sources retain the existing UTC boundary.
+    latest = parse_ts(latest_cached_bar_ts)
+    offset = (
+        timedelta(hours=8)
+        if source == "okx:history-candles"
+        and normalize_timeframe(timeframe) in {"1d", "1w"}
+        and latest is not None
+        and (latest.hour, latest.minute, latest.second) == (16, 0, 0)
+        else timedelta(0)
+    )
     expected = expected_closed_bar_ts(
         timeframe,
-        now=now,
+        now=(now or datetime.now(timezone.utc)) + offset,
         grace_seconds=grace_seconds,
     )
-    latest = parse_ts(latest_cached_bar_ts)
+    if expected is not None:
+        expected -= offset
     if expected is None:
         return FreshnessState(
             freshness_state="unknown",

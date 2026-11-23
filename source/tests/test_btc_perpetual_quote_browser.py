@@ -10,7 +10,7 @@ from test_btc_history_inputs import AS_OF, inputs
 from test_btc_native_history_browser import chart
 from test_btc_perpetual_inputs import bitget_payload, okx_payload
 from test_btc_perpetual_quote_contract import NOW, bybit_payload
-from test_workbench_browser_contract import capture_workbench
+from test_workbench_browser_contract import capture_workbench, reveal_tools
 
 from app.schemas.btc_derivatives import BtcDerivativesDashboardResponse
 from app.schemas.btc_derivatives_sources import LiveSnapshotEnvelope
@@ -98,8 +98,9 @@ def test_three_provider_quote_units_side_and_partial_recovery_keep_reading_state
         )
         page.set_viewport_size({"width": 1280, "height": 800})
         capture_workbench(page, "perpetual-currency-and-side-1280")
-        page.locator('[data-page-link="monitoring-overview"]').click()
-        page.wait_for_url("**/monitoring-page")
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').click()
+        page.wait_for_url("**/knowledge-page")
         expect(page.locator("[data-futures-details]")).to_have_count(0)
         assert not errors
         browser.close()

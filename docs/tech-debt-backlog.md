@@ -76,6 +76,7 @@ SQLite会话初始化失败遗留写锁状态的问题已修复，取消事务�
 | T7 | P3 / DEFERRED | CSS 关键路径拆分不执行：无构建管线，本地收益不足，人工拆分有级联风险。 | 网络分发或构建管线引入时重测 FCP/LCP 和资源瓶颈，再决定。 |
 | E7 | P2 / DONE（维护范围） | 经用户确认按app/tests/scripts分批格式化203个历史Python文件，逐文件AST前后一致；维护范围Ruff格式检查通过。 | 保留范围限制，vendor、runtime、cache和data不纳入。后续使用pre-commit防回归。 |
 | O1 | P3 / OBSERVING | guide FAB Space 合成 click 有防护，但 10-09 仍有套件内复现，根因未钉死。 | 保留 flake_hunt_guide.py，失败时复挂埋点核对按键/click/焦点/偏好写入，不以自动重试掩盖失败。 |
+| P10-T | P1 / DONE（2026-11-18） | P10 退役 7 页后遗留 82 个浏览器测试模块仍在测退役页（其中 46 个 import 已被 `4fd78bd` 删除的 `test_research_browser`），导致 `pytest tests/` **整体收集失败、0 测试可跑**，CI 全量门禁长期失效。已退役 82 个模块；4 个共享基础设施模块（workbench contract / strategy_operator / automatic_updates / snapshot_time）保留 helpers 只删退役页测试；stress_test 场景 7→3 并删死代码。新增 2 项守卫禁止新增退役页消费者。 | 收集 46 errors → **10,640 collected / 0 errors**；守卫 5 项过；改动范围 Ruff 0。证据见 `source/reports/tech-debt-p10-test-recovery-20261118/REPORT.md`。恢复退役页时须按新合同重写测试，不能从 git 直接恢复旧断言。 |
 
 ## 优化执行顺序
 

@@ -26,6 +26,7 @@ from app.quant.indicators import (
     macd_series,
     obv_series,
     rsi_wilder_series,
+    sma_series,
     vwap_series,
 )
 from app.repositories.market_repository import MarketRepository
@@ -54,6 +55,11 @@ CURRENCY_SERIES_FIELDS = {
         "ema_90",
         "ema_120",
         "ema_200",
+        # 周/日背景使用 SMA50/200（合同 §当前统一边界：周/日 MA50/200 为日线 SMA，
+        # 4h EMA 参数候选身份保留）。此前 core 只有 EMA 族，BTC 日线页面因此只能
+        # 显示 EMA30/60，看不到合同要求的 SMA50/200（2026-11-21 Codex 复核 T02）。
+        "sma_50",
+        "sma_200",
         "macd_line",
         "macd_signal",
         "macd_hist",
@@ -492,6 +498,9 @@ class ComputedDatasetCacheService:
                 "ema_90": _decimal_series_to_json(ema_series(closes, 90).series),
                 "ema_120": _decimal_series_to_json(ema_series(closes, 120).series),
                 "ema_12": _decimal_series_to_json(ema_series(closes, 12).series),
+                # 合同要求周/日引用日线 SMA50/200；与 EMA 族并存，不互相替代。
+                "sma_50": _decimal_series_to_json(sma_series(closes, 50).series),
+                "sma_200": _decimal_series_to_json(sma_series(closes, 200).series),
                 "rsi_14": encode(rsi_wilder_series(closes, 14).series),
                 "macd_line": _decimal_series_to_json(macd.macd.series),
                 "macd_signal": _decimal_series_to_json(macd.signal.series),

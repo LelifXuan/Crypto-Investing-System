@@ -39,30 +39,29 @@ PROFILE_DIR = OUT_DIR / "cpu_profiles"
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 
 PAGE_ROUTES = {
+    # P10 退役（2026-11-18）：monitoring-overview / market-events / macro-calendar /
+    # ashare-etf / ai-strategy / gold-allocation / research-workbench 均已 307 到
+    # 替代面。旧 URL 的探针只会测到一次重定向，数字既不代表原页面也不代表
+    # 新页面——换成当前真实入口，并补上此前缺的两个工作区入口。
+    "trading-workspace": "/crypto",
+    "trading-workspace-traditional": "/traditional",
     "market-analysis": "/indicators-page",
-    "monitoring-overview": "/monitoring-page",
     "market-structure": "/structure-page",
-    "market-events": "/market-events-page",
-    "macro-calendar": "/macro-calendar-page",
-    "knowledge-base": "/knowledge-page",
-    "ashare-etf": "/ashare-etf-page",
     "btc-derivatives": "/btc-derivatives-page",
-    "ai-strategy": "/strategy-page",
-    "gold-allocation": "/gold-allocation-page",
+    "market-context": "/context",
+    "knowledge-base": "/knowledge-page",
 }
 
 # 与 verify_pages.py 一致的真内容判定口径
 REAL_CONTENT_SELECTORS = {
+    "trading-workspace": [".tws-root"],
+    "trading-workspace-traditional": [".tws-root"],
     "market-analysis": [".analysis-hero-grid", ".analysis-chart-grid"],
-    "monitoring-overview": ["#monitoring-topbar", ".monitoring-summary-surface"],
     "market-structure": [".structure-page"],
-    "market-events": [".events-feed-shell", ".events-feed-card", "#market-events-root"],
-    "macro-calendar": ["#macro-statusbar", "#macro-summary-cards", ".macro-calendar-card"],
-    "knowledge-base": [".knowledge-hero", ".knowledge-sections"],
-    "ashare-etf": ["#etf-overview", "#etf-equity-curve"],
     "btc-derivatives": [".btc-derivatives-page", ".btc-chart-overview"],
-    "ai-strategy": [".strategy-scan-page", "#strategy-scan-matrix"],
-    "gold-allocation": [".gold-workbench-grid", ".gold-chart-grid", ".gold-governance-grid"],
+    # P06 合并页：`market_context/index.js` 的渲染根是 `.mc-root`。
+    "market-context": [".mc-root"],
+    "knowledge-base": [".knowledge-hero", ".knowledge-sections"],
 }
 
 INIT_SCRIPT = """

@@ -14,7 +14,10 @@ from app.db.models.market import ComputedDatasetCache, PageSnapshotCache
 UTC = timezone.utc
 # v4 fences pre-upgrade analysis/strategy snapshots that can contain values
 # derived from the old unverified macro calendar. Historical rows are retained.
-CACHE_SOURCE_VERSION = "v4"
+# v5（2026-11-21）：核心指标序列新增 sma_50 / sma_200（合同要求周/日引用日线
+# SMA50/200）。序列形状变了，v4 缓存不含这两条键，必须换新键重算，不能拿旧缓存
+# 继续冒充"已包含 SMA"。
+CACHE_SOURCE_VERSION = "v5"
 KNOWLEDGE_CATALOG_VERSION = "v4"
 
 STRATEGY_TTL_SECONDS = {

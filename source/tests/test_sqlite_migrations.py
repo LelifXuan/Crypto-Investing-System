@@ -56,12 +56,29 @@ def test_frozen_baseline_matches_maintained_model_and_exact_decimal_contract():
         "strategy_signal_review_observation"
     }
     sqlite = dialect()
+    # 2026-11-21：`market_candles` 增加 `closed_confirmed_at`（收盘后同值确认证据）。
+    # 该列走 `schema_compat` 的 ALTER TABLE 增量升级，**不重写**已冻结的基线资源
+    # ——基线代表历史交付的原始结构，改它会让老库升级路径与新建库产生两套"真相"。
+    # 因此这里比对的期望 DDL 需要把"基线段 + 迁移增列"合起来看。
+    migrated_columns = {"market_candles": {"closed_confirmed_at"}}
+
+    def expected_ddl(table) -> str:
+        compiled = str(CreateTable(table).compile(dialect=sqlite)).strip()
+        extra = migrated_columns.get(table.name)
+        if not extra:
+            return compiled
+        lines = []
+        for line in compiled.splitlines():
+            body = line.strip().rstrip(",")
+            column_name = body.split(" ", 1)[0] if body else ""
+            if column_name in extra:
+                continue
+            lines.append(line)
+        return chr(10).join(lines)
+
     for table in Base.metadata.sorted_tables:
         if table.name in resource["tables"]:
-            assert (
-                resource["tables"][table.name]
-                == str(CreateTable(table).compile(dialect=sqlite)).strip()
-            )
+            assert resource["tables"][table.name] == expected_ddl(table)
         for column in table.columns:
             assert not isinstance(column.type, Numeric), f"binary SQLite affinity: {table}.{column}"
         for index in table.indexes:

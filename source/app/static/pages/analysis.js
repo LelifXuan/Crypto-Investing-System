@@ -1,3 +1,4 @@
+import { referenceScopeFromUrl } from "./structureReading.js";
 import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {referenceRsi,referenceKdj,referenceCci,applyReferenceMaturity,describeReferenceMacd,describeReferenceObv as obvInterpretation,describeReferenceCci as cciInterpretation} from "./analysisMaturity.js";
 import { bandwidthPercent, volatilityLevel } from "./analysisVolatility.js";
@@ -32,7 +33,7 @@ let destroyChartsForPage;
 let getSeriesColor;
 let lineDataset;
 let renderChart;
-let sanitizeChartSeries;
+let sanitizeChartSeries = (values) => Array.isArray(values) ? values.map(finiteInputNumber) : [];
 let scheduleAnalysisMatrixWarmup;
 let waitForPrecomputeTask;
 let rangeStateLabel;
@@ -393,13 +394,109 @@ function signalLabel(text) {
   return text.slice(0, 4);
 }
 
-function trendInterpretation(close, ema30Value, ema60Value, ema90Value, sampleCount) {
-  if(sampleCount<90) return "EMA30/60/90 完整周期不足，排列待确认。";
-  if (![close,ema30Value,ema60Value,ema90Value].every(v=>Number.isFinite(v) && v>0)) return "EMA30/60/90 当前读数待确认。";
-  const position=close>ema30Value ? "上方" : close<ema30Value ? "下方" : "附近";
-  if (ema30Value > ema60Value && ema60Value > ema90Value) return `多头排列；价格在 EMA30 ${position}。`;
-  if (ema30Value < ema60Value && ema60Value < ema90Value) return `空头排列；价格在 EMA30 ${position}。`;
-  return "均线纠缠／交错，EMA30/60/90 尚未形成同向排列。";
+/**
+ * 均线趋势解读。
+ *
+ * 合同（CONTRACTS「当前统一边界」）要求周/日引用**日线 SMA50/200**；4h EMA 参数
+ * 候选身份保留。因此这张卡同时给出两组读数，并明确各自周期不足时的状态——不能
+ * 用 EMA 顶替 SMA，也不能因为 SMA200 尚在预热就整卡留空（2026-11-21 Codex 复核
+ * T02：页面此前只有 EMA30/60，合同要求的两条均线完全不可见）。
+ */
+/**
+ * SMA50/200 的周期身份（CONTRACTS 行 29 / 704）。
+ *
+ * 合同要求「周／日 MA50/200 为日线 SMA」，并明确「日SMA50 与 4h EMA50 不强行
+ * 一致」「周线页面引用日SMA50，且输入相同时必须共享日线的对应观测」。所以：
+ *
+ * - **日线**：直接采用本周期 core 的 ``sma_50`` / ``sma_200``（就是日线 SMA）；
+ * - **其它周期**（周线 / 4h / 1h …）：不能拿本周期 closes 算 50/200，那会得到
+ *   "4h SMA50""周 SMA50"——身份不同、含义不同。这里**不产出** SMA 序列，
+ *   由调用方按"未引用日线来源"如实标注缺口；
+ * - 只有显式提供了 ``dailySma``（日线来源的同身份序列）时才透传。
+ *
+ * 返回空对象表示"本周期没有日线 SMA"，页面必须说明缺口而不是画一条假均线。
+ */
+function smaIdentity(timeframe, core, dailySma, closes) {
+  const normalized = String(timeframe || "").trim().toLowerCase();
+  const isDaily = normalized === "1d" || normalized === "1dutc" || normalized === "daily";
+  if (isDaily) {
+    return {
+      sma50: sanitizeChartSeries(core?.sma_50),
+      sma200: sanitizeChartSeries(core?.sma_200),
+      smaBasis: "daily",
+      smaComparisonClose: null,  // 日线自身直接用 close，无需替换
+      smaComparisonAt: null,
+    };
+  }
+  // 非日线周期：只有调用方显式附带**日线**序列时才使用。
+  const daily = dailySma || (core && core._daily_sma) || null;
+  if (daily) {
+    const series = sanitizeChartSeries(daily.sma_50);
+    const series200 = sanitizeChartSeries(daily.sma_200);
+    // 引用日线 SMA 时，比较对象也必须是**日线收盘**，不能沿用本周期收盘
+    // （2026-11-21 Codex 反例：日均线 100、日收盘 90、周收盘 110，用周收盘比
+    // 会得出"上方"，而正确结论是"下方"）。
+    return {
+      sma50: series,
+      sma200: series200,
+      smaBasis: "daily_referenced",
+      smaComparisonClose: Number.isFinite(daily.close) ? daily.close : null,
+      smaComparisonAt: daily.close_at || null,
+    };
+  }
+  return {
+    sma50: null,
+    sma200: null,
+    smaBasis: "not_daily_period",
+    smaComparisonClose: null,
+    smaComparisonAt: null,
+    smaClosesUnused: Boolean(closes),
+  };
+}
+
+function trendInterpretation(close, ema30Value, ema60Value, ema90Value, sampleCount, sma50Value, sma200Value, smaBasis, smaComparisonClose, smaComparisonAt) {
+  const emaPart = (() => {
+    if(sampleCount<90) return "EMA30/60/90 完整周期不足，排列待确认。";
+    if (![close,ema30Value,ema60Value,ema90Value].every(v=>Number.isFinite(v) && v>0)) return "EMA30/60/90 当前读数待确认。";
+    const position=close>ema30Value ? "上方" : close<ema30Value ? "下方" : "附近";
+    if (ema30Value > ema60Value && ema60Value > ema90Value) return `EMA 多头排列；价格在 EMA30 ${position}。`;
+    if (ema30Value < ema60Value && ema60Value < ema90Value) return `EMA 空头排列；价格在 EMA30 ${position}。`;
+    return "EMA 均线纠缠／交错，尚未形成同向排列。";
+  })();
+  const smaPart = (() => {
+    // 非日线周期没有日线 SMA 来源时必须说明身份，不能写"尚未形成"——
+    // 后者会让读者以为再等几根就有了，实际是这个周期的 SMA 根本不是合同口径。
+    if (smaBasis === "not_daily_period") {
+      return "本周期不提供 SMA50/200（合同要求周／日引用日线 SMA，未引用日线来源时不给该读数）。";
+    }
+    const has50 = Number.isFinite(sma50Value) && sma50Value > 0;
+    const has200 = Number.isFinite(sma200Value) && sma200Value > 0;
+    if (!has50 && !has200) return `SMA50/200 尚未形成（需 50 / 200 根已闭合日线）。`;
+    // 2026-11-21（Codex 复核）：均线是"日线口径"时，比较对象也必须是**日线收盘**。
+    // 反例：日均线 100、日收盘 90、周收盘 110。用周收盘去比会得出"上方"，
+    // 而正确结论是"下方"。这里显式切换比较对象，并标出该收盘的时点。
+    const referenced = smaBasis === "daily_referenced";
+    const compareClose = referenced ? smaComparisonClose : close;
+    const compareLabel = referenced
+      ? `日收盘${smaComparisonAt ? `（${smaComparisonAt}）` : ""}`
+      : "价格";
+    if (!Number.isFinite(compareClose) || compareClose <= 0) {
+      // 引用日线 SMA 但拿不到对应日线收盘：不给位置结论，只给均线读数。
+      const basisOnly = referenced ? "（日线口径）" : "";
+      return `SMA50${basisOnly} ${Math.round(sma50Value * 100) / 100}${
+        has200 ? `、SMA200 ${Math.round(sma200Value * 100) / 100}` : ""
+      }；缺少对应日线收盘，暂不判断价格位置。`;
+    }
+    const basis = referenced ? "（日线口径）" : "";
+    if (!has200) {
+      const pos = compareClose > sma50Value ? "上方" : compareClose < sma50Value ? "下方" : "附近";
+      return `SMA50${basis} 已可用（${compareLabel}在${pos}）；SMA200 尚需更多已闭合日线。`;
+    }
+    const pos50 = compareClose > sma50Value ? "上方" : compareClose < sma50Value ? "下方" : "附近";
+    const pos200 = compareClose > sma200Value ? "上方" : compareClose < sma200Value ? "下方" : "附近";
+    return `SMA50/200${basis}：${compareLabel}在 SMA50 ${pos50}、SMA200 ${pos200}。`;
+  })();
+  return `${emaPart} ${smaPart}`;
 }
 
 function rsiInterpretation(value) {
@@ -514,6 +611,11 @@ function rawCalcAnalysis(candles, bundle = null) {
       closes, volumes, trendSampleCount:closes.length,
       ema12: sanitizeChartSeries(core.ema_12), ema30: sanitizeChartSeries(core.ema_30),
       ema60: sanitizeChartSeries(core.ema_60), ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
+      // 合同（CONTRACTS 行 29/704）：周／日 MA50/200 为**日线 SMA**；4h 的 EMA
+      // 是另一身份，"日SMA50 与 4h EMA50 不强行一致"。因此 SMA 只在日线周期
+      // 直接采用本周期 core 序列；其它周期必须显式引用日线来源，不能拿当前周期
+      // 的 closes 冒充日线 SMA（2026-11-21 Codex 复核 T02）。
+      ...smaIdentity(bundle.timeframe, core, bundle._daily_sma),
       vegasFastLow: vegas, vegasFastHigh: ema(closes, 169),
       vegasSlowLow: ema(closes, 576), vegasSlowHigh: ema(closes, 676),
       rsiValues: sanitizeChartSeries(core.rsi_14),
@@ -549,6 +651,7 @@ function rawCalcAnalysis(candles, bundle = null) {
     ema30: useSeriesOrBuild(core.ema_30, () => ema(closes, 30), closes.length),
     ema60: useSeriesOrBuild(core.ema_60, () => ema(closes, 60), closes.length),
     ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
+    ...smaIdentity(bundle.timeframe, core, bundle._daily_sma, closes),
     vegasFastLow: ema(closes, 144),
     vegasFastHigh: ema(closes, 169),
     vegasSlowLow: ema(closes, 576),
@@ -1370,6 +1473,48 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
   }
 }
 
+/** Shared reading for the workspace; uses this page's existing formulas and text. */
+export function readAnalysisEvidence(bundle, { includeCharts = false } = {}) {
+  const candles = normalizeOhlcCandles(bundle?.candles || []);
+  if (!candles.length) return [];
+  const a = calcAnalysis(candles, bundle);
+  const close = a.closes.at(-1);
+  const last = (values) => values?.at(-1) ?? null;
+  const rows = [
+    { key: "trend", title: "均线趋势", text: trendInterpretation(close, last(a.ema30), last(a.ema60), last(a.ema90), a.trendSampleCount, last(a.sma50), last(a.sma200), a.smaBasis, a.smaComparisonClose, a.smaComparisonAt) },
+    { key: "strength", title: "趋势强度", text: adxInterpretation(last(a.adxValues.adxValues), last(a.adxValues.plusDi), last(a.adxValues.minusDi)) },
+    { key: "rsi", title: "RSI 动量", text: rsiInterpretation(last(a.rsiValues)) },
+    { key: "macd", title: "MACD 动量", text: macdHasSignal(a.macdValues) ? macdInterpretation(last(a.macdValues.hist), last(a.macdValues.line), last(a.macdValues.signal), a.macdValues.hist.at(-2) ?? null) : "MACD 暂无可用数据" },
+    { key: "volatility", title: "波动状态", text: volatilityLevel(bandwidthPercent(last(a.boll.width)), last(a.atrValues), close).text },
+    { key: "volume", title: "量能确认", text: volumeInterpretation(a.volumes) },
+  ];
+  const line = (label, values, tone) => ({ label, values, tone, type: "line" });
+  const volumes = includeCharts ? candles.map((candle) => finiteInputNumber(candle.volume)) : [];
+  const volumeMean = includeCharts ? sma(volumes.map((value) => value ?? 0), 20)
+    .map((value, index) => index < 19 || volumes.slice(index - 19, index + 1).some((item) => item === null) ? null : value) : [];
+  const charts = includeCharts ? {
+    // 均线趋势图同时画 EMA30/60（4h 身份）与 SMA50/200（周/日引用口径）。
+    // SMA 预热期返回 null，图形按断点处理，不用 0 或前值补造。
+    // 只有日线周期（或显式引用日线来源）才画 SMA 曲线；非日线周期画一条
+    // "本周期 SMA"就是错误身份——宁可少一条线，也不给假均线。
+    // 只有**本周期就是日线**时才把 SMA 画进趋势图：日线 SMA 序列按日对齐，
+    // 直接叠到周线/4h 图上会与横轴错位（那是画错而不是少画）。非日线周期只给
+    // 读数与来源说明，图上不画。
+    trend: { series: [line("收盘", a.closes, "ink"), line("EMA30", a.ema30, "accent"), line("EMA60", a.ema60, "info"),
+      ...(a.smaBasis === "daily"
+        ? [line("SMA50", a.sma50, "bull"), line("SMA200", a.sma200, "bear")]
+        : [])] },
+    strength: { series: [line("ADX", a.adxValues.adxValues, "accent"), line("+DI", a.adxValues.plusDi, "bull"), line("−DI", a.adxValues.minusDi, "bear")], thresholds: [25], floorZero: true },
+    rsi: { series: [line("RSI14", a.rsiValues, "accent")], domain: [0, 100], thresholds: [30, 70] },
+    macd: { series: [{ label: "柱", values: a.macdValues.hist, type: "bar", tone: "direction" }, line("DIF", a.macdValues.line, "accent"), line("DEA", a.macdValues.signal, "info")], thresholds: [0] },
+    volatility: { series: [line("收盘", a.closes, "ink"), line("上轨", a.boll.upper, "info"), line("中轨", a.boll.middle, "accent"), line("下轨", a.boll.lower, "info")] },
+    volume: { series: [{ label: "成交量", values: volumes, type: "bar", tone: "muted" }, line("均量20", volumeMean, "accent")], thresholds: [0], floorZero: true },
+  } : null;
+  return rows.map((row) => ({ ...row, tone: signalTone(row.text),
+    ...(charts ? { chart: { ...charts[row.key], times: candles.map((candle) => candle.ts_open) } } : {}),
+  }));
+}
+
 function analysisContextKey() {
   return `${appState.selectedInstrumentId}:${appState.selectedTimeframe}:${appState.selectedViewWindow}`;
 }
@@ -1736,7 +1881,16 @@ async function enhanceLatestMark(token = activeRenderToken, { preferLive = false
   const controller = new AbortController();
   markController = controller;
   const instrumentId = appState.selectedInstrumentId;
-  displayLatestMark(null);
+  // 2026-11-22 性能审查结论：这里原先有一句无条件的 ``displayLatestMark(null)``，
+  // 怀疑它每次刷新都把价格刷成「—」。实测证伪并已删除该行：
+  //
+  // - ``displayLatestMark(null)`` 里 ``price`` 为 null 时不满足写入条件，
+  //   ``latestDisplayedMark`` 保持原值，同标的刷新本来就不会闪空；
+  // - 换标的的清空由 ``displayLatestMark`` 自己在
+  //   ``markInstrumentId !== appState.selectedInstrumentId`` 时完成。
+  //
+  // 所以那一行既不清屏、也不参与任何状态判断，只是读了一次 DOM。删掉它不改变
+  // 行为，也避免下一个人再把它误读成"这里会闪空"。
   try {
     const readQuote = () => api.getLatestMark(instrumentId, {
       preferLive, persistLive: false, force: true,
@@ -1900,6 +2054,7 @@ function updateAnalysisCards(cards) {
 
 export async function renderAnalysis({ commands } = {}) {
   await ensureDeps();
+  Object.assign(appState, referenceScopeFromUrl(window.location.search, appState.instruments || [], ["1h", "4h", "1d", "1w", "1M"]));
   const token = ++activeRenderToken;
 
   if (!isMounted) {

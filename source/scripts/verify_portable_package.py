@@ -28,6 +28,8 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from app.core import migration_hash
+
 sys.dont_write_bytecode = True
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -53,6 +55,16 @@ REQUIRED_MEMBERS = (
 
 def _strip_prefix(name: str) -> str:
     return name[len(PREFIX) :] if name.startswith(PREFIX) else name
+
+
+def _declared_checksum(source_text: str) -> str:
+    """源码里声明的 RESOURCE_SHA256；缺失或重复时返回空串（必然不匹配）。
+
+    直接写 ``re.findall(...) != [digest]`` 比较的是**列表**，换成
+    ``[digest] not in pair`` 会恒为真。这里显式取唯一值，语义才正确。
+    """
+    found = re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source_text, flags=re.MULTILINE)
+    return found[0] if len(found) == 1 else ""
 
 
 def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
@@ -440,19 +452,18 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
         if not required_execution <= expected.keys():
             return "execution_resources_missing"
         raw = archive.read(PREFIX + "source/app/db/migrations/execution_journal_20261024_v1.json")
-        actual = hashlib.sha256(raw).hexdigest()
+        actual_pair = migration_hash.candidate_digests(raw)
         source = archive.read(PREFIX + "source/app/core/execution_schema.py").decode("utf-8")
         try:
             resource_version = json.loads(raw).get("version")
         except (ValueError, AttributeError):
             return "execution_schema_resource_mismatch"
         if (
-            execution.get("resource_sha256") != actual
+            execution.get("resource_sha256") not in actual_pair
             or resource_version != execution["schema_version"]
             or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE)
             != [execution["schema_version"]]
-            or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-            != [actual]
+            or _declared_checksum(source) not in actual_pair
         ):
             return "execution_schema_resource_mismatch"
         account_guard = execution.get("account_guard")
@@ -479,18 +490,17 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             if not required_guard <= expected.keys():
                 return "account_guard_resources_missing"
             raw = archive.read(PREFIX + guard_resource)
-            actual = hashlib.sha256(raw).hexdigest()
+            actual_pair = migration_hash.candidate_digests(raw)
             source = archive.read(PREFIX + guard_schema).decode("utf-8")
             try:
                 version = json.loads(raw).get("version")
             except (ValueError, AttributeError):
                 return "account_guard_schema_resource_mismatch"
             if (
-                account_guard.get("resource_sha256") != actual
+                account_guard.get("resource_sha256") not in actual_pair
                 or version != account_guard.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [actual]
+                or _declared_checksum(source) not in actual_pair
             ):
                 return "account_guard_schema_resource_mismatch"
         statements = execution.get("statements")
@@ -525,7 +535,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             raw = archive.read(
                 PREFIX + "source/app/db/migrations/execution_statements_20261025_v1.json"
             )
-            actual = hashlib.sha256(raw).hexdigest()
+            actual_pair = migration_hash.candidate_digests(raw)
             source = archive.read(PREFIX + "source/app/core/execution_statement_schema.py").decode(
                 "utf-8"
             )
@@ -534,11 +544,10 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             except (ValueError, AttributeError):
                 return "statement_schema_resource_mismatch"
             if (
-                statements.get("resource_sha256") != actual
+                statements.get("resource_sha256") not in actual_pair
                 or version != statements.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [actual]
+                or _declared_checksum(source) not in actual_pair
             ):
                 return "statement_schema_resource_mismatch"
         cash = execution.get("cash")
@@ -572,7 +581,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             if not required_cash <= expected.keys():
                 return "cash_resources_missing"
             raw = archive.read(PREFIX + "source/app/db/migrations/execution_cash_20261025_v1.json")
-            actual = hashlib.sha256(raw).hexdigest()
+            actual_pair = migration_hash.candidate_digests(raw)
             source = archive.read(PREFIX + "source/app/core/execution_cash_schema.py").decode(
                 "utf-8"
             )
@@ -581,11 +590,10 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             except (ValueError, AttributeError):
                 return "cash_schema_resource_mismatch"
             if (
-                cash.get("resource_sha256") != actual
+                cash.get("resource_sha256") not in actual_pair
                 or version != cash.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [actual]
+                or _declared_checksum(source) not in actual_pair
             ):
                 return "cash_schema_resource_mismatch"
         basis = execution.get("basis")
@@ -621,7 +629,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             if not required_basis <= expected.keys():
                 return "basis_resources_missing"
             raw = archive.read(PREFIX + "source/app/db/migrations/execution_basis_20261025_v1.json")
-            actual = hashlib.sha256(raw).hexdigest()
+            actual_pair = migration_hash.candidate_digests(raw)
             source = archive.read(PREFIX + "source/app/core/execution_basis_schema.py").decode(
                 "utf-8"
             )
@@ -630,11 +638,10 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             except (ValueError, AttributeError):
                 return "basis_schema_resource_mismatch"
             if (
-                basis.get("resource_sha256") != actual
+                basis.get("resource_sha256") not in actual_pair
                 or version != basis.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [actual]
+                or _declared_checksum(source) not in actual_pair
             ):
                 return "basis_schema_resource_mismatch"
         report_input = execution.get("report_inputs")
@@ -672,7 +679,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             raw = archive.read(
                 PREFIX + "source/app/db/migrations/execution_report_inputs_20261026_v1.json"
             )
-            actual = hashlib.sha256(raw).hexdigest()
+            actual_pair = migration_hash.candidate_digests(raw)
             source = archive.read(PREFIX + "source/app/core/execution_report_schema.py").decode(
                 "utf-8"
             )
@@ -705,11 +712,10 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                 ]:
                     return "report_input_wire_metadata_invalid"
             if (
-                report_input.get("resource_sha256") != actual
+                report_input.get("resource_sha256") not in actual_pair
                 or version != report_input.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [actual]
+                or _declared_checksum(source) not in actual_pair
             ):
                 return "report_input_schema_resource_mismatch"
         equity_report = execution.get("equity_reports")
@@ -757,17 +763,16 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             calculator = archive.read(PREFIX + "source/app/services/execution_equity.py").decode(
                 "utf-8"
             )
-            digest = hashlib.sha256(raw).hexdigest()
+            digest_pair = migration_hash.candidate_digests(raw)
             try:
                 version = json.loads(raw).get("version")
             except (ValueError, AttributeError):
                 return "equity_report_schema_resource_mismatch"
             if (
-                equity_report.get("resource_sha256") != digest
+                equity_report.get("resource_sha256") not in digest_pair
                 or version != equity_report.get("schema_version")
                 or re.findall(r'^VERSION = "([^"]+)"', source, flags=re.MULTILINE) != [version]
-                or re.findall(r'^RESOURCE_SHA256 = "([a-f0-9]{64})"', source, flags=re.MULTILINE)
-                != [digest]
+                or _declared_checksum(source) not in digest_pair
                 or re.findall(r'^VERSION = "([^"]+)"', calculator, flags=re.MULTILINE)
                 != [equity_report.get("formula_version")]
             ):

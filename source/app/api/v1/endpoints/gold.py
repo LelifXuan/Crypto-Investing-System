@@ -104,9 +104,13 @@ def _compute_technical_indicators(candles: list) -> dict:
     if len(candles) < 21:
         return {}
 
-    closes = [c.close for c in candles]
-    highs = [c.high for c in candles]
-    lows = [c.low for c in candles]
+    # 2026-11-22：以下指标都是**无量纲输出**（RSI / %B / EMA 距离 / CCI），
+    # 按工程规范可以用 float；但 K 线价格本身是 Decimal（金额/价格禁令）。
+    # 因此在入口显式转 float —— 不要让 Decimal 流进按 float 写的公式，
+    # 否则 `(v - sma) ** 2` 会抛 TypeError（Decimal ** float 不支持）。
+    closes = [float(c.close) for c in candles]
+    highs = [float(c.high) for c in candles]
+    lows = [float(c.low) for c in candles]
     typicals = [
         (high + low + close) / 3 for high, low, close in zip(highs, lows, closes, strict=True)
     ]

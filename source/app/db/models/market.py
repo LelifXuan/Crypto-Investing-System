@@ -53,7 +53,20 @@ class MarketCandle(Base):
     close: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False)
     volume: Mapped[Decimal] = mapped_column(ExactNumeric(38, 18), nullable=False, default=0)
     source: Mapped[str] = mapped_column(String, nullable=False)
+    #: 这份 OHLCV 字节版本**首次**入库的时刻。原位改写值时必须推进它（见
+    #: ``MarketRepository.upsert_candles``），否则归档会声称"收盘前就有收盘价"。
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    #: 该根**收盘之后**首次收到这份（与其收盘值一致的）OHLCV 的时刻。
+    #:
+    #: 为什么需要独立一列（2026-11-20 Codex 复核 T03）：provider 响应包含形成中的
+    #: 那根，盘中入库只有半根。收盘后若来源返回**完全相同的值**（窄幅震荡日很常见，
+    #: 或来源本身在收盘前就给出了终值），``upsert_candles`` 按"值未变不写"跳过，
+    #: ``created_at`` 就永远停在盘中——``verified_closed_row`` 因此永远判 False，
+    #: 该根被永久排除在可核验窗口之外。``closed_confirmed_at`` 只回答"我们何时在
+    #: 收盘之后确实持有这份收盘值"，不改写 ``created_at`` 的首次入库语义。
+    closed_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class GoldPolicyVersion(Base):

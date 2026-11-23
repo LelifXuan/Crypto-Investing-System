@@ -10,7 +10,6 @@ import pytest
 from automatic_read_support import wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_command_palette_browser_contract import fixture_api, navigate_with_sidebar
-from test_reference_density_browser import density_payload
 from test_workbench_browser_contract import _btc_payload, capture_workbench
 
 CLOCK = "2026-10-29T19:28:04.123456Z"
@@ -37,15 +36,11 @@ def install(page, state):
                     },
                 )
         else:
-            payload = density_payload(path)
-        if path == "/api/v1/gold/workbench":
-            payload["snapshot"]["observed_at"] = state["clock"]
-        elif path == "/api/v1/etf/quotes":
-            payload["updated_at"] = state["clock"]
-        if payload is None:
+            # P10 退役：gold / ETF 独立页已 307，其密度夹具不再需要。
+            # 本模块只验证 btc-derivatives 的快照时钟（保留页）。
             fixture_api(route)
-        else:
-            route.fulfill(json=payload)
+            return
+        route.fulfill(json=payload)
 
     page.route("**/api/v1/**", respond)
 
@@ -88,16 +83,19 @@ def test_snapshot_clock_matches_utc_after_spa_and_automatic_reads(base_url, zone
         state["clock"] = CLOCK
         wake_reader(page)
         expect(reveal(page).locator("strong")).to_have_text(EXPECTED)
-        for label, path in [("黄金配置", "/gold-allocation-page"), ("A股 ETF", "/ashare-etf-page")]:
-            navigate_with_sidebar(page, label)
-            page.wait_for_url("**" + path)
-            page.locator(".gold-governance" if "gold" in path else ".etf-governance").wait_for(
-                state="attached"
-            )
+        # 2026-11-22：gold-allocation / ashare-etf 已随 P10 退役（307），侧栏无入口。
+        # 只有 BTC 衍生品页渲染治理快照（.governance-ledger__snapshot），因此这里用
+        # 两次往返（去知识百科再回来）覆盖「跨 SPA 切换后仍是同一 UTC 快照时钟」，
+        # 而不是塞一个不渲染该组件的页面来凑参数。
+        for round_index in (1, 2):
+            page.goto(base_url + "/knowledge-page", wait_until="domcontentloaded")
+            page.locator(".knowledge-sections").wait_for(timeout=30000)
+            navigate_with_sidebar(page, "BTC 衍生品")
+            page.wait_for_url("**/btc-derivatives-page")
             expect(reveal(page).locator("strong")).to_have_text(EXPECTED)
             expect(reveal(page).locator("small")).not_to_contain_text("UTC")
             assert not page.evaluate("document.documentElement.scrollWidth>innerWidth+1")
-            capture_workbench(page, f"snapshot-clock-{label}-{zone.replace('/', '-')}")
+            capture_workbench(page, f"snapshot-clock-return{round_index}-{zone.replace('/', '-')}")
         assert not errors
         context.close()
         browser.close()

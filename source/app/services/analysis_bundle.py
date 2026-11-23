@@ -189,7 +189,12 @@ class AnalysisBundleService:
             display = []
             payload = {}
             trusted = False
-        rows = await self.repository.list_candles(instrument_id, timeframe, limit + 1)
+        # 2026-11-21（Codex 复核 T03/T02）：只取可核验的已收盘事实。盘中入库的
+        # 半根（旧库 BTC 11/19 = 62638.7）不能进入分析窗口，否则「最新收盘」与
+        # 均线/形态判断都会基于一个从未成立过的价位。
+        rows = await self.repository.list_candles(
+            instrument_id, timeframe, limit + 1, verified_only=True
+        )
         local = select_closed_window(rows, timeframe, as_of=now, limit=limit)
         origin = "snapshot" if display else "missing"
         source_changed = False
@@ -204,6 +209,21 @@ class AnalysisBundleService:
                 for row in local.candles
             )
         if not display and local.candles:
+            display = local.candles
+            payload = {"candles": [row.model_dump(mode="json") for row in display]}
+            origin = "stored_candles"
+        # 已发布快照里的 K 线是**发布当时冻结**的窗口；若其中最后一根现在已不可
+        # 核验（当时是盘中半根，或此后被证明不可信），不能继续把它当已收盘事实
+        # 展示。此时退回本地可核验窗口——宁可显示少一根，也不显示一个假收盘。
+        if display and local.candles and utc(display[-1].ts_open) > utc(local.candles[-1].ts_open):
+            logger.info(
+                "analysis snapshot window leads verified local window instrument=%s "
+                "timeframe=%s snapshot_last=%s verified_last=%s",
+                instrument_id,
+                timeframe,
+                utc(display[-1].ts_open).isoformat(),
+                utc(local.candles[-1].ts_open).isoformat(),
+            )
             display = local.candles
             payload = {"candles": [row.model_dump(mode="json") for row in display]}
             origin = "stored_candles"
@@ -224,7 +244,9 @@ class AnalysisBundleService:
             if local.candles
             else displayed_close
         )
-        bar_state = bar_close_freshness(timeframe, displayed_close, now=now)
+        bar_state = bar_close_freshness(
+            timeframe, displayed_close, now=now, source=display[-1].source if display else None
+        )
         freshness = (
             bar_state.freshness_state
             if displayed_close is not None

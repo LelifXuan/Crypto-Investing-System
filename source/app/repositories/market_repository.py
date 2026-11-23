@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import asc, delete, desc, func, or_, select, tuple_
@@ -47,6 +47,86 @@ from app.db.models.market import (
 )
 
 UTC = timezone.utc
+
+
+def _utc_aware(value: datetime) -> datetime:
+    """SQLite 读回的 ``DateTime(timezone=True)`` 列是 naive，统一按 UTC 解释。
+
+    upsert 的身份比较必须用同一口径：归档写库一律 UTC，naive 按 UTC 解释才与
+    调用方传入的 aware ``ts_open`` 可比；否则同一根会被判成"新行"而重复插入。
+    """
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+#: 各周期一根 K 线的时长（毫秒）。只用于"这根收盘了吗"，不参与任何价格计算；
+#: 与 ``app.services.trading_workspace.history_assembly.BAR_INTERVAL_DURATION_MS``
+#: 同口径，但此处不能反向依赖 service 层。
+_BAR_DURATION_MS = {
+    "1m": 60_000,
+    "5m": 300_000,
+    "15m": 900_000,
+    "1h": 3_600_000,
+    "4h": 14_400_000,
+    "1d": 86_400_000,
+    "1w": 604_800_000,
+    "30d": 2_592_000_000,
+}
+
+
+def _bar_closed(candle: MarketCandle, *, at: datetime) -> bool:
+    """``at`` 时刻这根 K 线是否已收盘。周期未知时返回 False（不猜）。"""
+    duration = _BAR_DURATION_MS.get(str(candle.timeframe or "").strip())
+    if duration is None:
+        return False
+    opened = _utc_aware(candle.ts_open)
+    return at >= opened + timedelta(milliseconds=duration)
+
+
+def _confirmation_due(row: MarketCandle, candle: MarketCandle, *, at: datetime) -> bool:
+    """值未变时，本次读取是否构成一次**新的**收盘后确认。
+
+    三个条件同时成立才算：这根已收盘、此前没有确认记录、并且确实是收盘之后
+    读到的（``at`` 已越过收盘时刻）。已经记过确认的行不重复写，避免每次轮询都
+    把库刷一遍。
+    """
+    if row.closed_confirmed_at is not None:
+        return False
+    return _bar_closed(candle, at=at)
+
+
+def candle_is_verified_close(
+    *,
+    timeframe: str,
+    ts_open: datetime,
+    created_at: datetime | None,
+    closed_confirmed_at: datetime | None,
+    now: datetime,
+) -> bool:
+    """这根归档行是否是**可核验的已收盘事实**（仓储层唯一出处）。
+
+    三条同时成立：
+
+    1. 已收盘（``now >= ts_open + 周期``）——形成中的根永远不是事实；
+    2. 收盘时刻可知（``created_at`` 或 ``closed_confirmed_at`` 至少一个存在）；
+    3. 至少一个时钟**不早于收盘**——盘中入库的半根拿不到这个证据。
+
+    与 ``app.services.trading_workspace.history_assembly.verified_closed_row``
+    同一条规则；之所以在这层再实现一份，是因为结构/分析/指标矩阵的行情都从
+    仓储读，不能反向依赖 service 层。两处必须同步修改（有静态守卫钉住）。
+    """
+    duration = _BAR_DURATION_MS.get(str(timeframe or "").strip())
+    if duration is None:
+        return False
+    opened = _utc_aware(ts_open)
+    close_at = opened + timedelta(milliseconds=duration)
+    if _utc_aware(now) < close_at:
+        return False
+    clocks = [value for value in (created_at, closed_confirmed_at) if value is not None]
+    if not clocks:
+        return False
+    return any(_utc_aware(value) >= close_at for value in clocks)
 
 
 class MarketRepository:
@@ -186,6 +266,20 @@ class MarketRepository:
         return candle
 
     async def upsert_candles(self, candles: list[MarketCandle]) -> list[MarketCandle]:
+        """归档 K 线 upsert，并把「值被改写」记为新的字节版本。
+
+        为什么必须更新 ``created_at``（2026-11-20 修复，C71/D1-3 合同）：
+        provider 的响应**包含形成中的那根**，首次入库时它只有半根 OHLC；收盘后同一
+        时间戳的根会被正式值覆盖。``created_at`` 的语义是「这份字节版本首次入库的
+        时刻」，如果原位改写却不更新它，归档就声称「我在 03:04 就持有这根已收盘
+        K 线」——而那一刻它还没收盘。下游 ``assemble_archive_history`` 正是用
+        ``created_at >= 收盘时刻`` 判定"可核验的已闭合事实"，因此这类行会被永久
+        剔除，结构窗口被截断（实测 BTC 日线只剩 20 根连续后缀），而同一条记录又被
+        展示路径当成已收盘值画在图上（前根高点 63280.9，真实收盘 64055）。两边
+        口径不一致本身就是缺陷。
+
+        仅当 OHLCV 真的变化时才写：值未变的行不制造新版本，否则等于谎报"刚收到"。
+        """
         if not candles:
             return []
         deduped: dict[tuple[str, str, datetime, str], MarketCandle] = {}
@@ -193,6 +287,45 @@ class MarketRepository:
             key = (candle.instrument_id, candle.timeframe, candle.ts_open, candle.source)
             deduped[key] = candle
         unique_candles = list(deduped.values())
+        existing = {
+            (row.instrument_id, row.timeframe, _utc_aware(row.ts_open), row.source): row
+            for row in await self._fetch_candles_by_keys(list(deduped))
+        }
+        revision_at = datetime.now(timezone.utc)
+        changed: list[MarketCandle] = []
+        # 值未变、但本次是收盘后的首次读取：只记确认时刻，不改 OHLCV/created_at。
+        confirmed: list[MarketCandle] = []
+        for candle in unique_candles:
+            key = (
+                candle.instrument_id,
+                candle.timeframe,
+                _utc_aware(candle.ts_open),
+                candle.source,
+            )
+            current = existing.get(key)
+            if current is None or (
+                current.open,
+                current.high,
+                current.low,
+                current.close,
+                current.volume,
+            ) != (
+                candle.open,
+                candle.high,
+                candle.low,
+                candle.close,
+                candle.volume,
+            ):
+                changed.append(candle)
+            elif _confirmation_due(current, candle, at=revision_at):
+                # 值没变，但这是**收盘之后**的再次读取：记下确认时刻。
+                # 窄幅震荡日或来源提前给出终值时，收盘后的值与盘中完全一致；
+                # 若连带跳过，"收盘后才确认"的证据永远不存在（Codex 复核 T03）。
+                confirmed.append(candle)
+        if not changed and not confirmed:
+            # 全部同值且无需确认：不写、不产生新版本，仍然返回调用方要的回执行。
+            ordered = sorted(existing.values(), key=lambda c: _utc_aware(c.ts_open))
+            return ordered
         dialect_name = self.session.get_bind().dialect.name
         if dialect_name in {"sqlite", "postgresql"}:
             rows = [
@@ -206,28 +339,66 @@ class MarketRepository:
                     "close": candle.close,
                     "volume": candle.volume,
                     "source": candle.source,
+                    # 显式写版本时刻：新行是首次入库，改动行是新字节版本入库。
+                    "created_at": revision_at,
+                    # 新行或改动行都只有在收盘后才算"已确认收盘值"。
+                    "closed_confirmed_at": (
+                        revision_at if _bar_closed(candle, at=revision_at) else None
+                    ),
                 }
-                for candle in unique_candles
+                for candle in changed
             ]
             insert_stmt = (
                 sqlite_insert(MarketCandle)
                 if dialect_name == "sqlite"
                 else postgresql_insert(MarketCandle)
             )
-            upsert_stmt = insert_stmt.values(rows).on_conflict_do_update(
-                index_elements=["instrument_id", "timeframe", "ts_open", "source"],
-                set_={
-                    "open": insert_stmt.excluded.open,
-                    "high": insert_stmt.excluded.high,
-                    "low": insert_stmt.excluded.low,
-                    "close": insert_stmt.excluded.close,
-                    "volume": insert_stmt.excluded.volume,
-                },
-            )
-            await self.session.execute(upsert_stmt)
-            await self.session.flush()
+            if rows:
+                # 只有「值真的变了」才走 upsert。changed 为空而 confirmed 非空时
+                # 不能执行空 values：SQLAlchemy 会退化成
+                # ``INSERT INTO market_candles (volume) VALUES (?)`` 并触发
+                # NOT NULL constraint failed（2026-11-21 实测）。
+                upsert_stmt = insert_stmt.values(rows).on_conflict_do_update(
+                    index_elements=["instrument_id", "timeframe", "ts_open", "source"],
+                    set_={
+                        "open": insert_stmt.excluded.open,
+                        "high": insert_stmt.excluded.high,
+                        "low": insert_stmt.excluded.low,
+                        "close": insert_stmt.excluded.close,
+                        "volume": insert_stmt.excluded.volume,
+                        # 与原位改写的值同步推进，不保留旧版本时刻。
+                        "created_at": insert_stmt.excluded.created_at,
+                        # 2026-11-21（Codex 复核 T03/T04）：值被**更正**时，旧版本的
+                        # 收盘确认必须一起作废，并换成这次更正的口径。
+                        #
+                        # 反例：11/11 收盘价 100 已确认，11/21 来源更正为 101。
+                        # 若保留旧的 closed_confirmed_at，API 会把「11/21 才出现的
+                        # 101」标成「11/11 已知」，等于用新值冒充历史可知性。
+                        # 因此每次都写 excluded 的确认口径（收盘后=本次更正时刻，
+                        # 收盘前=NULL），不做 coalesce 保留。
+                        "closed_confirmed_at": insert_stmt.excluded.closed_confirmed_at,
+                    },
+                )
+                await self.session.execute(upsert_stmt)
+                await self.session.flush()
+            # 确认时刻统一在 ORM 层处理（不放进 ON CONFLICT 的 set_）：
+            # 在 set_ 里混入 coalesce/列引用会让 SQLAlchemy 把 INSERT 列表算错
+            # （实测只带 volume 一列 → NOT NULL constraint failed）。分开写既避免
+            # 该问题，也让「首次确认不覆盖」的语义集中在一处。
+            if confirmed:
+                for candle in confirmed:
+                    key = (
+                        candle.instrument_id,
+                        candle.timeframe,
+                        _utc_aware(candle.ts_open),
+                        candle.source,
+                    )
+                    existing_row = existing.get(key)
+                    if existing_row is not None and existing_row.closed_confirmed_at is None:
+                        existing_row.closed_confirmed_at = revision_at
+                await self.session.flush()
             return await self._fetch_candles_by_keys(list(deduped))
-        return await self._apply_candle_upserts(unique_candles)
+        return await self._apply_candle_upserts(changed)
 
     async def _apply_candle_upserts(self, candles: list[MarketCandle]) -> list[MarketCandle]:
         existing_map = {
@@ -246,6 +417,10 @@ class MarketRepository:
                 existing_item.low = candle.low
                 existing_item.close = candle.close
                 existing_item.volume = candle.volume
+                # 与 ON CONFLICT 分支同口径：值被更正时确认证据必须重新绑定，
+                # 不能留着旧版本的 confirmed_at（否则新值会冒充旧可知时刻）。
+                existing_item.created_at = candle.created_at or datetime.now(timezone.utc)
+                existing_item.closed_confirmed_at = candle.closed_confirmed_at
                 persisted.append(existing_item)
                 continue
             self.session.add(candle)
@@ -280,15 +455,56 @@ class MarketRepository:
         return candles
 
     async def list_candles(
-        self, instrument_id: str, timeframe: str, limit: int = 200
+        self,
+        instrument_id: str,
+        timeframe: str,
+        limit: int = 200,
+        *,
+        verified_only: bool = False,
     ) -> list[MarketCandle]:
-        result = await self.session.execute(
-            select(MarketCandle)
-            .where(MarketCandle.instrument_id == instrument_id, MarketCandle.timeframe == timeframe)
-            .order_by(desc(MarketCandle.ts_open))
-            .limit(limit)
+        """读取归档 K 线。
+
+        ``verified_only=True`` 时只返回**可核验的已收盘事实**：该根已收盘，且
+        ``created_at`` 或 ``closed_confirmed_at`` 至少一个不早于收盘时刻。
+
+        为什么需要这个开关（2026-11-21 Codex 复核 T03/T02）：结构、分析、指标矩阵
+        与它们的回退窗口都从 ``MarketDataBundleService`` 读行情，而那条链路只看
+        ``ts_open``，于是**盘中入库的半根**（2026-11-19 BTC 日线只有 62638.7 的
+        半根，真实收盘 61958.4）会被画成「最新收盘」。工作区主图此前已在
+        ``closed_rows_for_workspace`` 里过滤，但同一根在结构/分析图里仍然是错的
+        ——两条路径必须共用同一个判定。
+        """
+        rows = list(
+            reversed(
+                (
+                    await self.session.execute(
+                        select(MarketCandle)
+                        .where(
+                            MarketCandle.instrument_id == instrument_id,
+                            MarketCandle.timeframe == timeframe,
+                        )
+                        .order_by(desc(MarketCandle.ts_open))
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
         )
-        return list(reversed(result.scalars().all()))
+        if not verified_only:
+            return rows
+        now = datetime.now(timezone.utc)
+        return [
+            row
+            for row in rows
+            if candle_is_verified_close(
+                timeframe=row.timeframe,
+                ts_open=row.ts_open,
+                created_at=row.created_at,
+                closed_confirmed_at=row.closed_confirmed_at,
+                now=now,
+            )
+        ]
 
     async def list_candles_for_instruments(
         self,
@@ -337,6 +553,7 @@ class MarketRepository:
         to_ts: datetime | None = None,
         ascending: bool = False,
         source: str | None = None,
+        verified_only: bool = False,
     ) -> list[MarketCandle]:
         stmt = select(MarketCandle).where(
             MarketCandle.instrument_id == instrument_id,
@@ -352,7 +569,22 @@ class MarketRepository:
         stmt = stmt.order_by(order_by).limit(limit)
         result = await self.session.execute(stmt)
         candles = list(result.scalars().all())
-        return candles if ascending else list(reversed(candles))
+        ordered = candles if ascending else list(reversed(candles))
+        if not verified_only:
+            return ordered
+        # 与 list_candles 同一判定：只保留可核验的已收盘事实。
+        now = datetime.now(timezone.utc)
+        return [
+            row
+            for row in ordered
+            if candle_is_verified_close(
+                timeframe=row.timeframe,
+                ts_open=row.ts_open,
+                created_at=row.created_at,
+                closed_confirmed_at=row.closed_confirmed_at,
+                now=now,
+            )
+        ]
 
     async def get_page_snapshot_cache(self, cache_key: str) -> PageSnapshotCache | None:
         result = await self.session.execute(

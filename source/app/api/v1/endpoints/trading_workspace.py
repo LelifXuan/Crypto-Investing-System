@@ -22,9 +22,11 @@ GET 不再直调。缺序列身份/单位/来源/可核验 ``received_at`` 时�
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from decimal import Decimal
-from typing import Any
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -46,6 +48,7 @@ from app.services.trading_workspace.history_assembly import (
     closed_rows_for_workspace,
     duration_ms_for_bar_interval,
     history_capability,
+    verified_closed_row,
 )
 from app.services.trading_workspace.profiles import (
     ProfileContractError,
@@ -91,8 +94,33 @@ _TRADITIONAL_UNSUPPORTED = "traditional_calendar_not_integrated"
 #: C71 首批传统产品（OKX USDT 现货代币）：QQQ=XQQQ-USDT，黄金=XAUT-USDT。
 #: 不等 NYSE 日历/换月；非白名单传统标的仍 409（缺来源不断言可交易）。
 _TRADITIONAL_FIRST_BATCH = frozenset({"xqqq-usdt", "xaut-usdt"})
+#: 各市场的默认标的：省略 ``instrument_id`` 时按**市场**取默认值。
+#: 此前 /versions 与 /opportunities 共用一个 ``btc-usdt-perp`` 默认值，导致
+#: /traditional 页在没有查询参数时用 crypto 标的探测能力 → 恒判「传统未接入」
+#: → 四区全空（2026-11-18 用户截图）。默认值必须跟随市场，且保持为显式登记表，
+#: 不按目录顺序猜。
+_DEFAULT_INSTRUMENT_BY_MARKET: dict[str, str] = {
+    "crypto": "btc-usdt-perp",
+    "traditional": "xaut-usdt",
+}
 #: 归档里没有 quote_volume 列时的缺口码（结构链路不消费成交量，但必须如实上报）。
 _QUOTE_VOLUME_NOT_ARCHIVED = "quote_volume_not_archived"
+
+#: 归档覆盖过期时进 ``gaps`` 的稳定缺口码（页面据此显示「覆盖已过期」）。
+GAP_CANDLE_STALE = "candle_stale"
+#: 归档里只有收盘前入库的根（盘中半根），没有任何可核验的已收盘事实。
+GAP_CANDLE_PROVISIONAL = "candle_provisional_only"
+FRESHNESS_FRESH = "fresh"
+FRESHNESS_STALE = "stale"
+FRESHNESS_UNKNOWN = "unknown"
+#: 每个周期的覆盖容忍时限（毫秒）。必须按周期给，不能用同一个常数：
+#: 各周期最多一个周期加 120 秒来源发布余量；4h 不再容忍两天的断更。
+#: age 从最后已闭合收盘计算，当前形成中的 K 线不能使历史变新。
+FRESHNESS_MAX_AGE_MS: dict[str, int] = {
+    "4h": 14_400_000 + 120_000,
+    "1d": 86_400_000 + 120_000,
+    "1w": 604_800_000 + 120_000,
+}
 
 
 def _profile_for(market: str, horizon: str):
@@ -125,9 +153,43 @@ def _profile_for(market: str, horizon: str):
         )
     profile_id, interval = mapping
     try:
-        return get_profile(profile_id), interval
+        profile = get_profile(profile_id)
     except ProfileContractError as exc:  # pragma: no cover — 注册表由 W1-A 固定
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return _with_market_coverage(profile, market), interval
+
+
+def _with_market_coverage(profile: Any, market: str) -> Any:
+    """让传统 profile 覆盖它实际要服务的 ``Market.TRADITIONAL`` 标的。
+
+    ``traditional_weekly`` / ``traditional_daily`` 的 ``markets`` 只登记了
+    ``(COMMODITY, EQUITY)``——那是 NYSE/COMEX 现货资产的资产市场。C71 首批把
+    XQQQ-USDT / XAUT-USDT 登记为 OKX 现货代币，其 ``Instrument.market`` 是
+    ``Market.TRADITIONAL``（见 ``tests/test_trading_workspace_instrument_universe.py``
+    断言 ``registration.market.value == "traditional"``）。
+
+    ``setups._gate`` 的首个门禁就是 ``instrument.market in profile.markets``，于是
+    这两个 profile 对首批标的一律返回 ``profile_not_applicable`` →
+    ``profile_market_not_applicable`` 缺口 → **四个传统视图全部 0 条机会**
+    （2026-11-18 实测：日线结构已到 ``swing_bridge``、缺口只有这一条）。
+
+    这里在**端点侧**补齐覆盖，而不是改写 ``profiles.py`` 的冻结 profile：
+
+    - profile 是冻结版本（``profile_version`` 参与快照/特征集身份），改注册表会影响
+      已发布历史与回放；``dataclasses.replace`` 只派生一份读时视图，不落库、不注册；
+    - 覆盖范围严格限定在 ``market == "traditional"`` 的调用，且该市场在端点里已被
+      ``_TRADITIONAL_FIRST_BATCH`` 白名单收口——不会让 crypto 标的借道传统 profile。
+
+    长期正确做法是把 ``Market.TRADITIONAL`` 写进这两个 profile 的 ``markets``（或按
+    标的 ``calendar_id`` 拆分传统 profile 版本）；那属于 ``profiles.py`` 的版本发布，
+    不在本端点改动范围内。
+    """
+    if market != "traditional":
+        return profile
+    markets = tuple(getattr(profile, "markets", ()) or ())
+    if Market.TRADITIONAL in markets:
+        return profile
+    return replace(profile, markets=(*markets, Market.TRADITIONAL))
 
 
 def _require_traditional_onboarded(market: str, instrument_id: str, venue: str | None) -> None:
@@ -177,6 +239,14 @@ def _structure_input(
     ``INTEGRITY_REASON_CODES`` / ``CAPABILITY_REASON_CODES`` 决定 409 还是降级。
     """
     identity = _history_identity(instrument, interval)
+    # Native OKX daily bars are valid market observations at 16:00 UTC.
+    # They must not enter ResearchSeries' distinct UTC-day swing identity.
+    if interval == "1d" and rows and _row_source(rows[-1]) == "okx:history-candles":
+        opened = _row_ts_ms(rows[-1])
+        if opened is not None and opened % 86_400_000 == 57_600_000:
+            raise HistoryAssemblyError(
+                "series_bar_calendar_not_supported", "原生日线与研究日线的收盘日历不同"
+            )
     assembly = assemble_archive_history(rows, identity=identity, now=now)
     outcome = build_workspace_from_history(
         assembly.history,
@@ -189,25 +259,63 @@ def _structure_input(
 
 
 def _adapt_published_to_contract(
-    body: dict[str, Any], *, instrument: Instrument, market: str, horizon: str
+    body: dict[str, Any],
+    *,
+    instrument: Instrument,
+    market: str,
+    horizon: str,
+    interval: str | None = None,
+    closed_rows: list[Any] | None = None,
 ) -> dict[str, Any]:
     """发布体 → 前端合同数组 DTO（R1 兼容适配）。
 
     发布存储格式（单 ``published_view`` 对象、无 instruments 数组）保持不变
     （已发布历史兼容）；前端 ``normalizePayload`` 消费 ``published_views[]`` /
     ``instruments[]``。GET 出口处适配，不写库、不改发布。
+
+    2026-11-18：补 ``series[]`` + ``observations[]``。此前适配只补了
+    ``instruments[]``，前端 ``normalizePayload`` 拿到的 ``series`` 恒为空数组，
+    于是主图永远显示「序列身份：未登记行情序列」并拒绝绘制——即使用户已有真实
+    已闭合 K 线。这两个数组是**只读投影**：值直接取自归档行，不重算、不补零，
+    也不改变发布体的机会/结构结论。
     """
+    provisional_dropped = 0
+    if interval and closed_rows:
+        # A provider response includes the forming candle. Keep original rows
+        # for provenance, but never label that open bar as an archived close.
+        # 2026-11-20：同时剔除"收盘前入库"的根——那种行的收盘价从未成立，
+        # 展示它等于给出一个不存在的价位（见 verified_closed_row）。
+        cutoff_ms = int(datetime.now(UTC).timestamp() * 1000)
+        duration = duration_ms_for_bar_interval(interval)
+        kept: list[Any] = []
+        for row in closed_rows:
+            stamp = _row_ts_ms(row)
+            if stamp is None or stamp + duration > cutoff_ms:
+                continue
+            if not verified_closed_row(row, bar_interval=interval):
+                provisional_dropped += 1
+                continue
+            kept.append(row)
+        closed_rows = kept
     payload = dict(body)
     published_view = payload.get("published_view")
     if isinstance(published_view, dict) and "published_views" not in payload:
         payload["published_views"] = [published_view]
     if "instruments" not in payload:
+        # 合同里的 instrument.market 是**资产市场**（crypto / commodity / equity），
+        # 不是页面的*视图分组*（crypto / traditional）。前端用
+        # ``instrumentMatchesMarket`` 按前者过滤；这里若直接写 "traditional"，
+        # 传统标的会被判为不匹配 → 选择解析拿不到标的 → series/observations
+        # 全被过滤掉 → 四区显示"数据准备中"、图表空白。
+        contract_market = (
+            instrument.market.value
+            if hasattr(instrument.market, "value")
+            else str(instrument.market)
+        )
         payload["instruments"] = [
             {
                 "instrument_id": instrument.instrument_id,
-                "market": instrument.market.value
-                if hasattr(instrument.market, "value")
-                else str(instrument.market),
+                "market": contract_market,
                 "asset": instrument.asset,
                 "venue": instrument.venue,
                 "product": instrument.product,
@@ -216,11 +324,193 @@ def _adapt_published_to_contract(
                 "calendar_id": instrument.calendar_id,
             }
         ]
+    if interval and closed_rows:
+        from app.services.trading_workspace.price_reference import price_reference
+
+        payload["price_reference"] = price_reference(
+            closed_rows, interval=interval, now=datetime.now(UTC)
+        )
+        series_id = f"{instrument.instrument_id}:{interval}:trade:{instrument.venue}"
+        if "series" not in payload:
+            payload["series"] = [
+                {
+                    "series_id": series_id,
+                    "instrument_id": instrument.instrument_id,
+                    "bar_interval": interval,
+                    "session": "regular",
+                    "price_basis": "trade",
+                    # 归档只持久化一列成交量；口径未知时如实标注，不声称是基础币数量。
+                    "volume_unit": "unverified",
+                    "provider": str(instrument.venue or "").lower() or "unknown",
+                }
+            ]
+        if "observations" not in payload:
+            payload["observations"] = _candle_observations(closed_rows, series_id=series_id)
+        payload["freshness"] = _freshness(closed_rows, interval=interval, now=datetime.now(UTC))
+        if payload["freshness"]["state"] == FRESHNESS_STALE:
+            # 过期不能静默：缺口码进 gaps，前端据此标注「覆盖已过期」而不是当成当前行情。
+            gaps = list(payload.get("gaps") or [])
+            if GAP_CANDLE_STALE not in gaps:
+                gaps.append(GAP_CANDLE_STALE)
+            payload["gaps"] = gaps
+        # 结构能力边界（周线不在 ResearchSeries 合同内等）必须给理由，否则页面只剩
+        # 「暂无机会」这一句无法解释的结论（AGENTS §九.1 不能把不可用读成无风险）。
+        if payload.get("structure_source") == "unconfirmed":
+            payload["structure_reason"] = _structure_reason(
+                instrument=instrument, interval=interval, closed_rows=closed_rows
+            )
+    elif interval and provisional_dropped:
+        # 全部已闭合根都无法核验收盘价（都是盘中入库的半根）：不能静默少一个
+        # freshness 键让前端当成"就绪"。如实报告 unknown + 缺口码。
+        payload["freshness"] = _freshness([], interval=interval, now=datetime.now(UTC))
+        payload["price_reference"] = {"levels": [], "reason": "no_verified_closed_tail"}
+        gaps = list(payload.get("gaps") or [])
+        if GAP_CANDLE_PROVISIONAL not in gaps:
+            gaps.append(GAP_CANDLE_PROVISIONAL)
+        payload["gaps"] = gaps
     payload["contract_version"] = payload.get("contract_version") or CONTRACT_VERSION
     payload["market"] = market
     payload["horizon"] = horizon
     payload["instrument_id"] = instrument.instrument_id
     return payload
+
+
+def _structure_reason(*, instrument: Instrument, interval: str, closed_rows: list[Any]) -> str:
+    """为何该视图没有摆动结构：用装配层的能力探针给稳定 reason code。
+
+    ``history_capability`` 只做身份/来源解析，不装配、不计算、不写库，可以在 GET 里
+    安全调用；它返回的 ``reason`` 就是 ``series_timeframe_not_supported`` 这类能力边界码。
+    """
+    source = _row_source(closed_rows[-1]) if closed_rows else None
+    if interval == "1d" and source == "okx:history-candles":
+        opened = _row_ts_ms(closed_rows[-1])
+        if opened is not None and opened % 86_400_000 == 57_600_000:
+            return "series_bar_calendar_not_supported"
+    try:
+        _source, reason = history_capability(_history_identity(instrument, interval), source=source)
+    except (HistoryAssemblyError, AttributeError, TypeError, ValueError):
+        return "structure_capability_unavailable"
+    return reason or "structure_capability_unavailable"
+
+
+def _freshness(rows: list[Any], *, interval: str, now: datetime) -> dict[str, Any]:
+    """归档覆盖 vs 当前时刻：``state`` / 最后一根已闭合 K 线 / 是否超过时限。
+
+    为什么必须在 GET 出口算：``as_of`` 是**本次发布**的时刻（后台任务时间），它永远
+    "看起来新鲜"，与归档真正覆盖到哪一天无关。用户把 ``as_of=今天`` 读成"行情到今天"，
+    就会用 6 个月前的周线做当前决策（2026-11-18 实测：XAUT 周线最后一根
+    ``ts_open=2026-05-10``，而日线到了 ``2026-11-17``）。
+
+    时限按**周期本身**给：日线允许 2 天（覆盖一个收盘 + 一个时区日），周线允许 2 周
+    （覆盖一个完整周 + 一个补数窗口）。超时限即 ``stale``，不讨论"可能只是没更新"。
+    """
+    try:
+        duration = duration_ms_for_bar_interval(interval)
+    except HistoryAssemblyError:
+        return {
+            "bar_interval": interval,
+            "state": FRESHNESS_UNKNOWN,
+            "last_bar_open": None,
+            "last_bar_close": None,
+            "age_seconds": None,
+            "max_age_seconds": None,
+        }
+    now_ms = int(now.timestamp() * 1000)
+    last_close_ms: int | None = None
+    last_open_ms: int | None = None
+    for row in rows:
+        ts_open_ms = _row_ts_ms(row)
+        if ts_open_ms is None:
+            continue
+        close_ms = ts_open_ms + duration
+        if close_ms > now_ms:  # 形成中的根不是已闭合事实
+            continue
+        # 收盘前入库的根同样不是已闭合事实（盘中半根 OHLC）。与展示过滤
+        # (``_adapt_published_to_contract``) 和装配链的 created_at 规则保持一致，
+        # 否则「最新已闭合 K 线」会算到一根尚未成立收盘价的根上，刷新守卫失效。
+        if not verified_closed_row(row, bar_interval=interval):
+            continue
+        if last_close_ms is None or close_ms > last_close_ms:
+            last_close_ms = close_ms
+            last_open_ms = ts_open_ms
+    max_age_seconds = FRESHNESS_MAX_AGE_MS.get(interval, duration * 2) // 1000
+    if last_close_ms is None:
+        return {
+            "bar_interval": interval,
+            "state": FRESHNESS_UNKNOWN,
+            "last_bar_open": None,
+            "last_bar_close": None,
+            "age_seconds": None,
+            "max_age_seconds": max_age_seconds,
+        }
+    age_ms = max(0, now_ms - last_close_ms)
+    return {
+        "bar_interval": interval,
+        "state": FRESHNESS_STALE if age_ms > max_age_seconds * 1000 else FRESHNESS_FRESH,
+        "last_bar_open": datetime.fromtimestamp(last_open_ms / 1000, tz=UTC).isoformat(),
+        "last_bar_close": datetime.fromtimestamp(last_close_ms / 1000, tz=UTC).isoformat(),
+        "age_seconds": age_ms // 1000,
+        "max_age_seconds": max_age_seconds,
+    }
+
+
+def _candle_observations(rows: list[Any], *, series_id: str) -> list[dict[str, Any]]:
+    """归档已闭合 K 线 → 合同 ``observations[]``（只读投影，不补零）。
+
+    **``available_at`` 是"这份收盘值何时可知"，不是"何时入库"**（2026-11-21
+    Codex 复核 T03）。盘中入库的半根在 01:00 就有了行，但那不是收盘事实；把 01:00
+    当 ``available_at`` 会让任何按可知时刻回放的消费者看到一个当时还不存在的收盘价。
+    因此：
+
+    - 取 ``created_at`` 与 ``closed_confirmed_at`` 中**不早于该根收盘时刻**的最早者；
+    - 两者都不可用（都在收盘前）→ ``available_at`` 留空，不编造时刻；
+    - ``received_at`` 仍保留原始入库时刻（它是"我们什么时候拿到这份字节版本"的
+      独立事实，与可知时刻不是一回事）。
+
+    所有时间列都经 ``_as_utc`` 归一化：SQLite 读回的 naive 列是 UTC，不是本机时区。
+    """
+    out: list[dict[str, Any]] = []
+    duration = _row_interval_ms(rows)
+    for row in rows:
+        close = _row_field(row, "close")
+        ts_open = _row_ts_ms(row)
+        if close is None or ts_open is None:
+            continue
+        created = _as_utc(_row_field(row, "created_at"))
+        confirmed = _as_utc(_row_field(row, "closed_confirmed_at"))
+        received_iso = created.isoformat() if created is not None else None
+        close_ms = ts_open + duration if duration else None
+        known_candidates = [
+            stamp
+            for stamp in (created, confirmed)
+            if stamp is not None and (close_ms is None or int(stamp.timestamp() * 1000) >= close_ms)
+        ]
+        available_iso = min(known_candidates).isoformat() if known_candidates else None
+        out.append(
+            {
+                "scope": series_id,
+                "value": str(close),
+                # 报价币种单位（归档只存价格数值；币种由标的身份给出）。
+                "unit": "quote",
+                "event_time": datetime.fromtimestamp(ts_open / 1000, tz=UTC).isoformat(),
+                "available_at": available_iso,
+                "received_at": received_iso,
+                "source_revision": str(_row_field(row, "source") or ""),
+                "quality": "ok",
+            }
+        )
+    return out
+
+
+def _row_interval_ms(rows: list[Any]) -> int:
+    """从行的 ``timeframe`` 推出该批 K 线的周期毫秒；未知返回 0（不猜）。"""
+    for row in rows:
+        timeframe = str(_row_field(row, "timeframe") or "").strip()
+        try:
+            return duration_ms_for_bar_interval(timeframe)
+        except HistoryAssemblyError:
+            continue
+    return 0
 
 
 async def _load_candles(
@@ -247,12 +537,37 @@ def _row_field(row: Any, key: str) -> Any:
     return getattr(row, key, None)
 
 
+def _as_utc(value: Any) -> datetime | None:
+    """归档行时间列 → UTC-aware（**naive 一律按 UTC 解释**）。
+
+    SQLite 的 ``DateTime(timezone=True)`` 不保存 tzinfo，读回来必然是 naive，而写库
+    路径（archive adapter / ``server_default=func.now()``）一律写 UTC。直接对 naive
+    调用 ``.timestamp()`` / ``.astimezone(UTC)`` 会按**本机时区**解释，在 UTC+8 的
+    开发机上会把每根 K 线的时间戳整体前移 8 小时（2026-11-18 实测：DB 里
+    ``ts_open=2026-11-17 00:00`` 的日线，接口 ``event_time`` 输出
+    ``2026-11-16T16:00:00Z``，主图 x 轴因此整体错位）。时长与时区都必须显式。
+    """
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    try:
+        return value.astimezone(UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def _row_ts_ms(row: Any) -> int | None:
     """已闭合 K 线开盘 epoch ms（input_sequence 时钟；缺失返回 None）。"""
     for key in ("ts_open_ms", "ts_open", "open_time_ms"):
         value = _row_field(row, key)
         if value is None:
             continue
+        if isinstance(value, datetime):
+            normalized = _as_utc(value)
+            if normalized is None:
+                continue
+            return int(normalized.timestamp() * 1000)
         if hasattr(value, "timestamp"):
             try:
                 return int(value.timestamp() * 1000)
@@ -281,6 +596,36 @@ def _as_decimal(value: Any) -> Decimal | None:
     return parsed if parsed.is_finite() else None
 
 
+def _coerce_utc(value: Any) -> datetime | None:
+    """K 线时刻 → UTC-aware：接受 datetime / epoch ms / ISO 字符串三种形态。
+
+    与追踪 worker 同一口径（``raw SQL`` 在 SQLite 上把时间列读成字符串），
+    否则"真实归档路径能算、替身/原始 SQL 路径算不出"，会出现两套结论。
+    """
+    if isinstance(value, datetime):
+        return _as_utc(value)
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            return _as_utc(datetime.fromisoformat(raw.replace("Z", "+00:00")))
+        except ValueError:
+            pass
+        try:
+            return datetime.fromtimestamp(int(raw) / 1000, tz=UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        try:
+            return datetime.fromtimestamp(value / 1000, tz=UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
 async def _judgment_evolution(
     session: AsyncSession | None,
     *,
@@ -290,74 +635,118 @@ async def _judgment_evolution(
 ) -> dict[str, Any]:
     """基于当前已闭合 K 线派生每条留存的触发/失效/目标状态（纯读）。
 
-    long：触发 = 最低价曾进区间；失效 = 最低价触及 protective_stop；
-    目标 = 最高价曾达 target。short 反向。缺价位/缺 K 线单列 unknown。
+    与后台追踪器**共用同一个纯函数** ``evaluate_judgment_bar``（C67 不变量）：
+    GET 的派生结论必须与已落库事实同口径，否则用户会看到"页面说目标到了、
+    后台事实说路径歧义"这类互相矛盾的两套结论。
+
+    读取的价位来自冻结列：``trigger_json`` / ``invalidation_json`` /
+    ``targets_json``（老行没有 targets_json ⇒ 目标 unknown，不判 target_hit）。
+
+    仍是**纯读**：不写事件、不推进游标、不建表。
     """
-    import json as _json
+    from app.services.trading_workspace.publication import (
+        JUDGMENT_PHASE_TRIGGERED,
+        JUDGMENT_PHASE_WATCHING,
+        JudgmentBar,
+        evaluate_judgment_bar,
+        judgment_bar_duration_ms,
+        judgment_bar_interval,
+        judgment_conditions_from_row,
+    )
 
     if not judgments:
         return {"status": "no_judgments", "bars_checked": 0, "states": []}
     latest = judgments[0]
+    conditions = judgment_conditions_from_row(latest)
+    interval = judgment_bar_interval(horizon) or "1d"
     try:
-        trigger = _json.loads(latest.get("trigger_json") or "{}")
-        invalidation = _json.loads(latest.get("invalidation_json") or "{}")
-    except (TypeError, ValueError):
-        trigger, invalidation = {}, {}
-    direction = str(latest.get("direction") or "").lower()
-    entry_low = _as_decimal(trigger.get("entry_zone_low"))
-    entry_high = _as_decimal(trigger.get("entry_zone_high"))
-    target = _as_decimal(trigger.get("target"))
-    stop = _as_decimal(invalidation.get("protective_stop"))
-    interval = {"weekly": "1w", "daily": "1d", "h4": "4h"}.get(horizon, "1d")
+        duration_ms = judgment_bar_duration_ms(interval)
+    except Exception:  # noqa: BLE001 —— 未登记周期就是"不能判"，不是崩溃
+        return {"status": "unknown_bar_interval", "bars_checked": 0, "states": []}
     rows = await _load_candles(session, instrument_id, interval, 500)
+    published_as_of = _coerce_utc(latest.get("as_of"))
+    # 只有**已闭合**的 K 线才能作为演变证据（AGENTS §九.1 / 本轮 R0 同一口径）。
+    #
+    # 2026-11-22 实测缺陷：日线 11-21 那根在 11-21 20:39 采集时还没收盘，但这里
+    # 只按 close_at > as_of 过滤发布前，于是把「正在形成的当根」当成后续演变证据，
+    # 拿它的 low 去比保护止损 ⇒ 判成 invalidated，而 worker 侧仍是 pending。
+    # 一根未收盘 K 线的 low 只是到目前为止的最低点，不是事实。
+    now_ms = datetime.now(UTC)
     states: list[dict[str, Any]] = []
-    checked = 0
+    phase = JUDGMENT_PHASE_WATCHING
+    bars_since_publish = 0
     for row in rows:
         if isinstance(row, dict):
-            high, low = _as_decimal(row.get("high")), _as_decimal(row.get("low"))
+            high, low, close = (
+                _as_decimal(row.get("high")),
+                _as_decimal(row.get("low")),
+                _as_decimal(row.get("close")),
+            )
             ts = row.get("ts_open") or row.get("ts_open_ms")
         else:
-            high, low = (
+            high, low, close = (
                 _as_decimal(getattr(row, "high", None)),
                 _as_decimal(getattr(row, "low", None)),
+                _as_decimal(getattr(row, "close", None)),
             )
             ts = getattr(row, "ts_open", None) or getattr(row, "ts_open_ms", None)
         if high is None or low is None:
             continue
-        checked += 1
-        if direction == "short":
-            triggered = entry_low is not None and high >= entry_low
-            invalidated = stop is not None and high >= stop
-            targeted = target is not None and low <= target
-        else:
-            triggered = entry_high is not None and low <= entry_high
-            invalidated = stop is not None and low <= stop
-            targeted = target is not None and high >= target
+        open_at = _coerce_utc(ts)
+        if open_at is None:
+            continue
+        close_at = open_at + timedelta(milliseconds=duration_ms)
+        if close_at > now_ms:
+            continue  # 未收盘：它的 high/low 只是"到目前为止"，不是已发生的事实
+        if published_as_of is not None and close_at <= published_as_of:
+            continue  # 发布当根及更早：判断自己已经看过，不算"后续演变"
+        if phase == "terminal":
+            break
+        bars_since_publish += 1
+        outcome = evaluate_judgment_bar(
+            conditions,
+            JudgmentBar(
+                open_ms=int(open_at.timestamp() * 1000),
+                open_at=open_at,
+                close_at=close_at,
+                high=high,
+                low=low,
+                close=close if close is not None else high,
+            ),
+            phase=phase,
+            bars_since_publish=bars_since_publish,
+        )
         states.append(
             {
-                "ts": str(ts),
-                "triggered": triggered if entry_low is not None or entry_high is not None else None,
-                "invalidated": invalidated if stop is not None else None,
-                "target_reached": targeted if target is not None else None,
+                "ts": open_at.isoformat(),
+                "kind": outcome.kind,
+                "phase": outcome.phase,
+                "detail": outcome.detail,
             }
         )
-    summary: dict[str, Any] = {"status": "no_data", "bars_checked": checked}
-    if states:
-        summary = {
-            "status": "evolving",
-            "bars_checked": checked,
-            "ever_triggered": any(s["triggered"] for s in states if s["triggered"] is not None),
-            "ever_invalidated": any(
-                s["invalidated"] for s in states if s["invalidated"] is not None
-            ),
-            "ever_target_reached": any(
-                s["target_reached"] for s in states if s["target_reached"] is not None
-            ),
-            "latest": states[-1] if states else None,
-        }
+        if outcome.terminal:
+            phase = "terminal"
+        elif outcome.kind is None:
+            phase = outcome.phase
+        else:
+            phase = JUDGMENT_PHASE_TRIGGERED
+    checked = len(states)
     if not states:
-        summary = {"status": "unknown_no_bars", "bars_checked": 0}
-    return summary
+        return {"status": "unknown_no_bars", "bars_checked": 0, "states": []}
+    kinds = [state["kind"] for state in states if state["kind"]]
+    return {
+        "status": "evolving",
+        "bars_checked": checked,
+        "kinds": kinds,
+        "ever_triggered": "triggered" in kinds,
+        "ever_invalidated": "invalidated" in kinds,
+        "ever_target_reached": "target_hit" in kinds,
+        "path_ambiguous": "path_ambiguous" in kinds,
+        "expired_no_trigger": "expired_no_trigger" in kinds,
+        "latest": states[-1],
+        # 只读重算的结论必须与后台事实分开看：前端优先展示 tracked（已落库）。
+        "derived_only": True,
+    }
 
 
 def _compute_closure(
@@ -371,7 +760,8 @@ def _compute_closure(
 ):
     """后台装配闭包工厂（R4/冷缺失共用）：读库 → 装配 → WorkspaceResult。
 
-    不抓源；发布由 WorkspaceRefreshService._run_job 完成。
+    行情缺失/过期先在 writer 外抓源，再以独立 writer 事务更新；
+    发布由 WorkspaceRefreshService._run_job 完成，失败保留旧发布。
     """
 
     async def _compute() -> Any:
@@ -385,6 +775,22 @@ def _compute_closure(
                 "instrument_identity_incomplete",
                 f"标的 {instrument_id} 在后台任务中失去身份字段",
             )
+        from app.services.trading_workspace.input_refresh import refresh_workspace_candles
+
+        if (
+            _freshness(task_rows, interval=interval, now=datetime.now(UTC))["state"]
+            != FRESHNESS_FRESH
+        ):
+            await refresh_workspace_candles(
+                db_manager, task_instrument, interval=interval, limit=limit
+            )
+            async with db_manager.session() as read_session:
+                task_rows = await _load_candles(read_session, instrument_id, interval, limit)
+            if (
+                _freshness(task_rows, interval=interval, now=datetime.now(UTC))["state"]
+                != FRESHNESS_FRESH
+            ):
+                raise HistoryAssemblyError("candle_stale", "来源未返回最新已闭合 K 线，保留旧快照")
         if not task_rows:
             raise HistoryAssemblyError("no_closed_candles", "后台任务仍无已闭合 K 线")
         now = datetime.now(UTC)
@@ -473,6 +879,10 @@ async def _instrument_contract(
         "C71 发布读模型：命中已发布快照直接返回发布体（与扫描/详情同一 snapshot_id）；"
         "冷缺失建去重刷新任务并返回任务回执（availability=refreshing + job_id），"
         "前端按回执轮询，GET 内不做同步装配/计算/写库。"
+        "行情缺失或超过周期时限时，后台任务先按目录映射抓取 Gate 行情；"
+        "失败保留旧发布。响应 price_reference 为独立于研究计划的已收盘区间参考，"
+        "包含 levels(label/price)、source、last_bar_close、bar_count、basis；价格为十进制字符串。"
+        "有旧发布时 refresh_job 返回 job_id/status/phase/progress/error_code 供自动跟踪。"
     ),
     responses={
         200: {"description": "已发布快照，或刷新任务回执（availability=refreshing）"},
@@ -483,7 +893,13 @@ async def _instrument_contract(
 async def read_workspace_opportunities(
     market: str = Query("crypto"),
     horizon: str = Query("daily"),
-    instrument_id: str = Query("btc-usdt-perp"),
+    instrument_id: str | None = Query(
+        None,
+        description=(
+            "标的 id；省略时按 market 取默认值（crypto=btc-usdt-perp，"
+            "traditional=xaut-usdt），不能全站共用 crypto 默认值。"
+        ),
+    ),
     limit: int = Query(240, ge=20, le=1200),
     user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
     session: AsyncSession = Depends(get_db_session),
@@ -493,6 +909,9 @@ async def read_workspace_opportunities(
     C71 发布读模型：GET 只读已发布快照；冷缺失建去重刷新任务并返回回执。
     """
     profile, interval = _profile_for(market, horizon)
+    instrument_id = (instrument_id or "").strip() or _DEFAULT_INSTRUMENT_BY_MARKET.get(
+        market, _DEFAULT_INSTRUMENT_BY_MARKET["crypto"]
+    )
     instrument = await _instrument_contract(session, market, instrument_id)
     if instrument is None:
         raise HTTPException(
@@ -541,13 +960,19 @@ async def read_workspace_opportunities(
             instrument=instrument,
             market=market,
             horizon=horizon,
+            interval=interval,
+            closed_rows=rows,
         )
         payload["served_from"] = served.served_from
         payload["published_at"] = served.published_at
         payload["snapshot_id"] = served.snapshot_id
         # R4：头落后于当前已闭合 K 线 → 后台追新（不阻塞返回旧 LKG）。
         # dedupe_key 保证同一输入只建一个活动任务。
-        if getattr(served, "input_version", None) != input_version:
+        if (
+            getattr(served, "input_version", None) != input_version
+            or _freshness(rows, interval=interval, now=datetime.now(UTC))["state"]
+            != FRESHNESS_FRESH
+        ):
             scope = RefreshScope(
                 instrument_id=instrument_id,
                 horizon=horizon,
@@ -555,8 +980,7 @@ async def read_workspace_opportunities(
                 input_version=input_version,
                 input_sequence=input_sequence,
             )
-            _enqueue_refresh_in_background(
-                refresh,
+            receipt = await refresh.request(
                 scope,
                 _compute_closure(
                     instrument_id=instrument_id,
@@ -567,6 +991,13 @@ async def read_workspace_opportunities(
                     profile=profile,
                 ),
             )
+            payload["refresh_job"] = {
+                "job_id": receipt.job_id,
+                "status": receipt.status,
+                "phase": receipt.phase,
+                "progress": receipt.progress,
+                "error_code": receipt.error_code,
+            }
             payload["refreshing"] = True
             payload["refresh_view_key"] = view_key
         return payload
@@ -672,11 +1103,13 @@ async def read_workspace_refresh_job(
     "/opportunities/{opportunity_id}/judgments",
     summary="判断留存与后续演变（J1/C67：零手填复盘）",
     description=(
-        "发布时自动留存的冻结判断（原条件/触发/失效/目标/时钟），按机会查修订链；"
-        "演变基于当前已闭合 K 线派生计算（读操作，不推进状态、不写 ledger）。"
+        "发布时自动留存的冻结判断（原条件/触发/失效/目标/时钟/规则版本/费用假设/"
+        "证据/新鲜度），按机会查修订链；`tracked` 是后台 worker 已落库的结果事实"
+        "（触发/过期/失效/目标/止损/路径歧义），`evolution` 是基于当前已闭合 K 线"
+        "的**只读**重算（不推进状态、不写任何行）。"
     ),
     responses={
-        200: {"description": "留存记录 + 后续演变"},
+        200: {"description": "留存记录 + 已落库追踪事实 + 只读演变重算"},
         404: {"description": "无该机会的留存"},
     },
 )
@@ -688,35 +1121,91 @@ async def read_workspace_judgments(
     user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """J1 演变查询：留存 + 当前 K 线派生的触发/失效/目标状态。"""
+    """J1 演变查询：留存 + 已落库追踪事实 + 只读演变重算。
+
+    **只读**（C67 / AGENTS §九.3）：本端点不做 DDL、不写游标、不追加事实。
+    表不存在（从未发布过）按 404 返回，不在这里建表——建表是发布/worker 的职责。
+    旧库列未升级（``no such column``）时退化为只读旧列集合，并在响应里显式标
+    ``schema_upgrade_pending=true``；不猜缺失字段、更不在 GET 里 ALTER TABLE。
+    """
     from sqlalchemy import text as _text
+    from sqlalchemy.exc import OperationalError
 
     store = _refresh_service().store
-    await store.ensure_schema()
-    async with store.database.session() as read_session:
-        rows = (
-            (
+    new_columns = (
+        "targets_json, expires_at, expiry_bars, expiry_rule, "
+        "rules_version, timeline_version, projection_version, "
+        "cost_assumptions_json, data_freshness_json, "
+        "supporting_json, opposing_json, sizing_json, "
+        "prior_judgment_id, revision_kind, content_sha256"
+    )
+    base_columns = (
+        "judgment_id, snapshot_id, view_key, instrument_id, horizon, opportunity_id, "
+        "episode_id, direction, setup, state, trigger_json, invalidation_json, "
+        "as_of, published_at"
+    )
+    sql_kwargs = {
+        "oid": opportunity_id,
+        "iid": instrument_id,
+        "hz": horizon,
+        "limit": limit,
+    }
+
+    async def _select(columns: str) -> list[dict[str, Any]]:
+        async with store.database.session() as read_session:
+            result = (
                 await read_session.execute(
                     _text(
-                        "SELECT judgment_id, snapshot_id, view_key, instrument_id, "
-                        "horizon, opportunity_id, episode_id, direction, setup, state, "
-                        "trigger_json, invalidation_json, as_of, published_at "
-                        "FROM tw_judgment WHERE opportunity_id = :oid "
+                        f"SELECT {columns} FROM tw_judgment WHERE opportunity_id = :oid "
                         "AND instrument_id = :iid AND horizon = :hz "
-                        "ORDER BY published_at DESC LIMIT :limit"
+                        "ORDER BY published_at DESC, rowid DESC LIMIT :limit"
                     ),
-                    {"oid": opportunity_id, "iid": instrument_id, "hz": horizon, "limit": limit},
+                    sql_kwargs,
                 )
-            )
-            .mappings()
-            .all()
-        )
-    if not rows:
+            ).mappings()
+            return [dict(row) for row in result.all()]
+
+    schema_upgrade_pending = False
+    try:
+        judgments = await _select(f"{base_columns}, {new_columns}")
+    except OperationalError as exc:
+        message = str(exc).lower()
+        if "no such table" in message:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "judgment_not_found",
+                    "message": f"无机会 {opportunity_id} 的留存判断",
+                },
+            ) from exc
+        if "no such column" not in message:
+            raise
+        # 旧库（J1 加列前）：只读旧列，缺失字段由调用方按 unknown 解释。
+        schema_upgrade_pending = True
+        try:
+            judgments = await _select(base_columns)
+        except OperationalError as retry_exc:
+            if "no such table" in str(retry_exc).lower():
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "code": "judgment_not_found",
+                        "message": f"无机会 {opportunity_id} 的留存判断",
+                    },
+                ) from retry_exc
+            raise
+    if not judgments:
         raise HTTPException(
             status_code=404,
             detail={"code": "judgment_not_found", "message": f"无机会 {opportunity_id} 的留存判断"},
         )
-    judgments = [dict(row) for row in rows]
+    tracked = await _read_tracked_facts(
+        store,
+        judgments=judgments,
+        opportunity_id=opportunity_id,
+        instrument_id=instrument_id,
+        horizon=horizon,
+    )
     # 演变：基于当前已闭合 K 线派生（读操作，不写 ledger、不推进状态）。
     evolution = await _judgment_evolution(
         session, instrument_id=instrument_id, horizon=horizon, judgments=judgments
@@ -726,41 +1215,603 @@ async def read_workspace_judgments(
         "instrument_id": instrument_id,
         "horizon": horizon,
         "judgments": judgments,
+        # 修订链：由「同机会 + 快照时间」派生，不改写历史（最新在前）。
+        "chain": _judgment_chain(judgments),
+        # 后台 worker 已落库的结果事实（权威）；evolution 只是只读重算。
+        "tracked": tracked,
         "evolution": evolution,
+        # 对外唯一生命周期：把「发布时冻结的 state」与「发布后的追踪事实」合成一个
+        # 不再自相矛盾的字段。前端标题区只读这一处，不必自己拼三个来源。
+        "lifecycle": _judgment_lifecycle(judgments[0], tracked),
+        # 旧库尚未被发布/worker 升级到 J1 列集合：缺失字段是 unknown，不是 0。
+        "schema_upgrade_pending": schema_upgrade_pending,
     }
 
 
-def _plan_row_to_dict(row: Any) -> dict[str, Any]:
-    item = dict(row) if not isinstance(row, dict) else dict(row)
+async def _read_tracked_facts(
+    store: Any,
+    *,
+    judgments: list[dict[str, Any]],
+    opportunity_id: str,
+    instrument_id: str,
+    horizon: str,
+) -> dict[str, Any]:
+    """读追踪游标 + 已落库结果事实（纯读；任何读失败不冒充"没有事实"）。
+
+    失败时返回 ``availability='unavailable'`` + 原因，绝不返回空列表让调用方
+    以为"确实没有触发过"（unknown ≠ 否）。
+    """
+    from sqlalchemy import text as _text
+
+    tracking: dict[str, Any] = {}
+    events: list[dict[str, Any]] = []
+    try:
+        async with store.database.session() as read_session:
+            tracking_rows = (
+                (
+                    await read_session.execute(
+                        _text(
+                            "SELECT judgment_id, status, phase, terminal_kind, terminal_at, "
+                            "outcome_kind, cursor_bar_open_ms, cursor_bar_open_at, "
+                            "bars_processed, bar_interval, price_source, expiry_bars, "
+                            "expiry_rule, expires_at, last_checked_at "
+                            "FROM tw_judgment_tracking WHERE opportunity_id = :oid "
+                            "AND instrument_id = :iid AND horizon = :hz"
+                        ),
+                        {"oid": opportunity_id, "iid": instrument_id, "hz": horizon},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            tracking = {str(row["judgment_id"]): dict(row) for row in tracking_rows}
+            event_rows = (
+                (
+                    await read_session.execute(
+                        _text(
+                            "SELECT event_id, judgment_id, kind, bar_open_at, bar_open_ms, "
+                            "bar_close_at, bar_high_text, bar_low_text, bar_close_text, "
+                            "price_source, detail_json, rule_version, observed_at "
+                            "FROM tw_judgment_event WHERE opportunity_id = :oid "
+                            "AND instrument_id = :iid AND horizon = :hz "
+                            "ORDER BY COALESCE(bar_open_ms, 0), observed_at"
+                        ),
+                        {"oid": opportunity_id, "iid": instrument_id, "hz": horizon},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            events = [dict(row) for row in event_rows]
+    except Exception as exc:  # noqa: BLE001 —— 读失败必须显式标注，不冒充空事实
+        return {
+            "availability": "unavailable",
+            "error": str(exc),
+            "tracking": tracking,
+            "events": [],
+            "terminal_kinds": [],
+            "backlog": {"unchecked_judgments": len(judgments)},
+        }
+    terminal_kinds = sorted({str(item["kind"]) for item in events if item.get("kind")})
+    unchecked = [
+        str(row.get("judgment_id"))
+        for row in judgments
+        if (tracking.get(str(row.get("judgment_id"))) or {}).get("status") not in {"terminal"}
+    ]
     return {
-        "plan_id": item.get("plan_id"),
-        "idempotency_key": item.get("idempotency_key"),
-        "opportunity_id": item.get("opportunity_id"),
-        "snapshot_id": item.get("snapshot_id"),
-        "instrument_id": item.get("instrument_id"),
-        "horizon": item.get("horizon"),
-        "direction": item.get("direction"),
-        "amount": item.get("amount_text"),
-        "expected_budget_version": item.get("expected_budget_version"),
-        "budget_version": item.get("budget_version"),
-        "status": item.get("status"),
-        "created_at": item.get("created_at"),
-        "updated_at": item.get("updated_at"),
+        "availability": "ready",
+        "error": None,
+        "tracking": tracking,
+        "events": events,
+        "terminal_kinds": terminal_kinds,
+        # 还有多少条判断尚未到终态（前端可据此显示"仍在跟踪"，不是"没结论"）。
+        "backlog": {"unchecked_judgments": len(unchecked)},
+    }
+
+
+# 追踪终态 → 对外生命周期阶段的映射。
+#
+# 为什么需要这一层：``tw_judgment.state`` 是**发布那一刻**冻结的分析状态（保留
+# append-only，后台 worker 从不回写它），而 ``tw_judgment_tracking`` 记录的是
+# **发布之后**按已闭合 K 线推进的结果。两者同时出现在响应里时，页面会显示
+# 「判断状态：已触发」＋「触及止损」，读起来自相矛盾（T05 报告断点 3）。
+#
+# 这里不猜、不改历史，只把两个事实合成一句可用的话：
+#   - 有追踪终态 → 以终态为准（发布后的权威事实）；
+#   - 追踪仍在推进 → 说明已推进到哪一步；
+#   - 追踪读取失败 → 明确标注不可用，不冒充「仍在观察」；
+#   - 没有追踪游标行 → 回落到冻结 state，并标明来源。
+_TERMINAL_LIFECYCLE = {
+    "target_hit": {"outcome": "target_hit", "label": "已到目标"},
+    "stop_hit": {"outcome": "stop_hit", "label": "已触及止损"},
+    "invalidated": {"outcome": "invalidated", "label": "触发前失效"},
+    "expired_no_trigger": {"outcome": "expired_no_trigger", "label": "到期未触发"},
+}
+
+
+def _judgment_lifecycle(judgment: dict[str, Any], tracked: dict[str, Any]) -> dict[str, Any]:
+    """把冻结 state 与追踪事实合成**唯一**对外生命周期。
+
+    只读派生：不写库、不改历史、不推断没有的事实。页面只应展示 ``label``，不要
+    自行把 judgments/tracked/evolution 三个来源拼成一句话。
+    """
+    judgment_id = str(judgment.get("judgment_id") or "")
+    frozen_state = str(judgment.get("state") or "").strip() or None
+    base = {
+        "judgment_id": judgment_id or None,
+        "frozen_state": frozen_state,
+        "terminal_kind": None,
+        "terminal_at": None,
+    }
+
+    if tracked.get("availability") != "ready":
+        # 读失败不能伪装成"没有结论"：那是 unknown，不是 watching。
+        return {
+            **base,
+            "phase": "unknown",
+            "outcome": None,
+            "label": "追踪结果暂不可读",
+            "source": "tracked_unavailable",
+        }
+
+    row = (tracked.get("tracking") or {}).get(judgment_id) or {}
+    terminal_kind = str(row.get("terminal_kind") or "").strip() or None
+    phase = str(row.get("phase") or "").strip() or None
+    status = str(row.get("status") or "").strip() or None
+
+    if status == "terminal" and terminal_kind in _TERMINAL_LIFECYCLE:
+        mapped = _TERMINAL_LIFECYCLE[terminal_kind]
+        return {
+            **base,
+            "phase": "terminal",
+            "outcome": mapped["outcome"],
+            "label": mapped["label"],
+            "source": "tracking",
+            "terminal_kind": terminal_kind,
+            "terminal_at": row.get("terminal_at"),
+        }
+    if phase == "triggered" or str(row.get("outcome_kind") or "") == "triggered":
+        return {
+            **base,
+            "phase": "triggered",
+            "outcome": "triggered",
+            "label": "已触发，追踪中",
+            "source": "tracking",
+        }
+    if status in {"pending", "idle", "running"} or phase == "watching":
+        return {
+            **base,
+            "phase": "watching",
+            "outcome": None,
+            "label": "观察中，等待条件",
+            "source": "tracking",
+        }
+
+    # 没有追踪游标行（升级前留存 / 发布事务尚未补齐）：只能回落到冻结状态，
+    # 并明确标注来源，避免把"没有追踪"读成"没有结论"。
+    return {
+        **base,
+        "phase": "frozen_only",
+        "outcome": None,
+        "label": frozen_state or "状态未登记",
+        "source": "frozen_state",
+    }
+
+
+def _judgment_chain(judgments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """修订链视图：每条判断的版本序 + 指向前版的链接 + 变更性质。
+
+    只从**已留存的行**派生（不重算、不合并）：``revision_kind='substantive'``
+    的行可通过 ``prior_judgment_id`` 追到上一版条件；``republished`` 表示条件
+    未变、只是新快照。
+    """
+    chain: list[dict[str, Any]] = []
+    total = len(judgments)
+    for index, row in enumerate(judgments):
+        chain.append(
+            {
+                "judgment_id": row.get("judgment_id"),
+                "snapshot_id": row.get("snapshot_id"),
+                "published_at": row.get("published_at"),
+                "as_of": row.get("as_of"),
+                "state": row.get("state"),
+                "direction": row.get("direction"),
+                "setup": row.get("setup"),
+                # 1 = 最早留存的版本（列表是倒序，所以最早的在末尾）。
+                "version": total - index,
+                "revision_kind": row.get("revision_kind"),
+                "prior_judgment_id": row.get("prior_judgment_id"),
+                "content_sha256": row.get("content_sha256"),
+            }
+        )
+    return chain
+
+
+# ---------------------------------------------------------------------------
+# U2 研究计划闭环：保存 → 读回 → 预留 → 释放
+# ---------------------------------------------------------------------------
+#
+# 硬约束（这些是合同，不是可选优化）：
+#
+# 1. **研究计划不是实账订单**：响应固定带 ``research_only=true`` 与
+#    ``execution_authority="none"``，绝不出现成交/持仓盈亏字段。
+# 2. **幂等**：同 ``idempotency_key`` + 同 payload → 重放原回执（不新建行、无副作用）；
+#    同 key + 不同 payload → 409，零副作用。
+# 3. **冻结条件可读回**：入场区/保护止损/目标/费用口径保存时落库，读回逐字段一致；
+#    否则用户无法复核"当初为什么这样算"。
+# 4. **几何非法必须显式拒绝**：不静默调整价位（下调止损、上移目标都是在伪造条件）。
+# 5. **预算版本冲突零副作用**：期望口径与当前不符时，不写计划、不写预算事实。
+# 6. 金额/价格/数量全部 ``Decimal``，时间全部 UTC。
+
+#: 计划几何拒因（稳定机器码；前端按码渲染，不翻译成市场方向）。
+_PLAN_GEOMETRY_REASONS: dict[str, str] = {
+    "plan_geometry_required": "入场区上下沿与保护止损必填（研究计划必须冻结完整条件）。",
+    "plan_geometry_entry_zone_inverted": "入场区下沿必须 <= 上沿。",
+    "plan_geometry_stop_inside_entry_zone": "保护止损必须落在入场区之外（多头在下、空头在上）。",
+    "plan_geometry_long_stop_not_below_entry": "多头计划的保护止损必须低于入场区下沿。",
+    "plan_geometry_short_stop_not_above_entry": "空头计划的保护止损必须高于入场区上沿。",
+    "plan_geometry_target_not_beyond_entry": "目标价必须落在入场方向的有利一侧。",
+    "plan_geometry_targets_unordered": "目标价必须由近到远排列（多头升序、空头降序）。",
+    "plan_direction_required": "direction 必须是 long 或 short。",
+}
+
+
+def _plan_decimal(value: Any, *, field: str) -> Decimal:
+    """把请求里的价格/金额解析为精确 Decimal；float/bool/非有限值一律 400。
+
+    单独一个函数的理由：同一套拒绝语义被 amount / 入场区 / 止损 / 目标 / 费用
+    共用，散落成 5 份会让其中一份悄悄接受 float。
+    """
+    if isinstance(value, bool) or isinstance(value, float):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": f"{field} 必须是十进制字符串；不允许 float（精度不可核验）。",
+                "field": field,
+            },
+        )
+    if isinstance(value, Decimal):
+        parsed = value
+    else:
+        try:
+            parsed = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "plan_amount_invalid",
+                    "message": f"{field} 不是合法十进制数：{value!r}。",
+                    "field": field,
+                },
+            ) from None
+    if not parsed.is_finite():
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": f"{field} 必须是有限数。",
+                "field": field,
+            },
+        )
+    return parsed
+
+
+def _plan_required_decimal(payload: dict[str, Any], name: str) -> Decimal:
+    raw = payload.get(name)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_geometry_required",
+                "message": _PLAN_GEOMETRY_REASONS["plan_geometry_required"],
+                "field": name,
+            },
+        )
+    return _plan_decimal(raw, field=name)
+
+
+def _plan_targets(payload: dict[str, Any]) -> list[Decimal]:
+    raw = payload.get("targets")
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": "targets 必须是十进制字符串数组。",
+                "field": "targets",
+            },
+        )
+    return [_plan_decimal(item, field=f"targets[{index}]") for index, item in enumerate(raw)]
+
+
+def _validate_plan_geometry(
+    *,
+    direction: str,
+    entry_low: Decimal,
+    entry_high: Decimal,
+    stop: Decimal,
+    targets: list[Decimal],
+) -> None:
+    """校验计划价格几何；非法即抛 400 + 稳定原因码，**绝不静默调整**。
+
+    多头：``stop < entry_low <= entry_high < target₁ < target₂ ...``；空头镜像。
+    这些条件保证：
+
+    - 止损真的在风险侧（否则"风险"为负，数量求解会得出无意义的放大）；
+    - 目标真的在有利侧（否则收益风险比是负数）；
+    - 目标有序（否则"第一目标"取决于数组顺序，不可回放）。
+    """
+    if direction not in ("long", "short"):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_direction_required",
+                "message": _PLAN_GEOMETRY_REASONS["plan_direction_required"],
+            },
+        )
+    if entry_low > entry_high:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_geometry_entry_zone_inverted",
+                "message": _PLAN_GEOMETRY_REASONS["plan_geometry_entry_zone_inverted"],
+                "entry_zone_low": str(entry_low),
+                "entry_zone_high": str(entry_high),
+            },
+        )
+    if entry_low <= stop <= entry_high:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_geometry_stop_inside_entry_zone",
+                "message": _PLAN_GEOMETRY_REASONS["plan_geometry_stop_inside_entry_zone"],
+                "protective_stop": str(stop),
+            },
+        )
+    if direction == "long":
+        if stop >= entry_low:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "plan_geometry_long_stop_not_below_entry",
+                    "message": _PLAN_GEOMETRY_REASONS["plan_geometry_long_stop_not_below_entry"],
+                    "protective_stop": str(stop),
+                    "entry_zone_low": str(entry_low),
+                },
+            )
+        beyond = [value for value in targets if value <= entry_high]
+        ordered = all(left < right for left, right in zip(targets, targets[1:], strict=False))
+    else:
+        if stop <= entry_high:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "plan_geometry_short_stop_not_above_entry",
+                    "message": _PLAN_GEOMETRY_REASONS["plan_geometry_short_stop_not_above_entry"],
+                    "protective_stop": str(stop),
+                    "entry_zone_high": str(entry_high),
+                },
+            )
+        beyond = [value for value in targets if value >= entry_low]
+        ordered = all(left > right for left, right in zip(targets, targets[1:], strict=False))
+    if beyond:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_geometry_target_not_beyond_entry",
+                "message": _PLAN_GEOMETRY_REASONS["plan_geometry_target_not_beyond_entry"],
+                "targets": [str(value) for value in beyond],
+            },
+        )
+    if not ordered:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_geometry_targets_unordered",
+                "message": _PLAN_GEOMETRY_REASONS["plan_geometry_targets_unordered"],
+                "targets": [str(value) for value in targets],
+            },
+        )
+
+
+def _plan_costs(payload: dict[str, Any]) -> dict[str, str]:
+    """解析费用口径（字段名与 ``budget.CostModel`` 一致）。
+
+    未提供 → 空 dict（= 零成本模型，符合"显式零成本允许"）。提供时未知键 400：
+    静默忽略会让用户以为"我设了滑点"，实际按 0 计算。
+    """
+    from app.services.trading_workspace.budget import CostModel
+
+    raw = payload.get("costs")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_amount_invalid",
+                "message": "costs 必须是对象。",
+                "field": "costs",
+            },
+        )
+    known = set(CostModel.__dataclass_fields__)
+    unknown = sorted(set(raw) - known)
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "plan_costs_unknown_field",
+                "message": f"costs 含未知字段 {unknown}；支持 {sorted(known)}。",
+                "unknown_fields": unknown,
+            },
+        )
+    parsed: dict[str, str] = {}
+    for key in sorted(raw):
+        value = _plan_decimal(raw[key], field=f"costs.{key}")
+        if value < 0:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "plan_amount_invalid",
+                    "message": f"costs.{key} 不能为负。",
+                    "field": f"costs.{key}",
+                },
+            )
+        parsed[key] = str(value)
+    # 构造一次 CostModel：让 budget 层自己的校验成为唯一真源，不在这里重写一遍。
+    CostModel(**{key: Decimal(value) for key, value in parsed.items()})
+    return parsed
+
+
+def _plan_geometry_basis(
+    *,
+    direction: str,
+    entry_low: Decimal,
+    entry_high: Decimal,
+    stop: Decimal,
+    targets: list[Decimal],
+    published_trigger: dict[str, Any],
+    published_invalidation: dict[str, Any],
+    published_targets: list[Any],
+) -> dict[str, str]:
+    """逐字段说明提交的几何**来自哪里**：``published`` / ``user_assumption`` / ``unknown``。
+
+    为什么需要它（2026-11-22 审计）：
+
+    ``geometry_frozen`` 只回答"这些值是否已落库、能否原样读回"，不回答"它们是否
+    来自已发布判断"。两者混为一谈时，客户端自己算出来的目标会被呈现成和发布体里
+    的入场区、止损同等权威的冻结条件——页面上就出现"已保存计划的目标 80444…"与
+    "没有已确认的结构目标位，不能建立"并存的矛盾画面。
+
+    契约 C56/G14 禁止把目标人为挂到入场价外侧来凑出可核算计划。本函数不做价值
+    判断（用户当然可以做研究假设），只把**来源如实标注**，让 UI 能说清哪一项是
+    发布事实、哪一项是用户假设。
+    """
+
+    def _match(submitted: Decimal, published: Any) -> str:
+        if published is None:
+            return "user_assumption"
+        try:
+            return "published" if Decimal(str(published)) == submitted else "user_assumption"
+        except (InvalidOperation, ValueError):
+            # 发布体里的值不可解析：不猜，标 unknown。
+            return "unknown"
+
+    basis = {
+        "entry_zone_low": _match(entry_low, published_trigger.get("entry_zone_low")),
+        "entry_zone_high": _match(entry_high, published_trigger.get("entry_zone_high")),
+        "protective_stop": _match(stop, published_invalidation.get("protective_stop")),
+    }
+    # 目标：发布体可能给出 0 个、1 个或多个。整体比序列（顺序也算冻结条件）。
+    published_order: list[Decimal] = []
+    for value in published_targets:
+        try:
+            published_order.append(Decimal(str(value)))
+        except (InvalidOperation, ValueError):
+            published_order = []
+            break
+    if not published_order:
+        basis["targets"] = "user_assumption" if targets else "unknown"
+    elif published_order == list(targets):
+        basis["targets"] = "published"
+    else:
+        basis["targets"] = "user_assumption"
+    basis["direction"] = (
+        "published"
+        if str(published_trigger.get("direction") or "").lower() == direction
+        else "user_assumption"
+    )
+    return basis
+
+
+def _plan_budget_payload(state: Any) -> dict[str, Any] | None:
+    """预算现状 → 对外载荷（Decimal 字符串；未声明返回 None，不填 0）。"""
+    if state is None:
+        return None
+    return {
+        "scope_key": state.scope_key,
+        "horizon": state.horizon,
+        "market": state.market,
+        "total": str(state.total),
+        "reserved_risk": str(state.reserved_risk),
+        "reserved_margin": str(state.reserved_margin),
+        "available_risk": str(state.available_risk),
+        "available_margin": str(state.available_margin),
+        "budget_version": state.budget_version,
+        "declared_at": state.declared_at,
     }
 
 
 @router.post(
-    "/plans",
-    summary="保存研究计划（U2：资格预检 + 幂等）",
+    "/plans/budget",
+    summary="声明研究预算总额（U2：预留的前置条件）",
     description=(
-        "研究假设资金（非实账）。资格预检：instrument 身份完整 + 机会留存存在 + "
-        "金额为正 + 预算版本显式。CE4：同 key 同 payload 重放原回执；"
-        "CE5：同 key 不同 payload 冲突拒绝。"
+        "声明某个 (horizon, market) 作用域的研究假设资金总额；预留必须先有声明，"
+        "绝不猜一个默认总额。总额与口径变化时覆盖声明（预算声明不是交易事实），"
+        "已发生的预留/释放事实保留不变。"
     ),
     responses={
-        200: {"description": "计划回执（含 plan_id/终态重放）"},
-        400: {"description": "缺参/金额非法"},
-        409: {"description": "身份缺失/机会不存在/CE5 键冲突"},
+        200: {"description": "预算现状（含已占用与可用）"},
+        400: {"description": "级别未知/总额非法"},
+        409: {"description": "预算口径不符"},
+    },
+)
+async def declare_workspace_plan_budget(
+    payload: dict[str, Any],
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """U2 预算声明：让"可用预算"有可核验来源，而不是凭空一个数字。"""
+    from app.services.trading_workspace.budget import BUDGET_VERSION
+    from app.services.trading_workspace.publication import PlanConflict, PlanStore
+
+    horizon = str(payload.get("horizon") or "").strip()
+    market = str(payload.get("market") or "crypto").strip().lower()
+    if payload.get("total") is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "plan_budget_invalid", "message": "total 必填（十进制字符串）。"},
+        )
+    total = _plan_decimal(payload.get("total"), field="total")
+    expected_version = payload.get("budget_version")
+    if expected_version is not None and str(expected_version) != BUDGET_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "plan_budget_version_mismatch",
+                "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请按新口径重试。",
+                "current_budget_version": BUDGET_VERSION,
+            },
+        )
+    plan_store = PlanStore(_refresh_service().store)
+    await plan_store.ensure_schema()
+    try:
+        state = await plan_store.declare_budget(
+            horizon=horizon, market=market, total=total, budget_version=BUDGET_VERSION
+        )
+    except PlanConflict as exc:
+        raise HTTPException(
+            status_code=400, detail={"code": exc.code, "message": exc.message, **exc.extra}
+        ) from None
+    return _plan_budget_payload(state) or {}
+
+
+@router.post(
+    "/plans",
+    summary="保存研究计划（U2：几何冻结 + 幂等 + 预算口径校验）",
+    description=(
+        "保存研究假设计划（非实账，`execution_authority=none`）。"
+        "资格预检：instrument 身份 + 机会留存存在 + 金额为正 + 价格几何合法 + 预算版本显式。"
+        "幂等：同 idempotency_key 同 payload 重放原回执；不同 payload 409（零副作用）。"
+        "几何非法（入场区倒置/止损在入场区内/多头止损不在下方/目标不在有利侧）"
+        "一律 400 + 稳定原因码，不静默调整价位。"
+    ),
+    responses={
+        200: {"description": "计划回执（含 plan_id / 冻结条件 / 重放标记）"},
+        400: {"description": "缺参/金额非法/几何非法/费用字段未知"},
+        409: {"description": "身份缺失/机会不存在/幂等键冲突/预算口径不符"},
     },
 )
 async def create_workspace_plan(
@@ -768,18 +1819,24 @@ async def create_workspace_plan(
     user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """U2 保存：幂等键 + 资格预检。GET 内无计算，只有读与单行写。”"""
+    """U2 保存：几何校验 + 幂等键 + 资格预检 + 单行写。"""
     from sqlalchemy import text as _text
 
     from app.services.trading_workspace.budget import BUDGET_VERSION
+    from app.services.trading_workspace.publication import PlanConflict, PlanStore
+    from app.services.trading_workspace.publication import _canonical_json as _canon
+    from app.services.trading_workspace.publication import plan_decimal_text as _dec_text
+    from app.services.trading_workspace.publication import plan_payload_digest as _digest
 
-    instrument_id = str(payload.get("instrument_id") or "")
-    horizon = str(payload.get("horizon") or "daily")
-    opportunity_id = str(payload.get("opportunity_id") or "")
-    snapshot_id = str(payload.get("snapshot_id") or "")
-    idempotency_key = str(payload.get("idempotency_key") or "")
-    amount_text = str(payload.get("amount") if payload.get("amount") is not None else "")
+    instrument_id = str(payload.get("instrument_id") or "").strip()
+    horizon = str(payload.get("horizon") or "daily").strip()
+    opportunity_id = str(payload.get("opportunity_id") or "").strip()
+    snapshot_id = str(payload.get("snapshot_id") or "").strip()
+    idempotency_key = str(payload.get("idempotency_key") or "").strip()
+    market = str(payload.get("market") or "crypto").strip().lower()
+    direction = str(payload.get("direction") or "").strip().lower()
     expected_budget_version = payload.get("expected_budget_version")
+
     if not instrument_id or not opportunity_id or not snapshot_id or not idempotency_key:
         raise HTTPException(
             status_code=400,
@@ -788,57 +1845,71 @@ async def create_workspace_plan(
                 "message": "instrument_id/opportunity_id/snapshot_id/idempotency_key 必填。",
             },
         )
-    try:
-        amount = Decimal(amount_text)
-    except Exception:
+    if direction not in ("long", "short"):
+        # 几何校验按方向分支，方向缺失时不能默认按多头解释。
         raise HTTPException(
             status_code=400,
             detail={
-                "code": "plan_amount_invalid",
-                "message": "amount 必须为正数（十进制字符串）。",
+                "code": "plan_direction_required",
+                "message": _PLAN_GEOMETRY_REASONS["plan_direction_required"],
             },
-        ) from None
+        )
+    amount = _plan_decimal(payload.get("amount"), field="amount")
     if amount <= 0:
         raise HTTPException(
             status_code=400,
             detail={
                 "code": "plan_amount_invalid",
                 "message": "amount 必须为正数（十进制字符串）。",
+                "field": "amount",
             },
         )
-    store = _refresh_service().store
-    await store.ensure_schema()
-    async with store.database.session() as read_session:
-        existing = (
-            (
-                await read_session.execute(
-                    _text("SELECT * FROM tw_plan WHERE idempotency_key = :k"),
-                    {"k": idempotency_key},
-                )
-            )
-            .mappings()
-            .first()
+    entry_low = _plan_required_decimal(payload, "entry_zone_low")
+    entry_high = _plan_required_decimal(payload, "entry_zone_high")
+    stop = _plan_required_decimal(payload, "protective_stop")
+    targets = _plan_targets(payload)
+    _validate_plan_geometry(
+        direction=direction,
+        entry_low=entry_low,
+        entry_high=entry_high,
+        stop=stop,
+        targets=targets,
+    )
+    costs = _plan_costs(payload)
+    # 预算口径：显式给出且不等于当前口径 → 在写任何行之前拒绝（CE4 零副作用）。
+    if expected_budget_version is not None and str(expected_budget_version) != BUDGET_VERSION:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "plan_budget_version_mismatch",
+                "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请按新口径重算后重试。",
+                "current_budget_version": BUDGET_VERSION,
+            },
         )
-    if existing is not None:
-        # CE4/CE5：同 key 同 payload 回放原回执；不同 payload 冲突拒绝（无副作用）。
-        same = (
-            str(existing["opportunity_id"]) == opportunity_id
-            and str(existing["snapshot_id"]) == snapshot_id
-            and str(existing["instrument_id"]) == instrument_id
-            and str(existing["amount_text"]) == str(amount)
-        )
-        if not same:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "plan_idempotency_conflict",
-                    "message": "同 key 不同 payload，必须换 key 提交新意图。",
-                },
-            )
-        return {**_plan_row_to_dict(existing), "replayed": True}
-    # 资格预检：instrument 身份 + 机会留存存在（读操作）。
-    instrument = await _instrument_contract(session, "crypto", instrument_id)
-    if instrument is None:
+
+    # 幂等摘要覆盖全部冻结条件（不只是金额）：改止损但金额不变必须判为不同 payload。
+    # 金额统一走 plan_decimal_text：同值不同写法（"1000" / "1000.0"）必须哈希相同。
+    digest = _digest(
+        {
+            "instrument_id": instrument_id,
+            "market": market,
+            "horizon": horizon,
+            "opportunity_id": opportunity_id,
+            "snapshot_id": snapshot_id,
+            "direction": direction,
+            "amount": _dec_text(amount),
+            "entry_zone_low": _dec_text(entry_low),
+            "entry_zone_high": _dec_text(entry_high),
+            "protective_stop": _dec_text(stop),
+            "targets": [_dec_text(value) for value in targets],
+            "costs": costs,
+            "expected_budget_version": str(expected_budget_version or ""),
+        }
+    )
+
+    # 资格预检：instrument 身份 + 机会留存存在（读操作，不写库）。
+    instrument = await _instrument_contract(session, market, instrument_id)
+    if instrument is None and market != "traditional":
         instrument = await _instrument_contract(session, "traditional", instrument_id)
     if instrument is None:
         raise HTTPException(
@@ -848,12 +1919,16 @@ async def create_workspace_plan(
                 "message": "标的身份缺失，不能建计划。",
             },
         )
+    store = _refresh_service().store
+    plan_store = PlanStore(store)
+    await plan_store.ensure_schema()
     async with store.database.session() as read_session:
         judged = (
             (
                 await read_session.execute(
                     _text(
-                        "SELECT 1 FROM tw_judgment WHERE opportunity_id = :oid "
+                        "SELECT trigger_json, invalidation_json, targets_json, direction "
+                        "FROM tw_judgment WHERE opportunity_id = :oid "
                         "AND snapshot_id = :snap LIMIT 1"
                     ),
                     {"oid": opportunity_id, "snap": snapshot_id},
@@ -870,59 +1945,156 @@ async def create_workspace_plan(
                 "message": "机会无已发布留存，不能建计划（先等发布成功）。",
             },
         )
-    if expected_budget_version is not None and str(expected_budget_version) != BUDGET_VERSION:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "plan_budget_version_mismatch",
-                "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请按新口径重算后重试。",
-                "current_budget_version": BUDGET_VERSION,
-            },
-        )
-    import uuid as _uuid
-    from datetime import datetime as _datetime
 
-    now = _datetime.now(UTC).isoformat()
-    plan_id = f"twplan_{_uuid.uuid4().hex[:16]}"
-    async with store.database.writer_session() as write_session:
-        await write_session.execute(
-            _text(
-                "INSERT OR IGNORE INTO tw_plan (plan_id, idempotency_key, opportunity_id, "
-                "snapshot_id, instrument_id, horizon, direction, amount_text, "
-                "expected_budget_version, budget_version, status, created_at, updated_at) "
-                "VALUES (:plan_id, :key, :oid, :snap, :iid, :hz, :direction, :amount, "
-                ":expected, :budget, 'draft', :now, :now)"
-            ),
-            {
-                "plan_id": plan_id,
-                "key": idempotency_key,
+    # 几何来源如实标注（见 ``_plan_geometry_basis``）：发布体给的价位记
+    # ``published``，客户端自己填的记 ``user_assumption``。这一步不拒绝请求，
+    # 只让"这条计划的目标是我自己算的"这件事可审计、可在页面上说清楚。
+    def _frozen_json(raw: Any) -> dict[str, Any]:
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(str(raw))
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    published_trigger = _frozen_json(judged.get("trigger_json"))
+    published_invalidation = _frozen_json(judged.get("invalidation_json"))
+    published_targets_raw = judged.get("targets_json")
+    try:
+        published_targets = json.loads(str(published_targets_raw)) if published_targets_raw else []
+    except (TypeError, ValueError):
+        published_targets = []
+    if not isinstance(published_targets, list):
+        published_targets = []
+    if not published_targets:
+        single = published_trigger.get("target")
+        published_targets = [single] if single is not None else []
+    published_trigger = {**published_trigger, "direction": judged.get("direction")}
+    geometry_basis = _plan_geometry_basis(
+        direction=direction,
+        entry_low=entry_low,
+        entry_high=entry_high,
+        stop=stop,
+        targets=targets,
+        published_trigger=published_trigger,
+        published_invalidation=published_invalidation,
+        published_targets=published_targets,
+    )
+
+    try:
+        row, replayed = await plan_store.save_plan(
+            idempotency_key=idempotency_key,
+            payload_digest=digest,
+            fields={
                 "oid": opportunity_id,
                 "snap": snapshot_id,
                 "iid": instrument_id,
+                "market": market,
+                "episode": str(payload.get("episode_id") or ""),
                 "hz": horizon,
-                "direction": str(payload.get("direction") or ""),
-                "amount": str(amount),
+                "direction": direction,
+                "amount": _dec_text(amount),
+                "entry_low": _dec_text(entry_low),
+                "entry_high": _dec_text(entry_high),
+                "stop": _dec_text(stop),
+                "basis": _canon(geometry_basis),
+                # 目标/费用按规范化 Decimal 文本存：读回的字符串与保存时一致，
+                # 且不会因为 SQLite 亲和变成 float。
+                "targets": _canon([_dec_text(value) for value in targets]) if targets else None,
+                "costs": _canon(
+                    {key: _dec_text(value, field=f"costs.{key}") for key, value in costs.items()}
+                )
+                if costs
+                else None,
                 "expected": str(expected_budget_version or ""),
                 "budget": BUDGET_VERSION,
-                "now": now,
             },
         )
+    except PlanConflict as exc:
+        raise HTTPException(
+            status_code=409, detail={"code": exc.code, "message": exc.message, **exc.extra}
+        ) from None
+    return {**row, "replayed": replayed}
+
+
+@router.get(
+    "/plans",
+    summary="列出研究计划（U2：页面重载后重新发现已保存计划）",
+    description=(
+        "**只读**：不保存、不预留/释放、不建表、不加列、不写任何行。"
+        "按作用域列出研究计划摘要，最新在前（`created_at DESC, plan_id DESC`）。"
+        "作用域由 `instrument_id` + `horizon` 必选，`market` / `opportunity_id` / `status` "
+        "可选等值过滤——绝不跨标的、跨级别或（显式给出 `market` 时）跨市场返回。"
+        "表不存在或从未保存过计划时返回 `plans=[]` + `total=0`（不是 500）："
+        "前端据此渲染诚实的空态。旧库缺 U2 列时退化为旧列集合，老行带 "
+        "`geometry_frozen=false`（升级前保存、未冻结几何），绝不补 0 或猜价位。"
+    ),
+    responses={
+        200: {"description": "计划摘要列表 + 作用域内匹配总数 + 实际生效的 scope"},
+    },
+)
+async def list_workspace_plans(
+    instrument_id: str = Query(..., description="标的 id（必填；未知标的返回空列表）"),
+    horizon: str = Query(..., description="交易级别（必填；weekly/daily/h4）"),
+    opportunity_id: str | None = Query(None, description="可选：只列该机会下的计划"),
+    status: Literal["draft", "reserved", "released"] | None = Query(
+        None, description="可选：只列该状态的计划"
+    ),
+    market: str | None = Query(
+        None,
+        description=(
+            "可选：crypto / traditional。省略时不按市场过滤（同一 instrument_id 理论上"
+            "只属于一个市场；显式给出才做市场隔离）。"
+        ),
+    ),
+    limit: int = Query(20, ge=1, le=100, description="最多返回条数（1–100，默认 20）"),
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+) -> dict[str, Any]:
+    """U2 列表：让页面重载后能发现"本会话之外"已保存的计划。
+
+    语义要点（都是"不伪造"的硬约束）：
+
+    - **只读**：不调用 ``ensure_schema()``——建表/加列是保存路径的职责（AGENTS
+      §九.3 的同类约束）。表不存在 = 确实没有计划 = 空列表，不是 500。
+    - **作用域严格**：``instrument_id`` 与 ``horizon`` 是精确等值过滤；``total``
+      是**作用域内匹配总数**（不受 ``limit`` 截断），调用方据此判断是否被截断。
+    - **摘要字段来自单条 GET 的同一投影**（``PlanStore.plan_summary`` 包
+      ``plan_row_to_dict``）：同名字段逐字段相同，金额保持 Decimal 文本原文。
+    - **排序确定**：``created_at DESC, plan_id DESC``（``plan_id`` 是主键，全序），
+      重复调用结果稳定。
+    """
+    from app.services.trading_workspace.publication import PlanStore
+
+    plan_store = PlanStore(_refresh_service().store)
+    result = await plan_store.list_plans(
+        instrument_id=instrument_id,
+        horizon=horizon,
+        market=market,
+        opportunity_id=opportunity_id,
+        status=status,
+        limit=limit,
+    )
     return {
-        "plan_id": plan_id,
-        "idempotency_key": idempotency_key,
-        "opportunity_id": opportunity_id,
-        "snapshot_id": snapshot_id,
-        "status": "draft",
-        "budget_version": BUDGET_VERSION,
-        "replayed": False,
+        "plans": result["plans"],
+        "total": result["total"],
+        # 实际生效的过滤条件（回显规范化后的值，便于调用方核对作用域）。
+        "scope": {
+            "instrument_id": str(instrument_id or "").strip(),
+            "horizon": str(horizon or "").strip(),
+            "market": str(market or "").strip().lower() or None,
+            "opportunity_id": str(opportunity_id or "").strip() or None,
+            "status": str(status or "").strip().lower() or None,
+            "limit": limit,
+        },
     }
 
 
 @router.get(
     "/plans/{plan_id}",
-    summary="读回研究计划",
+    summary="读回研究计划（冻结条件原样返回）",
     responses={
-        200: {"description": "计划原文（保存时条件与规则版本）"},
+        200: {"description": "计划原文：入场区/保护止损/目标/费用/预算口径"},
         404: {"description": "计划不存在"},
     },
 )
@@ -930,108 +2102,95 @@ async def read_workspace_plan(
     plan_id: str,
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> dict[str, Any]:
-    """U2 读回：原条件与规则版本不变。"""
-    from sqlalchemy import text as _text
+    """U2 读回：冻结条件与规则版本不变（不是重新计算出来的近似值）。"""
+    from app.services.trading_workspace.publication import PlanStore
 
-    store = _refresh_service().store
-    await store.ensure_schema()
-    async with store.database.session() as read_session:
-        row = (
-            (
-                await read_session.execute(
-                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
-                )
-            )
-            .mappings()
-            .first()
-        )
+    plan_store = PlanStore(_refresh_service().store)
+    row = await plan_store.read_plan(plan_id)
     if row is None:
         raise HTTPException(
             status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
         )
-    return _plan_row_to_dict(row)
+    return row
 
 
 @router.post(
     "/plans/{plan_id}/reserve",
-    summary="预留计划预算（U2：版本并发校验）",
+    summary="预留计划预算（U2：版本并发校验 + 幂等）",
     description=(
-        "CE4：expected_budget_version 与当前口径不一致 → 无副作用拒绝；"
-        "有活动预留时切换配置仍按现有合同阻断（此处为状态机冲突拒绝）。"
+        "draft → reserved，并追加一条 append-only 预留事实（风险额/保证金各自 Decimal）。"
+        "预算口径不符或额度不足 → 零副作用拒绝。重复预留 → 重放原行，不双扣。"
+        "可选 body: {expected_budget_version, risk_amount, margin_amount}；"
+        "缺省时风险额与保证金均取计划金额（研究口径，响应里 budget_after 可核验）。"
     ),
     responses={
-        200: {"description": "预留成功（状态 reserved）"},
+        200: {"description": "预留成功或幂等重放（含 budget_after）"},
         404: {"description": "计划不存在"},
-        409: {"description": "版本不匹配/状态冲突"},
+        409: {"description": "版本不匹配/状态冲突/预算未声明/额度不足"},
     },
 )
 async def reserve_workspace_plan(
     plan_id: str,
-    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+    payload: dict[str, Any] | None = None,
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> dict[str, Any]:
-    """U2 预留：预算版本并发校验 + 状态机推进（draft→reserved）。"""
-    from datetime import datetime as _datetime
+    """U2 预留：预算版本并发校验 + 状态机推进 + 预算事实追加。"""
+    from app.services.trading_workspace.publication import (
+        PlanBudgetExhausted,
+        PlanConflict,
+        PlanStore,
+    )
 
-    from sqlalchemy import text as _text
+    body = payload if isinstance(payload, dict) else {}
+    plan_store = PlanStore(_refresh_service().store)
+    await plan_store.ensure_schema()
 
-    from app.services.trading_workspace.budget import BUDGET_VERSION
-
-    store = _refresh_service().store
-    await store.ensure_schema()
-    now = _datetime.now(UTC).isoformat()
-    async with store.database.writer_session() as session:
-        row = (
-            (
-                await session.execute(
-                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
-                )
-            )
-            .mappings()
-            .first()
+    row = await plan_store.read_plan(plan_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
         )
-        if row is None:
-            raise HTTPException(
-                status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
-            )
-        if str(row["status"]) != "draft":
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "plan_state_conflict",
-                    "message": f"计划已是 {row['status']}，不能重复预留。",
-                },
-            )
-        if str(row["budget_version"]) != BUDGET_VERSION:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "plan_budget_version_mismatch",
-                    "message": f"预算口径已更新（当前 {BUDGET_VERSION}），请重建计划。",
-                    "current_budget_version": BUDGET_VERSION,
-                },
-            )
-        await session.execute(
-            _text(
-                "UPDATE tw_plan SET status = 'reserved', budget_version = :bv, "
-                "updated_at = :now WHERE plan_id = :pid AND status = 'draft'"
-            ),
-            {"bv": BUDGET_VERSION, "now": now, "pid": plan_id},
+    # 预留额度：显式入参优先；缺省按计划金额（研究口径，账面可核验）。
+    risk_amount = body.get("risk_amount")
+    margin_amount = body.get("margin_amount")
+    if risk_amount is None:
+        risk_amount = row.get("amount")
+    if margin_amount is None:
+        margin_amount = row.get("amount")
+    try:
+        result = await plan_store.reserve_plan(
+            plan_id=plan_id,
+            expected_budget_version=body.get("expected_budget_version"),
+            risk_amount=risk_amount,
+            margin_amount=margin_amount,
         )
-    row = dict(row)
-    row["status"] = "reserved"
-    row["budget_version"] = BUDGET_VERSION
-    row["updated_at"] = now
-    return _plan_row_to_dict(row)
+    except PlanBudgetExhausted as exc:
+        raise HTTPException(
+            status_code=409, detail={"code": exc.code, "message": exc.message, **exc.extra}
+        ) from None
+    except PlanConflict as exc:
+        status_code = 404 if exc.code == "plan_not_found" else 409
+        raise HTTPException(
+            status_code=status_code, detail={"code": exc.code, "message": exc.message, **exc.extra}
+        ) from None
+    budget = await plan_store.read_budget(
+        horizon=str(result["horizon"]), market=str(result.get("market") or "crypto")
+    )
+    return {**result, "budget_after": _plan_budget_payload(budget)}
 
 
 @router.post(
     "/plans/{plan_id}/release",
-    summary="释放计划预留（U2：重放语义）",
-    description="释放只推进状态机（reserved→released），不改写历史行；重复释放返回原状态。",
+    summary="释放计划预留（U2：幂等 + 精确退还）",
+    description=(
+        "reserved → released，并追加一条 append-only 释放事实；退还金额精确等于该计划"
+        "已记的预留事实（不是重新计算、不取入参）。重复释放 → 重放原行，不双退。"
+        "draft（从未预留）→ 409，不产生无来源的退还。"
+    ),
     responses={
-        200: {"description": "释放成功/已释放（幂等）"},
+        200: {"description": "释放成功或已释放（幂等，含 budget_after）"},
         404: {"description": "计划不存在"},
-        409: {"description": "未预留不能释放"},
+        409: {"description": "未预留不能释放/状态不一致"},
     },
 )
 async def release_workspace_plan(
@@ -1039,42 +2198,21 @@ async def release_workspace_plan(
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
 ) -> dict[str, Any]:
     """U2 释放：幂等（已 released 返回原行），不虚构成交盈亏。"""
-    from datetime import datetime as _datetime
+    from app.services.trading_workspace.publication import PlanConflict, PlanStore
 
-    from sqlalchemy import text as _text
-
-    store = _refresh_service().store
-    await store.ensure_schema()
-    now = _datetime.now(UTC).isoformat()
-    async with store.database.writer_session() as session:
-        row = (
-            (
-                await session.execute(
-                    _text("SELECT * FROM tw_plan WHERE plan_id = :pid"), {"pid": plan_id}
-                )
-            )
-            .mappings()
-            .first()
-        )
-        if row is None:
-            raise HTTPException(
-                status_code=404, detail={"code": "plan_not_found", "message": f"无计划 {plan_id}"}
-            )
-        if str(row["status"]) == "released":
-            return {**_plan_row_to_dict(row), "replayed": True}
-        if str(row["status"]) != "reserved":
-            raise HTTPException(
-                status_code=409,
-                detail={"code": "plan_state_conflict", "message": "未预留的计划不能释放。"},
-            )
-        await session.execute(
-            _text("UPDATE tw_plan SET status = 'released', updated_at = :now WHERE plan_id = :pid"),
-            {"now": now, "pid": plan_id},
-        )
-    row = dict(row)
-    row["status"] = "released"
-    row["updated_at"] = now
-    return {**_plan_row_to_dict(row), "replayed": False}
+    plan_store = PlanStore(_refresh_service().store)
+    await plan_store.ensure_schema()
+    try:
+        result = await plan_store.release_plan(plan_id=plan_id)
+    except PlanConflict as exc:
+        status_code = 404 if exc.code == "plan_not_found" else 409
+        raise HTTPException(
+            status_code=status_code, detail={"code": exc.code, "message": exc.message, **exc.extra}
+        ) from None
+    budget = await plan_store.read_budget(
+        horizon=str(result["horizon"]), market=str(result.get("market") or "crypto")
+    )
+    return {**result, "budget_after": _plan_budget_payload(budget)}
 
 
 @router.get(
@@ -1088,7 +2226,14 @@ async def release_workspace_plan(
     },
 )
 async def read_workspace_versions(
-    instrument_id: str = Query("btc-usdt-perp"),
+    market: str = Query("crypto", description="crypto / traditional"),
+    instrument_id: str | None = Query(
+        None,
+        description=(
+            "标的 id；省略时按 market 取默认值（crypto=btc-usdt-perp，"
+            "traditional=xaut-usdt）。不能全站共用 crypto 默认值。"
+        ),
+    ),
     _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -1111,7 +2256,18 @@ async def read_workspace_versions(
     ``structure_source`` 是**真实值**（``swing_bridge`` / ``unconfirmed``），来自
     ``history_assembly.history_capability``——它只做能力探测，不装配、不计算、不写库。
     """
-    instrument = await _instrument_contract(session, "crypto", instrument_id)
+    market_key = (market or "crypto").strip().lower()
+    if market_key not in _DEFAULT_INSTRUMENT_BY_MARKET:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "market_unsupported",
+                "message": f"market 必须是 crypto 或 traditional，收到 {market!r}。",
+            },
+        )
+    resolved_instrument = (instrument_id or "").strip() or _DEFAULT_INSTRUMENT_BY_MARKET[market_key]
+
+    instrument = await _instrument_contract(session, "crypto", resolved_instrument)
     crypto_reason: str | None = None
     structure_source = "unconfirmed"
     structure_reason: str | None = None
@@ -1119,9 +2275,13 @@ async def read_workspace_versions(
     if instrument is None:
         crypto_reason = "instrument_identity_incomplete"
     else:
-        candles = await _load_candles(session, instrument_id, "1d", 1)
+        candles = await _load_candles(session, resolved_instrument, "1d", 1)
         if not candles:
-            crypto_reason = "no_closed_candles"
+            # A mapped provider can recover a cold archive through a tracked job.
+            # Blocking this request in /versions makes that recovery unreachable.
+            if instrument.venue.lower() not in {"gateio", "gate", "gateiofutures"}:
+                crypto_reason = "no_closed_candles"
+            structure_reason = "no_closed_candles"
         else:
             sample = candles[0]
             source = (
@@ -1141,14 +2301,14 @@ async def read_workspace_versions(
     crypto_ready = crypto_reason is None
     # traditional 首批门禁（C71）：白名单 + OKX venue + 目录身份 + 库里有已闭合行情。
     traditional_reason: str | None = None
-    if instrument_id.lower() not in _TRADITIONAL_FIRST_BATCH:
+    if resolved_instrument.lower() not in _TRADITIONAL_FIRST_BATCH:
         traditional_reason = "traditional_instrument_not_onboarded"
     else:
-        trad_instrument = await _instrument_contract(session, "traditional", instrument_id)
+        trad_instrument = await _instrument_contract(session, "traditional", resolved_instrument)
         if trad_instrument is None or (trad_instrument.venue or "").lower() != "okx":
             traditional_reason = "traditional_instrument_not_onboarded"
         else:
-            trad_candles = await _load_candles(session, instrument_id, "1d", 1)
+            trad_candles = await _load_candles(session, resolved_instrument, "1d", 1)
             if not trad_candles:
                 traditional_reason = "no_closed_candles"
     traditional_ready = traditional_reason is None
@@ -1158,6 +2318,13 @@ async def read_workspace_versions(
         "features": FORMULA_VERSION,
         "projection": PROJECTION_VERSION,
         "history_assembly": HISTORY_ASSEMBLY_VERSION,
+        "market": market_key,
+        "instrument_id": resolved_instrument,
+        # 前端在选择前就能列出该市场可选标的，不必先吃 409 才知道有哪些。
+        "instruments": {
+            "crypto": [_DEFAULT_INSTRUMENT_BY_MARKET["crypto"]],
+            "traditional": sorted(_TRADITIONAL_FIRST_BATCH),
+        },
         "capabilities": {
             "crypto": {
                 "weekly": crypto_ready,
@@ -1261,7 +2428,12 @@ async def _load_context_inputs(
 async def read_workspace_context(
     market: str = Query("crypto"),
     horizon: str = Query("daily"),
-    instrument_id: str = Query("btc-usdt-perp"),
+    instrument_id: str | None = Query(
+        None,
+        description=(
+            "标的 id；省略时按 market 取默认值（crypto=btc-usdt-perp，traditional=xaut-usdt）。"
+        ),
+    ),
     as_of: str | None = Query(None, description="ISO8601（带时区）；省略则用请求墙钟"),
     include_full_timeline: bool = Query(
         False, description="True 时下发窗口内全部事件与更多媒体参考（摘要仍 ≤3）"
@@ -1290,6 +2462,9 @@ async def read_workspace_context(
     4. **无数据 ⇒ ``availability="missing"`` + 原因**，不返回空成功也不返回 0。
     """
     profile, interval = _profile_for(market, horizon)
+    instrument_id = (instrument_id or "").strip() or _DEFAULT_INSTRUMENT_BY_MARKET.get(
+        market, _DEFAULT_INSTRUMENT_BY_MARKET["crypto"]
+    )
     instrument = await _instrument_contract(session, market, instrument_id)
     if instrument is None:
         raise HTTPException(

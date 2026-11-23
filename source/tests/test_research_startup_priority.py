@@ -113,6 +113,9 @@ async def test_light_cold_start_research_jobs_share_visible_dedupe_without_legac
             "precompute",
             "market_events_feed",
             "market_event_translation",
+            # J1 (C67)：判断后台追踪必须在默认 desktop_light 下运行，
+            # 否则"关掉页面就不再追踪"的合同要求无法满足。
+            "trading_judgment_tracker",
         }
         series = [call.args[0] for call in workbench.refresh.call_args_list]
         assert len(series) == len({s.key for s in series}) == 8

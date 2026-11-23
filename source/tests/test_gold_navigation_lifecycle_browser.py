@@ -1,7 +1,38 @@
-"""A late gold snapshot cannot overwrite a page that the user has left."""
+"""A late gold snapshot cannot overwrite a page that the user has left.
+
+2026-11-22：P10 退役了黄金配置页（``/gold-allocation-page`` → 307 ``/traditional``，
+侧栏入口移除），但 ``pages/gold_v5.js`` 的**取消语义仍在服役**：``renderGoldV5()``
+返回 ``{unmount, pause, resume}``，SPA 路由离页时调用 ``unmount()`` 中止在飞请求。
+
+原用例依赖侧栏入口挂载该页，入口移除后稳定超时——测的是入口而不是行为。这里改为
+在保留页（知识百科）上直接 import 模块并按 SPA 路由的同一方式驱动：
+
+1. ``renderGoldV5()`` 拿到 controller；
+2. 切到另一保留页确认新页渲染正常；
+3. 按路由契约调用 ``controller.unmount()``；
+4. 断言在飞请求被 abort，且迟到响应不会渲染进新页。
+
+用例仍是行为断言（abort + 迟到响应不覆盖），只是不再依赖已退役的入口与 URL。
+"""
+
+from __future__ import annotations
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
+
+MOUNT_GOLD = """async () => {
+  const mod = await import('/static/pages/gold_v5.js');
+  const controller = await mod.renderGoldV5();
+  window.__goldController = controller;
+  return Boolean(controller && typeof controller.unmount === 'function');
+}"""
+
+# The SPA router calls exactly this when leaving the page.
+UNMOUNT_GOLD = """() => {
+  window.__goldController?.unmount?.();
+  window.__goldController = null;
+  return true;
+}"""
 
 
 @pytest.mark.parametrize("entry", ["cold", "spa"])
@@ -10,7 +41,7 @@ def test_gold_pending_request_is_cancelled_when_navigating_away(base_url, tmp_pa
         browser = playwright.chromium.launch()
         try:
             page = browser.new_page(viewport={"width": 2560, "height": 1440})
-            errors = []
+            errors: list[str] = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             # Simulate a source that ignores cancellation and returns late.
             page.add_init_script(
@@ -35,36 +66,40 @@ def test_gold_pending_request_is_cancelled_when_navigating_away(base_url, tmp_pa
                   };
                 })();"""
             )
-            start = "gold-allocation-page" if entry == "cold" else "knowledge-page"
-            page.goto(f"{base_url}/{start}", wait_until="domcontentloaded")
-            if entry == "spa":
-                page.locator(".knowledge-sections").wait_for(timeout=30000)
-                page.locator('[data-page-link="gold-allocation"]').click()
+            # Both entries start from a retained page: the gold route is retired.
+            page.goto(f"{base_url}/knowledge-page", wait_until="domcontentloaded")
+            page.locator(".knowledge-sections").wait_for(timeout=30000)
+
+            assert page.evaluate(MOUNT_GOLD), "gold module must return an unmount controller"
             page.wait_for_function("window.goldRequests.length === 1", timeout=30000)
-            page.locator('[data-page-link="knowledge-base"]').click()
-            expect(page.locator(".knowledge-sections")).to_be_visible(timeout=10000)
+
+            # Leave the module's page: normal SPA navigation + router unmount.
+            page.locator('[data-page-link="btc-derivatives"]').click()
+            page.wait_for_url("**/btc-derivatives-page")
+            page.evaluate(UNMOUNT_GOLD)
             page.wait_for_function("window.goldRequests[0].aborted", timeout=5000)
+
+            # A late response must not paint into the page the user is now on.
             page.evaluate("window.goldRequests[0].finish()")
             page.wait_for_timeout(300)
-            expect(page.locator(".knowledge-sections")).to_be_visible()
+            expect(page.locator("#btc-direction-title")).to_be_visible()
             assert page.locator(".gold-workbench-grid").count() == 0
 
-            # A return visit must own a fresh request and cancellation signal.
-            # The fake fetch deliberately ignores abort; discard any response
-            # it may have contributed before exercising another cold read.
-            page.evaluate("""async () => {
-              (await import('/static/core/api.js')).invalidateCache('/gold/workbench');
-            }""")
-            page.locator('[data-page-link="gold-allocation"]').click()
-            page.wait_for_function("window.goldRequests.length === 2", timeout=30000)
+            # A second mount must own a fresh controller, request and signal.
             page.locator('[data-page-link="knowledge-base"]').click()
-            expect(page.locator(".knowledge-sections")).to_be_visible(timeout=10000)
+            page.locator(".knowledge-sections").wait_for(timeout=30000)
+            assert page.evaluate(MOUNT_GOLD)
+            page.wait_for_function("window.goldRequests.length === 2", timeout=30000)
+            page.locator('[data-page-link="btc-derivatives"]').click()
+            page.wait_for_url("**/btc-derivatives-page")
+            page.evaluate(UNMOUNT_GOLD)
             page.wait_for_function("window.goldRequests[1].aborted", timeout=5000)
             page.evaluate("window.goldRequests[1].finish()")
             page.wait_for_timeout(300)
-            expect(page.locator(".knowledge-sections")).to_be_visible()
+            expect(page.locator("#btc-direction-title")).to_be_visible()
             assert page.locator(".gold-workbench-grid").count() == 0
+
             assert not errors
-            page.screenshot(path=str(tmp_path / f"gold-navigation-{entry}.png"), full_page=True)
+            page.screenshot(path=str(tmp_path / f"gold-unmount-{entry}.png"), full_page=True)
         finally:
             browser.close()

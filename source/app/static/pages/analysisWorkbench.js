@@ -108,7 +108,14 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
     chartConfig(key, config) {
       const signature = JSON.stringify(config.data);
       if (chartSnapshots.get(key) === signature) return null;
-      if (chartSnapshots.has(key)) config.options = { ...config.options, animation: false };
+      // 图表动画只在**首次绘制**关闭（2026-11-22 性能审查）。
+      //
+      // 这里原本是反的：``if (chartSnapshots.has(key))`` 才关动画，即首屏开动画、
+      // 后续刷新关。实测首屏因此产生一个 **1381ms 的长任务**（Chart.js 默认
+      // 1000ms 动画 + 6 张图 3600 点逐帧重绘）；同一页面第二轮起只有 62ms。
+      // 首屏恰恰是最需要快的时候，所以改为：首屏不animate，之后的刷新也不animate
+      // ——数据变化时瞬时更新，不给"看起来在动"付主线程代价。
+      config.options = { ...config.options, animation: false };
       chartSnapshots.set(key, signature);
       return config;
     },

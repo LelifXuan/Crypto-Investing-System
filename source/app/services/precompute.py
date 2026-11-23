@@ -892,6 +892,7 @@ class PrecomputeService:
         alert_inputs: PreparedCandleRefresh | None = None,
         structure_inputs: PreparedCandleRefresh | None = None,
         unified_payload: dict[str, Any] | None = None,
+        macro_overview: Any | None = None,
     ) -> None:
         if task.page_type == "analysis" and task.instrument_id and task.timeframe:
             service = AnalysisBundleService(repository)
@@ -1081,7 +1082,9 @@ class PrecomputeService:
             from app.services.macro_overview import MacroOverviewService
 
             overview_started = time.perf_counter()
-            overview = await MacroOverviewService(repository).build_overview(now=now)
+            overview = macro_overview
+            if overview is None:
+                overview = await MacroOverviewService(repository).build_overview(now=now)
             overview_payload = overview.model_dump(mode="json")
             await repository.upsert_page_snapshot_cache(
                 cache_key=macro_overview_cache_key(),

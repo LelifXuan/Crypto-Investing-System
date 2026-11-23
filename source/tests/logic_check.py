@@ -103,11 +103,9 @@ with sync_playwright() as p:
     ctx.close()
 
     print("\n=== CHECK 2: governance ledger items rendered ===")
+    # P10 退役：gold/ETF/monitoring 独立页已 307，其治理页脚不再单独存在。
     FOOTER_PAGES = {
-        "gold-allocation": ("/gold-allocation-page", ".governance-ledger--gold"),
-        "ashare-etf": ("/ashare-etf-page", ".governance-ledger--ashare_etf"),
         "btc-derivatives": ("/btc-derivatives-page", ".governance-ledger--btc"),
-        "monitoring-overview": ("/monitoring-page", ".governance-ledger--monitoring"),
     }
     for name, (route, sel) in FOOTER_PAGES.items():
         ctx = browser.new_context(viewport=VIEWPORT)

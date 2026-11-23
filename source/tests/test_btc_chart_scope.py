@@ -110,3 +110,24 @@ def test_strike_projection_keeps_edges_and_does_not_modify_other_charts():
       assert.equal(JSON.stringify(chart),original);
     """
     subprocess.run(["node", "--input-type=module", "-e", script], check=True)
+
+
+def test_option_history_trims_empty_edges_but_preserves_interior_gaps_and_raw_clocks():
+    module = (Path(__file__).parents[1] / "app/static/pages/btcChartScope.js").as_uri()
+    script = f"""
+      import assert from 'node:assert/strict';
+      import {{projectBtcChart,historyCoverage}} from {module!r};
+      const chart={{labels:['2026-06-07','2026-11-17','2026-11-18','2026-11-19','2026-11-20'],
+        datasets:[{{data:[null,0,null,'0.031',null],observed_at:['a','b','c','d','e']}}],metadata:{{}}}};
+      const before=JSON.stringify(chart);
+      const value=projectBtcChart(chart,{{window:'all',asOf:'2026-11-20',trimEmptyEdges:true}});
+      assert.deepEqual(value.labels,['2026-11-17','2026-11-18','2026-11-19']);
+      assert.deepEqual(value.datasets[0].data,[0,null,'0.031']);
+      assert.deepEqual(value.datasets[0].observed_at,['b','c','d']);
+      assert.equal(historyCoverage(value,'2026-11-20').points,2);
+      assert.equal(JSON.stringify(chart),before);
+      assert.equal(projectBtcChart(chart,{{window:'all',asOf:'2026-11-20'}}).labels.length,5);
+      const missing={{...chart,datasets:[{{data:[null,'',false,undefined,null]}}]}};
+      assert.deepEqual(projectBtcChart(missing,{{trimEmptyEdges:true}}).labels,[]);
+    """
+    subprocess.run(["node", "--input-type=module", "-e", script], check=True)

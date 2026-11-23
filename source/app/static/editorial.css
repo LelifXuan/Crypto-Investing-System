@@ -3667,7 +3667,23 @@ body[data-page="btc-derivatives"] .btc-risk-group .btc-chart-card {
   box-shadow: none;
   border-color: var(--border-light);
 }
+body[data-page="btc-derivatives"] #page-root .btc-chart-card:is(.is-empty, .is-snapshot, .is-short-history) {
+  align-self: start;
+  min-height: 0;
+  height: auto;
+}
+body[data-page="btc-derivatives"] .btc-chart-card .btc-chart-wrap { min-height: 0; }
+body[data-page="btc-derivatives"] .btc-chart-card.is-short-history .btc-chart-wrap { height: 230px; }
+body[data-page="btc-derivatives"] .btc-chart-card.is-empty .btc-chart-wrap { height: auto; min-height: 0; }
+body[data-page="btc-derivatives"] .btc-chart-card.is-empty .btc-chart-empty { position: static; padding: 12px; }
+body[data-page="btc-derivatives"] .btc-current-key-levels { margin-top: 12px; }
+body[data-page="btc-derivatives"] #page-root .btc-chart-card:is(.is-snapshot, .is-short-history) { padding: 16px 20px; }
+body[data-page="btc-derivatives"] #page-root .btc-chart-card:is(.is-snapshot, .is-short-history) .btc-chart-head h2 { font-size: 20px; }
+body[data-page="btc-derivatives"] .btc-chart-card.is-snapshot .btc-table :is(th, td) { padding: 8px 12px; }
 body[data-page="btc-derivatives"] .btc-chart-head-actions { align-items: center; }
+body[data-page="btc-derivatives"] #page-root .btc-leverage-unavailable { padding: 16px 20px; align-self: start; }
+body[data-page="btc-derivatives"] .btc-leverage-unavailable :is(h3, p) { margin: 0; }
+body[data-page="btc-derivatives"] .btc-leverage-unavailable p { margin-top: 6px; color: var(--text-secondary); }
 
 body[data-page="btc-derivatives"] .btc-cockpit-header > .btc-chart-toolbar label {
   gap: 5px;
@@ -5263,35 +5279,33 @@ body[data-page="btc-derivatives"] .btc-direction-overview {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 16px 24px;
-  padding: 20px 24px;
+  gap: 8px 16px;
+  padding: 10px 16px;
 }
 .btc-direction-header .eyebrow { margin: 0 0 10px; }
-.btc-direction-main { min-width: 0; }
+.btc-direction-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
 .btc-direction-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 20px; }
-.btc-direction-verdict h2 { margin: 0; font-size: 28px; line-height: 1.3; text-wrap: balance; }
+body[data-page="btc-derivatives"] #page-root .btc-direction-verdict h2 { margin: 0; font-size: 20px; line-height: 1.3; text-wrap: balance; }
 .btc-direction-verdict > span { color: var(--text-secondary); font-size: 14px; }
 .btc-direction-overview[data-direction="bullish"] .btc-direction-verdict h2 { color: var(--bullish); }
 .btc-direction-overview[data-direction="bearish"] .btc-direction-verdict h2 { color: var(--bearish); }
-.btc-direction-scope { margin: 8px 0 0; color: var(--text-tertiary); font-size: 12px; }
+.btc-direction-scope { margin: 0; color: var(--text-tertiary); font-size: 12px; }
 .btc-direction-actions { display: grid; justify-items: end; gap: 8px; }
 .btc-direction-actions small { color: var(--text-tertiary); font-size: 12px; }
 .btc-direction-axes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--border); }
-.btc-direction-axis { min-width: 0; padding: 16px 24px; border-right: 1px solid var(--border); }
+.btc-direction-axis { min-width: 0; padding: 8px 16px; border-right: 1px solid var(--border); }
 .btc-direction-axis:last-child { border-right: 0; }
-.btc-direction-axis h3 { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
-.btc-direction-axis p { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.65; overflow-wrap: anywhere; }
+.btc-direction-axis h3 { margin: 0 0 4px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.btc-direction-axis p { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
 .btc-direction-axis[data-available="false"] p { font-weight: 400; color: var(--text-tertiary); }
-.btc-direction-notes { display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 12px 24px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
+body[data-page="btc-derivatives"] .btc-direction-axis .btc-price-oi-readings { margin-top: 0; }
+body[data-page="btc-derivatives"] .btc-direction-axis .btc-price-oi-readings dl { margin: 4px 0; }
+.btc-direction-notes { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 6px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
 .btc-direction-notes b { margin-right: 8px; font-weight: 500; color: var(--text-primary); }
-.btc-direction-conditions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; padding: 12px 24px; border-top: 1px solid var(--border); }
-.btc-direction-conditions p { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 0; font-size: 12px; line-height: 1.7; color: var(--text-secondary); }
-.btc-direction-conditions b { color: var(--text-primary); font-weight: 600; }
 @media (max-width: 1500px) {
   .btc-direction-axes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .btc-direction-axis:nth-child(2) { border-right: 0; }
   .btc-direction-axis:nth-child(n+3) { border-top: 1px solid var(--border); }
-  .btc-direction-conditions { grid-template-columns: minmax(0, 1fr); }
 }
 body[data-page="btc-derivatives"] .btc-workbench-chart .btc-chart-section { height: 100%; }
 body[data-page="btc-derivatives"] .btc-workbench-chart .btc-dashboard-grid { height: calc(100% - 54px); }

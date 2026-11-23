@@ -127,6 +127,7 @@ def annotate_history_chart(chart, rows):
         "BTC 价格": ("BTC 标记价" if binance else "BTC 价格", "spot_price"),
         "聚合 OI": ("Binance OI" if binance else "持仓金额", "aggregate_oi_usd"),
         "Funding Z": ("日均结算费率 Z", None),
+        "Funding Rate": ("日均结算费率", None),
     }
     for dataset in chart["datasets"]:
         label, field = labels[dataset["label"]]

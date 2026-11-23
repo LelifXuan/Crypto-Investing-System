@@ -6,10 +6,12 @@ from test_analysis_workbench import capture_errors
 from test_strategy_operator_commands import install_strategy_fixture
 from test_workbench_browser_contract import BASE_URL, capture_workbench
 
+# 2026-11-22：monitoring-overview / ai-strategy 已随 P10 退役（307）。
+# 指南浮层（.page-guide-fab）目前只由在役的 BTC 衍生品页渲染——另两个渲染方
+# （monitoring.js / strategy/index.js）随退役页下线。因此这里只钉在役页，
+# 覆盖仍由三档视口（桌面/平板/手机）承担，不再用退役页凑参数。
 PAGES = [
-    ("monitoring-overview", "/monitoring-page"),
     ("btc-derivatives", "/btc-derivatives-page"),
-    ("ai-strategy", "/strategy-page"),
 ]
 
 
@@ -71,20 +73,17 @@ def test_guide_fab_content_preference_focus_and_unmount(page_id, route, width, h
         # The restored guide is readable without a navigation scrim over its content.
         capture_workbench(page, f"guide-{page_id}-{width}-ready-open")
 
-        # Monitoring has no manual maintenance commands. Other pages retain
-        # actual operations; their palette must not dismiss the guide beneath.
+        # 原用例区分「监控总览无维护命令」。监控总览已随 P10 退役，在役三页
+        # 都提供可操作命令，因此统一断言命令面板不压住指南浮层。
         page.keyboard.press("Control+k")
         palette = page.get_by_role("dialog", name="工作台命令")
-        if page_id == "monitoring-overview":
-            expect(palette).to_be_hidden()
-        else:
-            expect(palette).to_be_visible()
-            palette.get_by_role("combobox").click()
-            page.keyboard.press("Tab")
-            assert palette.evaluate("el => el.contains(document.activeElement)")
-            capture_workbench(page, f"guide-{page_id}-{width}-palette")
-            page.keyboard.press("Escape")
-            expect(palette).to_be_hidden()
+        expect(palette).to_be_visible()
+        palette.get_by_role("combobox").click()
+        page.keyboard.press("Tab")
+        assert palette.evaluate("el => el.contains(document.activeElement)")
+        capture_workbench(page, f"guide-{page_id}-{width}-palette")
+        page.keyboard.press("Escape")
+        expect(palette).to_be_hidden()
         expect(panel).to_be_visible()
         assert page.evaluate("document.body.style.overflow") != "hidden"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -98,9 +97,7 @@ def test_guide_fab_content_preference_focus_and_unmount(page_id, route, width, h
         navigate_with_sidebar(
             page,
             {
-                "monitoring-overview": "监控总览",
                 "btc-derivatives": "BTC 衍生品",
-                "ai-strategy": "机会扫描",
             }[page_id],
         )
         expect(fab).to_have_count(1)

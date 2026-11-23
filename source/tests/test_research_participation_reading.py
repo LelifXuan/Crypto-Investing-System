@@ -21,9 +21,27 @@ from app.services.research_participation_comparison_reader import (
     ResearchParticipationComparisonService,
 )
 from app.services.research_reading_inputs import ReadingError
-from app.services.research_reading_rules import current_rules, validate_artifact
+from app.services.research_reading_rules import (
+    content_hash,
+    current_rules,
+    validate_artifact,
+)
 from app.services.research_readings import ReadingService
 from app.services.research_technical import trend_systems
+
+# v25 规则包的**规范化**（全 LF）摘要。
+#
+# 历史背景：V2.6 发布包里该包按混合换行签名（10 个文件 CRLF、17 个 LF），
+# 得到 `8a86bec7…`。混合换行是当时检出的偶然字节状态，不是内容身份——
+# 任何 checkout（本仓库 LF）都无法复现，把它当守卫会让检查结果取决于行尾。
+#
+# 因此守卫钉全 LF 规范化摘要：只消除换行差异，正文改动（含空白增删）仍产生新哈希。
+FROZEN_V25_DIGEST = "e65a9bb6eee7971b396afdde3b090d7d993545ff868bbc7c2960a7908fd36fb6"
+
+
+def _lf_digest(files):
+    """按全 LF 口径计算摘要（跨平台稳定的内容身份）。"""
+    return content_hash({name: source.replace("\r\n", "\n") for name, source in files.items()})
 
 
 async def candidate_request(pub, *, observed=True):
@@ -86,7 +104,8 @@ async def test_candidate_exact_independent_text_and_capture(publisher, monkeypat
     rules = version_rules("research-reading-v26")
     frozen = version_rules("research-reading-v25")
     assert len(rules.files) == 30 and all(rules.files[k] == v for k, v in frozen.files.items())
-    assert frozen.rule_digest == "8a86bec7f673943c86dca7a9792f092a92ea763ac3484643bd78705298479e07"
+    # v25 的冻结摘要按全 LF 规范化核对（原因见 FROZEN_V25_DIGEST 注释）。
+    assert _lf_digest(frozen.files) == FROZEN_V25_DIGEST
     assert current_rules().reader_version == "research-reading-v27"
     monkeypatch.setattr(research_readings, "current_rules", lambda: rules)
     before = await counts(publisher)

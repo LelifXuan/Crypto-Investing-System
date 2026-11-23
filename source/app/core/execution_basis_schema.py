@@ -1,6 +1,5 @@
 """Explicit additive basis migration; the prior ledger stays unchanged."""
 
-import hashlib
 import json
 import sqlite3
 import time
@@ -9,6 +8,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from app.core import execution_schema, sqlite_migrations
+from app.core.migration_hash import matches
 
 VERSION = "execution-basis-20261025-v1"
 RESOURCE_SHA256 = "adbca12cf30ee1ef4611cba8f8d68f03a26a9cc4f09c5cae21eeb462365deff2"
@@ -18,7 +18,9 @@ JOURNAL = "execution_basis_schema_migrations"
 
 def resource():
     raw = RESOURCE.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != RESOURCE_SHA256:
+    # 换行口径规范化后比对：同批资源分别按 CRLF / LF 签名，而检出一律是 LF。
+    # 只统一换行，内容改动仍会被拒绝（见 app/core/migration_resource_checksum.py）。
+    if not matches(raw, RESOURCE_SHA256):
         raise ValueError("basis_migration_resource_checksum_mismatch")
     result = json.loads(raw)
     if not isinstance(result, dict) or any(

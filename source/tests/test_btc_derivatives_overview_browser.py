@@ -130,6 +130,11 @@ def test_overview_distinguishes_all_directions_partial_and_stale_without_changin
             expect(overview).to_have_attribute("data-direction", direction)
             expect(overview.locator("h2")).to_have_text(label)
             expect(overview.locator(".btc-direction-axis")).to_have_count(4)
+            assert overview.locator(".btc-direction-conditions").count() == 0
+            assert (
+                "转多关注" not in overview.inner_text() and "转空关注" not in overview.inner_text()
+            )
+            assert overview.bounding_box()["height"] < 190
             assert page.locator("#btc-refresh").count() == 0
             assert (
                 overview.bounding_box()["y"]
@@ -167,8 +172,9 @@ def test_overview_refresh_and_spa_keep_no_refresh_control_and_update_direction()
         expect(page.locator("#btc-direction-title")).to_have_text("偏多")
         assert state.get("refreshes", 0) == 0 and page.locator("#btc-refresh").count() == 0
         finite_chart(page)
-        page.locator('[data-page-link="monitoring-overview"]').first.click()
-        expect(page.locator(".macro-home-groups")).to_be_visible()
+        page.locator('[data-shell-action="toggle-tools"]').click()
+        page.locator('[data-page-link="knowledge-base"]').first.click()
+        expect(page.locator(".knowledge-hero")).to_be_visible()
         page.locator('[data-page-link="btc-derivatives"]').first.click()
         expect(page.locator("#btc-direction-title")).to_have_text("偏多")
         assert page.locator("#btc-refresh").count() == 0
@@ -192,7 +198,6 @@ def test_overview_tablet_keeps_text_and_expanded_evidence_readable():
         for selector in (
             ".btc-direction-header",
             ".btc-direction-axis",
-            ".btc-direction-conditions",
         ):
             assert page.locator(selector).evaluate_all(
                 "els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"

@@ -6,7 +6,7 @@ import pytest
 from automatic_read_support import wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_derivatives_overview_browser import finite_chart, install, payload_for
-from test_workbench_browser_contract import capture_workbench
+from test_workbench_browser_contract import capture_workbench, reveal_tools
 
 PAGE = Path(__file__).resolve().parents[1] / "app/static/pages/btc_derivatives.js"
 
@@ -63,8 +63,9 @@ def test_planner_stays_removed_after_refresh_and_spa(base_url, width, height):
         wake_reader(page)
         expect(page.locator("#btc-direction-title")).to_have_text("偏多")
         check_removed()
-        page.locator('[data-page-link="monitoring-overview"]').first.click()
-        expect(page.locator(".macro-home-groups")).to_be_visible()
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').first.click()
+        expect(page.locator(".knowledge-sections")).to_be_visible()
         page.locator('[data-page-link="btc-derivatives"]').first.click()
         expect(page.locator("#btc-direction-title")).to_have_text("偏多")
         check_removed()

@@ -300,16 +300,18 @@ SOURCE_PROXY_POLICY = {
     # Volmex is currently reachable directly; avoid routing it through the
     # VPN unless a future source policy explicitly changes this decision.
     "volmex": "direct_first",
-    "fred": "auto",
+    # These official APIs are reachable directly; the detected local tunnel
+    # can accept TCP while rejecting their HTTPS connections.
+    "fred": "direct_first",
     "bea": "direct_first",
     "treasury": "direct_first",
     "treasury_fiscaldata": "direct_first",
     "gateio": "direct_first",
     "gateio_rwa": "direct_first",
-    "tiingo": "auto",
+    "tiingo": "direct_first",
     "twelvedata": "auto",
-    "alpha_vantage": "auto",
-    "alphavantage": "auto",
+    "alpha_vantage": "direct_first",
+    "alphavantage": "direct_first",
     "openexchangerates": "auto",
     "tushare": "direct_only",
     "zhituapi": "direct_only",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
@@ -13,6 +14,7 @@ from app.services.network.http_client_factory import client_for_source
 
 BASE_URL = "https://www.okx.com"
 HISTORY_PATH = "/api/v5/market/history-candles"
+logger = logging.getLogger(__name__)
 
 
 class ResearchSourceError(RuntimeError):
@@ -80,7 +82,23 @@ class OKXResearchClient:
                             response.content,
                             datetime.now(timezone.utc),
                         )
+                    if attempt:
+                        logger.info("okx_request_recovered attempt=%s/3", attempt + 1)
                     return result
+                except httpx.TransportError as exc:
+                    # Keep the source factory's detected proxy on every
+                    # attempt. A transient CONNECT/TLS failure must not end
+                    # pagination immediately or trigger a direct-route escape.
+                    logger.warning(
+                        "okx_transport_failed attempt=%s/3 error=%s retry=%s",
+                        attempt + 1,
+                        type(exc).__name__,
+                        attempt < 2,
+                    )
+                    if attempt < 2:
+                        await asyncio.sleep(1 + attempt)
+                        continue
+                    raise ResearchSourceError(f"okx_unavailable:{type(exc).__name__}") from exc
                 except (httpx.HTTPError, ValueError) as exc:
                     raise ResearchSourceError(f"okx_unavailable:{type(exc).__name__}") from exc
         raise ResearchSourceError("okx_rate_limited")

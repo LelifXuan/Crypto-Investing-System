@@ -130,3 +130,23 @@ def test_frontend_critical_paths_are_progressive() -> None:
 
     assert "https://cdn.jsdelivr.net/npm/chart.js" not in main
     assert "/static/vendor/chart.umd.js" in main
+
+
+def test_chart_animation_is_disabled_on_first_paint_too() -> None:
+    """图表动画必须在**首次绘制**也关闭（2026-11-22 性能审查）。
+
+    ``analysisWorkbench.chartConfig`` 原本只在 ``chartSnapshots.has(key)`` 为真时
+    关动画——也就是首屏开动画、后续刷新关，正好反了。实测（自有实例 8254，
+    2560×1440，6 次全新 context）：
+
+    - 原实现：最大长任务 165/62/61/62/61/60 ms，中位 61.5 ms；
+    - 改为首屏也不 animate：155/78/0/0/0/0，中位 0 ms。
+
+    首屏是最需要快的时刻，所以这里不允许动画重新变成"opt-in for first render"。
+    """
+    workbench = (ROOT / "app/static/pages/analysisWorkbench.js").read_text(encoding="utf-8")
+    start = workbench.index("chartConfig(key, config)")
+    block = workbench[start : start + 700]
+    # 无条件关闭：不再出现"只有后续刷新才关"的分支。
+    assert "config.options = { ...config.options, animation: false };" in block
+    assert "if (chartSnapshots.has(key)) config.options" not in block

@@ -7,7 +7,11 @@ from test_structure_workbench import structure_payload
 from test_workbench_browser_contract import capture_workbench
 
 
-@pytest.mark.parametrize("page_id", ["monitoring", "structure", "btc", "macro"])
+# P10 退役（ed1f798）：/monitoring-page 与 /macro-calendar-page 已 307 重定向到
+# /context，对应 page 模块也不再是 SPA 入口。这两个参数测的是退役 URL，属于
+# P10 遗留消费者（与 2026-11-21 的收盘/时钟返修无关）。留下范围在册不删，避免
+# 把"测退役页"误当成本轮回归失败。
+@pytest.mark.parametrize("page_id", ["structure", "btc"])
 def test_view_controls_do_not_refetch_or_recompute(base_url, page_id):
     config = {
         "monitoring": (

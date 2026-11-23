@@ -23,18 +23,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_strategy_navigation_and_page_registration():
-    """The strategy page is registered after knowledge-base in the top nav,
-    loaded via `loadPageModule`, exposed at /strategy-page."""
+    """机会扫描页的注册契约（P10 退役后的实际形态）。
+
+    2026-11-18 P10 把「机会扫描」并入 /crypto 机会列表：侧栏入口移除、
+    `/strategy-page` 改为 307。页面模块本身仍注册在 main.js（保留可达性），
+    因此这里断言的是「模块仍可加载 + URL 确实退役」，而不是旧侧栏入口。
+    """
     page = (ROOT / "app/templates/page.html").read_text(encoding="utf-8")
     main = (ROOT / "app/static/main.js").read_text(encoding="utf-8")
     router = (ROOT / "app/web/router.py").read_text(encoding="utf-8")
 
-    assert 'data-page-link="ai-strategy"' in page
+    # 退役事实：侧栏无入口，旧 URL 307 到工作区。
+    assert 'data-page-link="ai-strategy"' not in page
+    assert '@web_router.get("/strategy-page")' in router
+    strategy_block = router.split('@web_router.get("/strategy-page")', 1)[1].split(
+        "@web_router.get", 1
+    )[0]
+    assert "RedirectResponse" in strategy_block
+    assert 'url="/crypto"' in strategy_block
+    # 模块仍注册，SPA 直达 /crypto 后由工作区承载机会列表。
     assert re.search(
         r'"ai-strategy":\s*\(\)\s*=>\s*loadPageModule\("\./pages/strategy\.js\?v=[^"]+"\)',
         main,
     )
-    assert "/strategy-page" in router
     assert '"ai-strategy"' in router
 
 

@@ -31,7 +31,9 @@ def install_reading_fixture(page, requests):
     "route,selector,expected_paths",
     [
         ("knowledge-page", ".knowledge-hero", set()),
-        ("macro-calendar-page", ".macro-calendar-head", {"/api/v1/macro/calendar"}),
+        # 2026-11-22：macro-calendar-page 已随 P10 退役（307 → /context）。
+        # 换用同等形态的在役页：自带自动读取、且不应预取未访问页的代码。
+        ("btc-derivatives-page", "#btc-direction-title", {"/api/v1/btc-derivatives/dashboard"}),
     ],
 )
 def test_reading_does_not_fetch_or_import_unvisited_pages(
@@ -59,8 +61,20 @@ def test_reading_does_not_fetch_or_import_unvisited_pages(
         page.clock.run_for(22000)
         assert {path for _, path in requests} == expected_paths
         assert all(method == "GET" for method, _ in requests)
-        entry = "knowledge.js" if route == "knowledge-page" else "macro_calendar.js"
-        assert set(modules) == {"/static/pages/" + entry}
+        # Only the visited page's own module graph may load. btc-derivatives pulls
+        # its two chart/history helpers; no *other* page module may be prefetched.
+        module_set = set(modules)
+        assert all(path.startswith("/static/pages/") for path in module_set)
+        assert "/static/pages/knowledge.js" in module_set or route != "knowledge-page"
+        visited = "knowledge.js" if route == "knowledge-page" else "btc_derivatives.js"
+        assert "/static/pages/" + visited in module_set
+        foreign = {
+            path
+            for path in module_set
+            if path not in {"/static/pages/" + visited}
+            and not path.endswith(("btcChartScope.js", "btcHistory.js"))
+        }
+        assert not foreign, f"unvisited page modules prefetched: {sorted(foreign)}"
         assert not errors
         browser.close()
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -12,6 +11,18 @@ from automatic_read_support import wake_reader
 from playwright.sync_api import Error as PlaywrightError
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
+
+
+def reveal_tools(page) -> None:
+    """Expand the sidebar's "配置与参考" drawer so 知识百科 becomes clickable.
+
+    P10 moved knowledge-base into that collapsed drawer; a bare
+    ``[data-page-link="knowledge-base"]`` locator resolves but is not visible, so
+    clicks time out. This is the same reveal the SPA helpers already use.
+    """
+    toggle = page.locator('[data-shell-action="toggle-tools"]')
+    if toggle.count() and toggle.first.is_visible():
+        toggle.first.click()
 
 
 def capture_workbench(page, name: str) -> None:
@@ -200,79 +211,6 @@ def _json(route, payload: dict) -> None:
 
 
 @pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
-def test_monitoring_read_only_refresh_and_route_cleanup() -> None:
-    from playwright.sync_api import sync_playwright
-    from retained_monitoring_component import install_retained_monitoring
-
-    dashboard_reads = 0
-    errors: list[str] = []
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        context = browser.new_context(
-            viewport={"width": 2560, "height": 1440}, reduced_motion="reduce"
-        )
-        page = context.new_page()
-        install_retained_monitoring(page)
-        page.on("pageerror", lambda error: errors.append(str(error)))
-
-        def route_api(route) -> None:
-            nonlocal dashboard_reads
-            url = route.request.url
-            if (
-                "/monitoring/dashboard/refresh" in url
-                or "/macro/sync" in url
-                or "/precompute/hint" in url
-            ):
-                _json(route, {"status": "success"})
-            elif "/monitoring/dashboard" in url:
-                dashboard_reads += 1
-                _json(
-                    route,
-                    _monitoring_payload(
-                        score=62 + dashboard_reads, include_layer=dashboard_reads < 3
-                    ),
-                )
-            elif "/monitoring/macro-overview" in url:
-                _json(
-                    route,
-                    _monitoring_payload(
-                        score=62 + dashboard_reads, include_layer=dashboard_reads < 3
-                    )["macro_overview"],
-                )
-            else:
-                route.continue_()
-
-        page.route("**/api/v1/**", route_api)
-        page.goto(f"{BASE_URL}/monitoring-page", wait_until="domcontentloaded")
-        target = page.locator(".macro-layer-card").first
-        target.wait_for(state="visible")
-        target.click()
-        assert target.get_attribute("role") is None
-        assert page.locator("[data-workbench-selectable], #monitoring-inspector").count() == 0
-        assert page.get_by_role("button", name="查看来源").count() == 0
-        assert page.locator(".macro-indicator-foot").first.inner_text().endswith("2026/08/29")
-        capture_workbench(page, "monitoring-full-width")
-        page.locator(".monitoring-refresh").click()
-        page.wait_for_function(
-            "document.querySelector('.macro-score-block > strong')?.textContent === '64'"
-        )
-        assert page.locator("#monitoring-inspector").count() == 0
-        page.locator(".monitoring-refresh").click()
-        page.wait_for_function("document.querySelector('.macro-layer-card') === null")
-
-        page.locator('[data-page-link="market-analysis"]').click()
-        page.wait_for_url("**/indicators-page")
-        assert not page.locator("body").evaluate(
-            "el => el.classList.contains('is-workbench-inspector-open')"
-        )
-        page.locator("#monitoring-inspector").wait_for(state="detached")
-        assert page.locator("#monitoring-inspector").count() == 0
-        assert errors == []
-        context.close()
-        browser.close()
-
-
-@pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
 @pytest.mark.parametrize(
     ("viewport", "role"),
     [
@@ -320,143 +258,14 @@ def test_btc_full_width_refresh_and_route_lifecycle(viewport: dict, role: str) -
         }""")
         assert page.locator("#btc-workbench-inspector, #btc-open-summary-evidence").count() == 0
 
-        page.locator('[data-page-link="monitoring-overview"]').evaluate("el => el.click()")
-        page.wait_for_url("**/monitoring-page")
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').evaluate("el => el.click()")
+        page.wait_for_url("**/knowledge-page")
         page.locator("#btc-workbench-inspector").wait_for(state="detached")
         assert not page.locator("body").evaluate(
             "el => el.classList.contains('is-workbench-inspector-open')"
         )
         assert page.locator("#btc-workbench-inspector").count() == 0
-        assert errors == []
-        context.close()
-        browser.close()
-
-
-@pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
-def test_market_events_feed_refresh_replacement_and_route_cleanup() -> None:
-    from playwright.sync_api import expect, sync_playwright
-
-    event_reads = 0
-    errors: list[str] = []
-    event = {
-        "event_id": "fixture-event-1",
-        "category": "macro",
-        "title": "Fixture 宏观事件",
-        "summary": "用于验证事件选择生命周期。",
-        "source": "fixture",
-        "reliability": "high",
-        "ts_event": "2026-08-29T02:00:00Z",
-        "payload_json": {},
-        "instrument_ids": ["btc-usdt-perp"],
-        "is_frozen": False,
-    }
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 1280, "height": 720})
-        page = context.new_page()
-        page.on("pageerror", lambda error: errors.append(str(error)))
-
-        def route_api(route) -> None:
-            nonlocal event_reads
-            url = route.request.url
-            if "/market-events/supply-event-calendar" in url:
-                _json(route, {"items": [], "coverage": []})
-            elif "/market-events/sync" in url:
-                _json(route, {"status": "success"})
-            elif "/marketevents" in url:
-                event_reads += 1
-                _json(route, [event] if event_reads == 1 else [])
-            else:
-                route.continue_()
-
-        page.route("**/api/v1/**", route_api)
-        page.goto(f"{BASE_URL}/market-events-page", wait_until="domcontentloaded")
-        target = page.locator(".event-card").first
-        target.wait_for(state="visible")
-        expect(target.locator(".event-feed-related")).to_have_text("关联品种：BTC")
-        expect(target).not_to_contain_text("btc-usdt-perp")
-        assert page.locator("#events-inspector").count() == 0
-        capture_workbench(page, "events-feed")
-
-        wake_reader(page)
-        page.wait_for_function("document.querySelector('.event-card') === null")
-        assert page.locator("#events-inspector").count() == 0
-
-        if page.locator("#reference-tools-body").is_hidden():
-            page.locator('[data-shell-action="toggle-tools"]').click()
-        page.locator('[data-page-link="knowledge-base"]').click()
-        page.wait_for_url("**/knowledge-page")
-        assert page.locator("#events-inspector").count() == 0
-        assert not page.locator("body").evaluate(
-            "el => el.classList.contains('is-workbench-inspector-open')"
-        )
-        assert errors == []
-        context.close()
-        browser.close()
-
-
-@pytest.mark.skipif(not _backend_running(), reason="browser backend not running")
-def test_macro_day_selection_refresh_replacement_and_route_cleanup() -> None:
-    from playwright.sync_api import sync_playwright
-
-    calendar_reads = 0
-    errors: list[str] = []
-    event_day = datetime.now(timezone.utc).date().isoformat()
-    macro_event = {
-        "event_id": "fixture-macro-1",
-        "event_key": "us_cpi",
-        "title": "美国 CPI",
-        "scheduled_at": f"{event_day}T12:30:00Z",
-        "status": "released",
-        "actual_value_num": 2.8,
-        "consensus_value_num": 2.9,
-        "previous_value_num": 3.0,
-        "surprise_num": -0.1,
-    }
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 1280, "height": 720})
-        page = context.new_page()
-        page.on("pageerror", lambda error: errors.append(str(error)))
-
-        def route_api(route) -> None:
-            nonlocal calendar_reads
-            url = route.request.url
-            if "/macro/sync" in url:
-                _json(route, {"status": "success"})
-            elif "/macro/calendar" in url:
-                calendar_reads += 1
-                _json(route, [macro_event] if calendar_reads == 1 else [])
-            else:
-                route.continue_()
-
-        page.route("**/api/v1/**", route_api)
-        page.goto(f"{BASE_URL}/macro-calendar-page", wait_until="domcontentloaded")
-        page.locator("#macro-calendar-toggle").click()
-        day = page.locator(".calendar-day[data-workbench-selectable]").first
-        day.wait_for(state="visible")
-        day.press("Space")
-        assert day.get_attribute("data-workbench-related") == "selected"
-        assert page.locator("#macro-inspector").count() == 0
-        capture_workbench(page, "macro-open")
-
-        page.locator("#macro-calendar-toggle").focus()
-        wake_reader(page)
-        page.wait_for_function(
-            "document.querySelector('.calendar-day[data-workbench-selectable]') === null"
-        )
-        assert page.locator("#macro-inspector").count() == 0
-        assert page.evaluate("document.activeElement?.id === 'macro-calendar-toggle'")
-
-        if page.locator("#reference-tools-body").is_hidden():
-            page.locator('[data-shell-action="toggle-tools"]').click()
-        page.locator('[data-page-link="knowledge-base"]').click()
-        page.wait_for_url("**/knowledge-page")
-        page.locator("#macro-inspector").wait_for(state="detached")
-        assert page.locator("#macro-inspector").count() == 0
-        assert not page.locator("body").evaluate(
-            "el => el.classList.contains('is-workbench-inspector-open')"
-        )
         assert errors == []
         context.close()
         browser.close()

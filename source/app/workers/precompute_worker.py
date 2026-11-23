@@ -74,6 +74,23 @@ class PrecomputeWorker:
         self._scan_task = None
 
     async def _run_task(self, task: PrecomputeTask) -> None:
+        if task.page_type == "macro":
+            # Desktop light has no indicator worker. Its existing macro job
+            # must fetch observations before rebuilding the read-only overview.
+            # The sync pipeline owns short writer transactions; network stays
+            # outside the writer held by snapshot publication below.
+            from app.services.macro.sync_pipeline import run_macro_sync
+            from app.services.macro_overview import MacroOverviewService
+
+            await run_macro_sync(database=db_manager)
+            async with db_manager.session() as session:
+                overview = await MacroOverviewService(MarketRepository(session)).build_overview()
+            async with db_manager.writer_session() as session:
+                await precompute_service._execute_task(
+                    MarketRepository(session), task, macro_overview=overview
+                )
+            logger.info("macro precompute collected observations and published overview")
+            return
         if task.page_type == "btc_derivatives":
             # The collector waits on network and publishes through its own writer.
             await precompute_service._execute_task(None, task)

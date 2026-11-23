@@ -742,10 +742,13 @@ def event_records_from_calendar(rows: Iterable[Any]) -> EventBatch:
                 "previous": _as_decimal(getattr(row, "previous_value_num", None)),
             }
             role = "release"
-        elif any(
+        reference: dict[str, Any] = {}
+        if role != "release" and any(
             getattr(row, name, None) is not None
             for name in ("actual_value_num", "consensus_value_num", "previous_value_num")
         ):
+            # 只有**没能进入 values** 的行才需要参考值通道：有发布时钟的行已经作为
+            # 正式发布值下发，再标"发布时间待核"就是自相矛盾。
             withheld.append(
                 {
                     "event_id": event_id,
@@ -754,6 +757,21 @@ def event_records_from_calendar(rows: Iterable[Any]) -> EventBatch:
                     "has_actual": getattr(row, "actual_value_num", None) is not None,
                 }
             )
+            # 2026-11-21（Codex 复核）：归档里确实有已公布值（如 ISM Services
+            # 2026-10 = 52.3），只是缺发布时钟。按 C54 不能把当前入库/抓取时刻
+            # 倒填成历史可知时刻，所以它**不进 values**、不参与 PIT 回放；
+            # 但它可以作为**现期参考读数**如实展示，并标明发布时间待核。
+            #
+            # 两者是不同的数据身份：values 回答"某时点已可知什么"，
+            # reference 回答"来源给了什么值、但我们不知道它何时可知"。
+            actual_value = _as_decimal(getattr(row, "actual_value_num", None))
+            if actual_value is not None:
+                reference = {
+                    "reference_value": str(actual_value),
+                    "reference_unit": CALENDAR_EVENT_UNITS.get(metric),
+                    "reference_period": reference_period,
+                    "reference_clock": PUBLICATION_CLOCK_UNVERIFIABLE,
+                }
 
         context = {
             "calendar_event_id": event_id,
@@ -761,6 +779,18 @@ def event_records_from_calendar(rows: Iterable[Any]) -> EventBatch:
             "importance": _text(getattr(row, "importance", None)) or "unknown",
             "reference_period_source": period_source,
         }
+        # 目录里的 ``title`` 是人类可读名称（如 "US CPI (2026-01)"）。此前未进入
+        # 时间线条目，前端只能显示 ``macro_release|bls|GLOBAL|2026-10|us_ppi|...``
+        # 这种机器键（2026-11-18 用户截图）。事件身份键仍是机器身份的权威来源，
+        # title 只作为展示标签——缺 title 时回显 event_key，不编造名称。
+        if reference:
+            context.update(reference)
+        display_title = _text(getattr(row, "title", None))
+        if display_title:
+            context["display_title"] = display_title
+        country = _text(getattr(row, "country_code", None))
+        if country:
+            context["country_code"] = country
         try:
             records.append(
                 macro_event(

@@ -678,7 +678,12 @@ class StructureSnapshotService:
             # HTTP reads must not fetch providers, publish dataset caches or
             # acquire the writer gate. Even an incomplete local series is
             # useful display evidence while a tracked task prepares structure.
-            rows = await self.repository.list_candles(instrument_id, timeframe, fetch_limit + 1)
+            # 2026-11-21（Codex 复核 T03/T02）：只读**可核验的已收盘事实**。
+            # 盘中入库的半根（旧库 BTC 11/19 = 62638.7）不能被结构图当成收盘，
+            # 否则「最新收盘」会显示一个从未成立过的价位。
+            rows = await self.repository.list_candles(
+                instrument_id, timeframe, fetch_limit + 1, verified_only=True
+            )
             return _closed_candles(
                 [
                     CandleRead.model_validate(row).model_copy(
@@ -761,7 +766,7 @@ class StructureSnapshotService:
         now = datetime.now(UTC)
         closed_at = candle_close_at(last_ts, timeframe)
         lag_seconds = max(0, int((now - (closed_at or last_ts)).total_seconds()))
-        bar_state = bar_close_freshness(timeframe, closed_at, now=now)
+        bar_state = bar_close_freshness(timeframe, closed_at, now=now, source=candles[-1].source)
         if bar_state.freshness_state == "fresh":
             return {
                 "last_candle_ts": last_ts,

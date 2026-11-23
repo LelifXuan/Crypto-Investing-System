@@ -15,6 +15,7 @@ from app.db.models.market import MarketCandle
 from app.repositories.market_repository import MarketRepository
 from app.services.closed_candles import utc
 from app.services.market import MarketService
+from app.services.okx_market_candles import fetch_okx_spot_candles, okx_spot_reference
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -55,11 +56,16 @@ async def prepare_candle_refresh(
     market = MarketService(repository)
     try:
         instrument = await market._require_instrument(instrument_id)
-        reference = market.resolve_gate_reference(instrument)
-        # A shared response can predate the identity snapshot above.
-        candles = await market.sync_candles_from_provider(
-            instrument_id, timeframe, limit=limit, persist=False, use_shared_cache=False
-        )
+        if instrument.venue.lower() == "okx":
+            identity = okx_spot_reference(instrument)
+            candles = await fetch_okx_spot_candles(instrument, timeframe, limit)
+        else:
+            reference = market.resolve_gate_reference(instrument)
+            identity = (reference.product_type, reference.symbol, reference.settle)
+            # A shared response can predate the identity snapshot above.
+            candles = await market.sync_candles_from_provider(
+                instrument_id, timeframe, limit=limit, persist=False, use_shared_cache=False
+            )
     except SQLAlchemyError:
         raise
     except Exception as error:
@@ -78,7 +84,6 @@ async def prepare_candle_refresh(
         raise CandleRefreshUnavailable("provider_scope_mismatch")
     if not candles[0].source or any(row.source != candles[0].source for row in candles):
         raise CandleRefreshUnavailable("provider_source_mismatch")
-    identity = (reference.product_type, reference.symbol, reference.settle)
     return PreparedCandleRefresh(instrument_id, timeframe, limit, tuple(candles), prior, identity)
 
 
@@ -88,18 +93,16 @@ async def apply_candle_refresh(
     """Reject a mapping or candle change before publishing inside the writer."""
     instrument = await repository.get_instrument(prepared.instrument_id)
     try:
-        reference = MarketService.resolve_gate_reference(instrument) if instrument else None
-    except HTTPException as error:
+        if instrument and instrument.venue.lower() == "okx":
+            identity = okx_spot_reference(instrument)
+        else:
+            reference = MarketService.resolve_gate_reference(instrument) if instrument else None
+            identity = (
+                (reference.product_type, reference.symbol, reference.settle) if reference else None
+            )
+    except (HTTPException, ValueError) as error:
         raise CandleRefreshUnavailable("instrument_mapping_changed") from error
-    if (
-        reference is None
-        or (
-            reference.product_type,
-            reference.symbol,
-            reference.settle,
-        )
-        != prepared.market_reference
-    ):
+    if identity is None or identity != prepared.market_reference:
         raise CandleRefreshUnavailable("instrument_mapping_changed")
     keys = list(dict.fromkeys(_identity(row) for row in prepared.candles))
     current = {}

@@ -19,6 +19,7 @@ const SERVICE_LABELS = {
 
 const DATA_LABELS = {
   ok: "数据正常",
+  stale: "数据已过期",
   degraded: "部分数据降级",
   unknown: "数据状态未知",
 };
@@ -41,11 +42,62 @@ export function deriveServiceState(payload, error) {
   return "unknown";
 }
 
+/**
+ * 页面级数据陈旧声明（2026-11-19，ACCEPTANCE §1）。
+ *
+ * 页脚的数据状态此前只看「请求是否有过成功」：只要 HTTP 通了就显示「数据正常」。
+ * 但交易工作区可能返回 200 而归档最后一根 K 线已经滞后数周（载荷里
+ * ``freshness.state = "stale"`` + ``candle_stale`` 缺口）。那种情况下顶栏说
+ * 「行情已过期」、页脚说「数据正常」，正是验收明确一票否决的自相矛盾。
+ *
+ * 页面在拿到载荷后调用本函数声明自己看到的数据新鲜度；ceiling 按严重度单调
+ * 上调（ok < degraded < stale），不会因为后续某个请求成功就跳回正常。传 null
+ * 清除声明（例如离开该页）。
+ */
+const DATA_STATE_SEVERITY = { ok: 0, degraded: 1, stale: 2 };
+
+let dataStateCeiling = null;
+let renderDataChipExternal = null;
+
+/**
+ * 把来源方的新鲜度词汇归一化为页脚三态。
+ *
+ * 工作区 API 的 ``freshness.state`` 用 ``fresh / stale / unknown / due / missing``
+ * （见 ``app/api/v1/endpoints/trading_workspace.py`` 的 ``FRESHNESS_*``），而页脚
+ * 只有 ok / degraded / stale。此前直接透传，于是 ``"fresh"`` 落进「非三态」分支
+ * 被当成清除指令，页面明明就绪、页脚却回落到「数据状态未知」。
+ *
+ * 映射口径：fresh → ok；stale → stale；missing（无已闭合 K 线）与 due（新收盘
+ * 未入账）→ degraded；unknown 与其它未知词汇 → null（不声明，交给请求结果判定，
+ * 不冒充正常）。
+ */
+export function normalizePageDataState(state) {
+  if (state === "ok" || state === "fresh") return "ok";
+  if (state === "stale") return "stale";
+  if (state === "degraded" || state === "missing" || state === "due") return "degraded";
+  return null;
+}
+
+export function declarePageDataState(state) {
+  const next = normalizePageDataState(state);
+  if (next === null) {
+    dataStateCeiling = null;
+  } else if (
+    dataStateCeiling === null ||
+    DATA_STATE_SEVERITY[next] > DATA_STATE_SEVERITY[dataStateCeiling]
+  ) {
+    // 严重度只升不降：ok 不能压住后来的 degraded/stale，stale 一经声明即保持。
+    dataStateCeiling = next;
+  }
+  if (renderDataChipExternal) renderDataChipExternal();
+}
+
 export function deriveDataState(tracker) {
-  if (!tracker) return "unknown";
+  if (!tracker) return dataStateCeiling || "unknown";
+  if (dataStateCeiling === "stale") return "stale";
   if (tracker.lastFailureAt > tracker.lastSuccessAt) return "degraded";
-  if (tracker.successCount > 0) return "ok";
-  return "unknown";
+  if (tracker.successCount > 0) return dataStateCeiling || "ok";
+  return dataStateCeiling || "unknown";
 }
 
 let started = false;
@@ -89,6 +141,8 @@ export function startShellHealth({
     render("data", deriveDataState(dataTracker), DATA_LABELS);
   }
   renderDataChip = refreshDataChip;
+  // 页面级陈旧声明也要能刷新已挂载的页脚。
+  renderDataChipExternal = refreshDataChip;
 
   const pollService = async () => {
     let payload = null;

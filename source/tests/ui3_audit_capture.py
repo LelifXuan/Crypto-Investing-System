@@ -15,18 +15,16 @@ from playwright.sync_api import sync_playwright
 BASE = os.getenv("BASE_URL", "http://127.0.0.1:8003").rstrip("/")
 OUT = Path(__file__).resolve().parents[2] / "audit-artifacts"
 OUT.mkdir(exist_ok=True)
+# P10 退役（2026-11-18 对齐）：旧 7 页已 307 到 /crypto、/traditional、/context，
+# 审计只覆盖当前仍在服役的独立页与工作区入口。
 ROUTES = {
-    "monitoring-overview": "/monitoring-page",
+    "trading-workspace": "/crypto",
+    "trading-workspace-traditional": "/traditional",
+    "market-context": "/context",
     "market-analysis": "/indicators-page",
     "market-structure": "/structure-page",
-    "market-events": "/market-events-page",
-    "macro-calendar": "/macro-calendar-page",
-    "alert-center": "/alerts-page",
     "knowledge-base": "/knowledge-page",
-    "ashare-etf": "/ashare-etf-page",
     "btc-derivatives": "/btc-derivatives-page",
-    "ai-strategy": "/strategy-page",
-    "gold-allocation": "/gold-allocation-page",
 }
 KEY_PAGES = {
     "monitoring-overview",

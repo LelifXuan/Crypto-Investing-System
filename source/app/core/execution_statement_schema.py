@@ -1,6 +1,5 @@
 """Explicit additive statement migration; the prior ledger stays unchanged."""
 
-import hashlib
 import json
 import sqlite3
 import time
@@ -8,7 +7,8 @@ from contextlib import closing
 from importlib.resources import files
 from pathlib import Path
 
-from app.core import execution_schema, sqlite_migrations
+from app.core import execution_schema, migration_hash, sqlite_migrations
+from app.core.migration_hash import matches
 
 VERSION = "execution-statements-20261025-v1"
 RESOURCE_SHA256 = "f3c418454c3de02a773b519bceade5af8c4953aed542d3b4e2c121de81af4b74"
@@ -18,7 +18,9 @@ JOURNAL = "execution_statement_schema_migrations"
 
 def resource():
     raw = RESOURCE.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != RESOURCE_SHA256:
+    # 换行口径规范化后比对：同批资源分别按 CRLF / LF 签名，而检出一律是 LF。
+    # 只统一换行，内容改动仍会被拒绝（见 app/core/migration_resource_checksum.py）。
+    if not matches(raw, RESOURCE_SHA256):
         raise ValueError("statement_migration_resource_checksum_mismatch")
     result = json.loads(raw)
     if result["version"] != VERSION:
@@ -47,7 +49,11 @@ def inspect(connection, reference, definitions, frozen_baseline):
         rows = connection.execute(
             f"SELECT version,resource_sha256 FROM {JOURNAL} ORDER BY version"
         ).fetchall()
-        if rows != [(VERSION, RESOURCE_SHA256)]:
+        # 2026-11-21（Codex 复核 T06）：journal 里记录的可能是同一份原文在**另一种
+        # 换行口径**下的签名（历史落盘按 CRLF，检出一律 LF）。两种都是这份内容的
+        # 合法身份，都认；版本或内容不符仍然冲突。
+        declared = {RESOURCE_SHA256, *migration_hash.candidate_digests(RESOURCE.read_bytes())}
+        if len(rows) != 1 or rows[0][0] != VERSION or rows[0][1] not in declared:
             issues.append("statement_journal_version_or_checksum_conflict")
     for name, (_, table, _) in actual.items():
         if (

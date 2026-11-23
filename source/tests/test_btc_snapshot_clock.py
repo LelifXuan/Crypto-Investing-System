@@ -345,7 +345,7 @@ def test_cache_age_is_separate_from_hourly_observation_age(tmp_path, clocked):
         ("_cached_at", "future_clock"),
         ("data_timestamp", "bad"),
         ("data_timestamp", "2026-10-30"),
-        ("data_timestamp", (NOW - timedelta(hours=3)).isoformat()),
+        pytest.param("data_timestamp", (NOW - timedelta(hours=3)).isoformat(), id="overage-clock"),
     ],
 )
 def test_bad_or_overage_cache_clocks_do_not_gain_a_fresh_read(tmp_path, field, value):

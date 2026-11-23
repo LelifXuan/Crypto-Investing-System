@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 echo ============================================================
-echo   Crypto Research Terminal  V2.6
+echo   Crypto Research Terminal  V3.0
 echo ============================================================
 
 rem --- check code directory ---
@@ -31,7 +31,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo Starting... open http://127.0.0.1:8002/monitoring-page
+echo Starting... open http://127.0.0.1:8002/crypto
 echo Press CTRL+C to stop. Close this window to exit.
 echo ------------------------------------------------------------
 "%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8002

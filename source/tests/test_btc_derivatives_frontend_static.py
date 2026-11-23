@@ -257,8 +257,8 @@ def test_empty_charts_are_compact_and_do_not_claim_a_direction() -> None:
     styles = Path(ROOT / "source/app/static/styles.css").read_text(encoding="utf-8")
     judgement = Path(ROOT / "source/app/static/core/judgement.js").read_text(encoding="utf-8")
 
-    assert 'hasData ? "" : \'<p class="btc-chart-insight">数据不足</p>\'' in source
-    assert '${hasData ? "" : " is-empty"}' in source
+    assert 'hasData || currentLevels ? "" : \'<p class="btc-chart-insight">数据不足</p>\'' in source
+    assert '${hasData || currentLevels ? "" : " is-empty"}' in source
     assert ".btc-chart-card.is-empty .btc-chart-wrap" in styles
     assert "height: 120px" in styles
     assert 'STABLE: "持仓稳定"' in judgement

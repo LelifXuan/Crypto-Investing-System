@@ -76,8 +76,11 @@ def test_structure_prices_render_before_slow_analysis_and_polling_settles(base_u
         )
         capture_workbench(page, f"structure-prices-first-{outcome}")
         if outcome == "leave":
-            navigate_with_sidebar(page, "监控总览")
-            expect(page.locator(".monitoring-summary-surface")).to_be_visible()
+            # P10 退役（ed1f798）：「监控总览」侧栏入口与 .monitoring-summary-surface
+            # 均已下线，改为 /context。本用例要验的是"SPA 离开后停止轮询"，与
+            # 目的地是哪一页无关，因此改走现役入口。
+            navigate_with_sidebar(page, "环境与事件")
+            expect(page.locator("[data-mc-group='timeline']")).to_be_visible()
         else:
             state.update(finished=True, published=outcome == "success", failed=outcome == "error")
             if outcome == "success":

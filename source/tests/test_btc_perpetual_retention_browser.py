@@ -12,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from test_btc_contract_oi_history import comparison_fixture
 from test_btc_derivatives_overview_browser import finite_chart, install
 from test_btc_futures_visual_browser import visual_payload
-from test_workbench_browser_contract import capture_workbench
+from test_workbench_browser_contract import capture_workbench, reveal_tools
 
 
 def test_contract_groups_keep_applicable_values_and_reading_position(base_url):
@@ -94,7 +94,8 @@ def test_contract_groups_keep_applicable_values_and_reading_position(base_url):
         ).to_have_text("0%")
         expect(page.locator('[data-oi-provider="okx"]')).to_have_count(1)
         capture_workbench(page, "contract-retention-groups")
-        page.locator('[data-page-link="monitoring-overview"]').click()
-        expect(page.locator(".macro-home-groups")).to_be_visible()
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').click()
+        expect(page.locator(".knowledge-sections")).to_be_visible()
         assert not errors
         browser.close()

@@ -9,7 +9,7 @@ from test_btc_binance_funding import NOW, TS, premium
 from test_btc_derivatives_overview_browser import install
 from test_btc_history_inputs import AS_OF, inputs
 from test_btc_native_history_browser import chart
-from test_workbench_browser_contract import capture_workbench
+from test_workbench_browser_contract import capture_workbench, reveal_tools
 
 from app.schemas.btc_derivatives_sources import LiveSnapshotEnvelope
 from app.services.btc_derivatives.live_service import _empty_dashboard
@@ -85,8 +85,9 @@ def test_explicit_binance_period_and_missing_metadata_recover_without_manual_ope
         assert page.locator("#btc-refresh").count() == 0
         chart(page)
         capture_workbench(page, "binance-explicit-funding-period")
-        page.locator('[data-page-link="monitoring-overview"]').click()
-        page.wait_for_url("**/monitoring-page")
+        reveal_tools(page)
+        page.locator('[data-page-link="knowledge-base"]').click()
+        page.wait_for_url("**/knowledge-page")
         expect(page.locator("[data-futures-details]")).to_have_count(0)
         assert not errors
         browser.close()

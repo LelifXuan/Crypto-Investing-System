@@ -23,6 +23,18 @@ PAGE_SNAPSHOT_COLUMNS = {
     "cost_ms": "INTEGER",
 }
 
+# 2026-11-20（Codex 复核 T03）：market_candles 增加「收盘后确认时刻」。
+#
+# 为什么不复用 created_at：created_at 的语义是**首次**入库时刻，是「这份字节版本
+# 何时开始存在」的唯一证据，不能被后续确认覆盖。但 provider 响应含形成中的那根，
+# 盘中入库只有半根；收盘后若来源返回**完全相同的值**，按「值未变不写」跳过，该根
+# 就永远拿不到「收盘后才确认」的证据，被 verified_closed_row 永久排除（Codex 用
+# 内存库复现：收盘前写入 → 收盘后同值 upsert → 仍返回 False）。加这一列既保住
+# 首次入库语义，又能记录可核验的收盘后确认。
+MARKET_CANDLE_COLUMNS = {
+    "closed_confirmed_at": "DATETIME",
+}
+
 
 async def ensure_schema_compatibility(engine: AsyncEngine) -> None:
     url = str(engine.url)
@@ -48,6 +60,19 @@ async def _ensure_sqlite_schema_compatibility(engine: AsyncEngine) -> None:
         for name, ddl in PAGE_SNAPSHOT_COLUMNS.items():
             if name not in columns:
                 await conn.execute(text(f"ALTER TABLE page_snapshot_cache ADD COLUMN {name} {ddl}"))
+
+        # 2026-11-20（Codex 复核 T03）：market_candles.closed_confirmed_at。
+        # 老库缺该列；新库由 ORM metadata 建表时已含。历史行保持 NULL——那表示
+        # 「这次升级之前没有记录收盘后确认」，不是「已确认」。不改写既有事实。
+        rows = await conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='market_candles'")
+        )
+        if rows.fetchone() is not None:
+            rows = await conn.execute(text("PRAGMA table_info(market_candles)"))
+            columns = {row[1] for row in rows.fetchall()}
+            for name, ddl in MARKET_CANDLE_COLUMNS.items():
+                if name not in columns:
+                    await conn.execute(text(f"ALTER TABLE market_candles ADD COLUMN {name} {ddl}"))
 
         await conn.execute(
             text(
@@ -168,6 +193,13 @@ async def _ensure_postgres_schema_compatibility(engine: AsyncEngine) -> None:
                 ALTER TABLE market_events
                 ADD COLUMN IF NOT EXISTS is_frozen BOOLEAN NOT NULL DEFAULT FALSE
                 """
+            )
+        )
+        # 2026-11-20: market_candles 收盘后确认列（与 SQLite 侧同口径）。
+        await conn.execute(
+            text(
+                "ALTER TABLE market_candles "
+                "ADD COLUMN IF NOT EXISTS closed_confirmed_at TIMESTAMP WITH TIME ZONE NULL"
             )
         )
         await conn.execute(

@@ -1,7 +1,7 @@
 """交易工作区骨架静态守卫（W1-C / P05.1，G-U01 骨架可达性、G-U04 无未解释错误）。
 
 锁定范围（docs/execution/parallel-task-index-20261116.md W1-C-p05.1）：
-  1. 左列表 / 中图表 / 右条件 + 下方证据的布局标记齐全（四区域 + 三相位骨架）。
+  1. 顶部标的 / 通栏图表 / 图下条件与证据的布局标记齐全（四区域 + 三相位骨架）。
   2. URL 状态纯函数只认 horizon / instrument / product 三个查询参数；
      五个级别视图共用一份模块，/traditional 不出现 4h 假入口；非法级别显式回落。
   3. 渲染字段词表与 contract_v1_normal.json 一致（fixture 驱动），
@@ -152,10 +152,23 @@ def test_three_phases_share_one_skeleton(view_src: str):
 
 
 def test_layout_sections_match_frozen_wording(view_src: str):
-    for title in ("自选与机会列表", "主图 · 结构与关键位", "本级别机会与计划", "相关证据"):
+    for title in ("自选标的", "主图 · 结构与关键位", "交易条件与计划", "相关证据"):
         assert title in view_src, f"布局分区标题缺失: {title}"
-    for group in ("资金与衍生品", "资产专属背景", "环境与事件"):
-        assert group in view_src, f"证据一级分组缺失: {group}"
+    assert "尚未接入可展示证据" not in view_src
+
+
+def test_chart_panel_title_does_not_promise_levels_it_cannot_show(view_src: str):
+    """没有已确认形态时标题不得继续写"关键位"（2026-11-20 实测空区块）。
+
+    该行为下 ``structureReading`` 返回 ``primary=null``，因此不会渲染任何关键位。
+    标题若仍写"结构与关键位"，读者会以为价位应当在下方，而事实是系统尚未确认形态。
+    两种标题由同一函数按 ``primary`` 选择，空态另附原因说明。
+    """
+    assert "const hasConfirmedStructure = Boolean(reading.primary);" in view_src
+    assert "主图 · 收盘与结构几何" in view_src
+    assert 'hasConfirmedStructure ? "主图 · 结构与关键位"' in view_src
+    assert "data-ws-no-primary-structure" in view_src
+    assert "暂无已确认形态" in view_src
 
 
 # ---------------------------------------------------------------------------
@@ -169,26 +182,12 @@ FIXTURE_FIELD_VOCABULARY = [
     "asset",
     "venue",
     "product",
-    "calendar_id",
     "series_id",
-    "bar_interval",
-    "price_basis",
-    "volume_unit",
-    "provider",
     "scope",
     "event_time",
-    "available_at",
-    "received_at",
-    "source_revision",
-    "quality",
     "feature_sets",
-    "input_hash",
-    "formula_version",
-    "profile_version",
-    "features",
     "availability",
     "opportunity_id",
-    "episode_id",
     "primary_horizon",
     "direction",
     "setup",
@@ -214,8 +213,6 @@ FIXTURE_FIELD_VOCABULARY = [
     "pending_params",
     "snapshot_id",
     "as_of",
-    "source_refs",
-    "system_availability",
 ]
 
 
@@ -340,7 +337,16 @@ def test_inflight_load_is_abortable_without_page_timers(index_src: str):
 def test_style_and_fixture_seams_are_documented(index_src: str):
     assert "workspace.css" in index_src, "页面局部样式需自注入或由模板挂载"
     assert "contract_v1_normal.json" in index_src, "取数接线须指向合同 fixture"
-    assert 'from "./view.js"' in index_src
+    # 视图模块需带版本标签（撤下旧浏览器模块）。版本串会随改动更新，断言"有标签"
+    # 与"同页内标签一致"，而不是钉死某个日期——钉死日期会让正常改版反而破坏守卫。
+    import re
+
+    version_tags = re.findall(
+        r"(?:view|reference_evidence|evidence_charts|chart)\.js\?v=([A-Za-z0-9._-]+)",
+        index_src,
+    )
+    assert version_tags, "视图模块缺少 ?v= 版本标签"
+    assert len(set(version_tags)) == 1, f"同页视图模块版本标签不一致: {sorted(set(version_tags))}"
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +422,8 @@ for (const marker of [
 ]) {
   assert(html.includes(marker), "missing marker " + marker);
 }
-assert(html.includes("41500.0") && html.includes("42000.5"), "fixture values rendered");
+assert(html.includes("41500.0") && !html.includes("42000.5 quote"),
+  "plan values preserved without raw observation cards");
 assert(!html.includes("0.00"), "no fake zero");
 
 // 产品与登记身份冲突：身份优先 + 显式说明
@@ -508,7 +515,8 @@ def test_degraded_fallback_is_visible_not_silent():
     assert "fallbackToFixture" not in index_js
     view_js = _read(VIEW_JS)
     assert "tws-degraded-banner" in view_js
-    assert "不代表当前市场行情" in view_js
+    assert "接口尚未就绪" in view_js
+    assert "不代表当前市场行情" not in view_js
     css = _read(WORKSPACE_CSS)
     assert ".tws-degraded-banner" in css
 

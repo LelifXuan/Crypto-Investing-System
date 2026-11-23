@@ -56,7 +56,9 @@ def client_for_source(
 
     result = get_proxy_state()
     proxy = proxy_for_source(source_key, result.proxy_detected, result.selected_proxy)
-    client_kwargs: dict[str, Any] = {"timeout": timeout, **kwargs}
+    # Environment proxies are inputs to detection, not a second implicit route.
+    # In particular direct_first must remain direct with HTTPS_PROXY present.
+    client_kwargs: dict[str, Any] = {"timeout": timeout, "trust_env": False, **kwargs}
     if headers:
         client_kwargs["headers"] = headers
     if proxy and proxy.startswith(("http://", "https://")):

@@ -82,16 +82,14 @@ def test_native_daily_history_clock_projection_scope_and_recovery(base_url):
           const labels=c.data.datasets.map(d=>d.label);
           const callbacks=c.options.plugins.tooltip.callbacks;
           return {labels,points:c.data.labels.length,
-            z:c.data.datasets.find(d=>d.label==='日均结算费率 Z').data[i],
+            rate:c.data.datasets.find(d=>d.label==='日均结算费率').data[i],
             priceClock:callbacks.afterLabel({dataset:c.data.datasets[0],dataIndex:i}),
             oiClock:callbacks.afterLabel({dataset:c.data.datasets[1],dataIndex:i}),
             quote:callbacks.label({dataset:c.data.datasets[0],parsed:{y:c.data.datasets[0].data[i]}})};
         }""")
-        assert actual["labels"] == ["BTC 标记价", "Binance OI", "日均结算费率 Z"]
-        assert actual["points"] == len(
-            payload["futures"]["charts"]["leverage_pressure_timeline"]["labels"]
-        )
-        assert actual["z"] < 0  # no synthesized zero or interpolated price/OI points
+        assert actual["labels"] == ["BTC 标记价", "Binance OI", "日均结算费率"]
+        assert actual["points"] == 30
+        assert actual["rate"] == -0.0035  # actual settled daily mean, not a Z score
         assert actual["priceClock"] == "2026-09-05 23:59:59 UTC"
         assert actual["oiClock"] == "2026-09-06 00:00:00 UTC"
         assert actual["quote"] == "BTC 标记价: 81,000.12 USDT"
@@ -110,6 +108,9 @@ def test_native_daily_history_clock_projection_scope_and_recovery(base_url):
         state["next"]["futures"]["charts"]["leverage_pressure_timeline"]["datasets"][2]["data"] = [
             None
         ] * actual["points"]
+        state["next"]["futures"]["charts"]["leverage_pressure_timeline"]["datasets"][3]["data"] = [
+            None
+        ] * actual["points"]
         wake_reader(page)
         page.wait_for_function(
             "Chart.getChart(document.querySelector('#btc-chart-leverage_pressure_timeline'))"
@@ -120,8 +121,9 @@ def test_native_daily_history_clock_projection_scope_and_recovery(base_url):
             "return !c.scales.y_funding && c.options.scales.y_oi.ticks.display;}"
         )
         assert canvas.evaluate("el=>Chart.getChart(el).data.labels.length") == 30
-        page.locator('[data-page-link="monitoring-overview"]').click()
-        page.wait_for_url("**/monitoring-page")
+        page.locator('[data-shell-action="toggle-tools"]').click()
+        page.locator('[data-page-link="knowledge-base"]').click()
+        page.wait_for_url("**/knowledge-page")
         expect(canvas).to_have_count(0)
         assert not errors
         browser.close()

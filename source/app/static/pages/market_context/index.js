@@ -1,141 +1,102 @@
-/**
- * 环境与事件页（P06/R3）：调 /api/v1/trading-workspace/context（三组摘要 + 时间线）。
- *
- * 不调 market-context snapshot（那是原始特征块，无摘要口径）；
- * 不渲染 cache_meta JSON（R3：内部诊断不外露，缺口走 data_quality/availability）。
- */
-
-const CONTEXT_PATH = "/api/v1/trading-workspace/context";
-
-function esc(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function coreValues(group) {
-  if (!group || typeof group !== "object") return [];
-  if (Array.isArray(group.core_values)) return group.core_values.slice(0, 3);
-  return [];
-}
-
-function groupHtml(group) {
-  const title = group?.label || group?.title || group?.group_id || group?.key || "";
-  const availability = group?.availability || "missing";
-  const items = coreValues(group);
-  const rows = items
-    .map(
-      (item) =>
-        `<li><span class="mc-key">${esc(item.label || item.key || "")}</span>` +
-        `<span class="mc-val">${esc(item.display_value ?? item.value ?? "—")}</span>` +
-        `<span class="mc-src">${esc(item.source || "")}</span>` +
-        (item.missing_reason ? `<span class="mc-miss">${esc(item.missing_reason)}</span>` : "") +
-        `</li>`
-    )
-    .join("");
-  return (
-    `<section class="mc-group" data-mc-group="${esc(group?.group_id || title)}">` +
-    `<h3>${esc(title)}<span class="mc-avail">${esc(availability)}</span></h3>` +
-    (rows ? `<ul>${rows}</ul>` : `<p class="mc-empty">暂无可用数据（${esc(availability)}）</p>`) +
-    `</section>`
-  );
-}
-
-function timelineHtml(timeline) {
-  const events = Array.isArray(timeline?.summary_events) ? timeline.summary_events.slice(0, 3) : [];
-  const rows = events
-    .map(
-      (event) =>
-        `<li><span class="mc-key">${esc(event.event_key || event.title || "")}</span>` +
-        `<span class="mc-val">${esc(event.event_time || "")}</span>` +
-        `<span class="mc-src">${esc(event.source || "")}</span></li>`
-    )
-    .join("");
-  return (
-    `<section class="mc-group" data-mc-group="timeline">` +
-    `<h3>事件时间线</h3>` +
-    (rows ? `<ul>${rows}</ul>` : `<p class="mc-empty">暂无相关事件</p>`) +
-    `</section>`
-  );
-}
+import { api } from "../../core/api.js";
+import { ensureContextStyles } from "./styles.js";
+import { declarePageDataState } from "../../core/shellHealth.js";
+import { observations, observationGroups, newsHtml, timelineHtml } from "./evidence.js?v=context-evidence-20261119";
 
 export async function renderPage() {
-  let destroyed = false;
-  let controller = null;
-
-  const render = (state) => {
+  ensureContextStyles();
+  let destroyed = false, paused = false, controller = null, epoch = 0, timer = null;
+  const finishedJobs = new Set();
+  const state = { context: null, macro: null, news: null, reading: true, errors: new Set() };
+  const clearTimer = () => { if (timer !== null) clearTimeout(timer); timer = null; };
+  function render() {
     const root = document.getElementById("page-root");
-    if (!root || destroyed) return null;
-    const url = new URL(window.location.href);
-    const instrument = url.searchParams.get("instrument") || "btc-usdt-perp";
-    const horizon = url.searchParams.get("horizon") || "daily";
-    let body = "";
-    if (state.phase === "loading") {
-      body = `<div class="mc-root"><p>数据准备中</p></div>`;
-    } else if (state.phase === "error") {
-      body =
-        `<div class="mc-root"><div class="error-state">` +
-        `<p>数据源暂不可用：${esc(state.reason || "unknown")}</p>` +
-        `<button data-mc-retry>重试</button></div></div>`;
-    } else {
-      const payload = state.payload || {};
-      const env = payload.environment || {};
-      const groups = Array.isArray(env.groups) ? env.groups : [];
-      body =
-        `<div class="mc-root">` +
-        `<p class="mc-meta">${esc(instrument)} / ${esc(horizon)}` +
-        (payload.as_of ? ` · ${esc(payload.as_of)}` : "") +
-        `</p>` +
-        groups.map((group) => groupHtml(group)).join("") +
-        timelineHtml(payload.event_timeline) +
-        `</div>`;
-    }
-    root.innerHTML = body;
-    const retry = root.querySelector("[data-mc-retry]");
-    if (retry) retry.addEventListener("click", () => void load());
-    return root;
-  };
-
-  const load = async () => {
-    if (destroyed) return false;
-    if (controller) controller.abort();
+    if (!root || destroyed || paused) return;
+    const expanded = [...root.querySelectorAll("details[open]")].map(el => el.dataset.mcFold);
+    const names = { context: "事件日历", macro: "宏观读数", news: "市场动态" };
+    const hasValues = observations(state.macro).length > 0;
+    root.innerHTML = `<div class="mc-root">
+      <header class="mc-head"><h2>环境与事件</h2><div class="mc-sources" aria-live="polite">
+        ${Object.entries(names).map(([key, label]) => `<span data-mc-source="${key}">${label} · ${state.errors.has(key) ? "读取失败" : state[key] !== null ? "已读取" : "读取中"}</span>`).join("")}
+        ${state.reading ? "" : '<button type="button" data-mc-retry>重新读取</button>'}</div></header>
+      <div class="mc-observations" data-current-observations>${observationGroups(state.macro)}</div>
+      <div class="mc-events-grid">${timelineHtml(state.context?.event_timeline, { failed: state.errors.has("context") })}${newsHtml(state.news, { failed: state.errors.has("news") })}</div>
+    </div>`;
+    for (const el of root.querySelectorAll("details")) el.open = expanded.includes(el.dataset.mcFold);
+    root.querySelector("[data-mc-retry]")?.addEventListener("click", () => void load());
+    declarePageDataState(state.errors.size ? "degraded" : hasValues || state.news?.length ? null
+      : state.reading ? null : "degraded");
+  }
+  function watchJob(key, generation, signal) {
+    if (!key || finishedJobs.has(key) || destroyed || paused || signal.aborted) return;
+    clearTimer();
+    timer = setTimeout(async () => {
+      timer = null;
+      if (generation !== epoch || destroyed || paused || signal.aborted) return;
+      try {
+        const task = await api.getTaskStatus(key, { signal, force: true });
+        if (generation !== epoch || destroyed || paused || signal.aborted) return;
+        if (["queued", "running"].includes(task.status)) watchJob(key, generation, signal);
+        else {
+          finishedJobs.add(key);
+          if (task.status === "completed") await load();
+          else { state.errors.add("macro"); render(); }
+        }
+      } catch (error) {
+        if (!signal.aborted && generation === epoch) { state.errors.add("macro"); render(); }
+      }
+    }, 1500);
+  }
+  async function load() {
+    if (destroyed || paused) return;
+    clearTimer();
+    controller?.abort();
     controller = new AbortController();
-    render({ phase: "loading" });
+    const signal = controller.signal, generation = ++epoch;
+    state.reading = true;
+    render();
     const url = new URL(window.location.href);
-    const instrument = url.searchParams.get("instrument") || "btc-usdt-perp";
-    const query =
-      `?instrument_id=${encodeURIComponent(instrument)}` +
-      `&horizon=${encodeURIComponent(url.searchParams.get("horizon") || "daily")}`;
-    try {
-      const response = await fetch(`${CONTEXT_PATH}${query}`, {
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      if (!response || !response.ok) throw new Error(`http_${response ? response.status : "noresponse"}`);
-      const payload = await response.json();
-      if (destroyed) return false;
-      render({ phase: "ready", payload });
-      return true;
-    } catch (error) {
-      if (destroyed) return false;
-      if (error && (error.name === "AbortError" || controller.signal.aborted)) return false;
-      render({ phase: "error", reason: (error && error.message) || "unknown" });
-      return false;
-    }
-  };
-
+    const query = new URLSearchParams({ instrument_id: url.searchParams.get("instrument") || "btc-usdt-perp",
+      horizon: url.searchParams.get("horizon") || "weekly", include_full_timeline: "true" });
+    const requests = {
+      context: async () => {
+        const response = await fetch(`/api/v1/trading-workspace/context?${query}`, { signal, cache: "no-store" });
+        if (!response.ok) throw new Error("context_unavailable");
+        return response.json();
+      },
+      macro: () => api.getMacroOverview({ signal, force: true }),
+      news: async () => {
+        const payload = await api.getMarketEvents(12, true, { signal, force: true });
+        const items = Array.isArray(payload) ? payload : payload?.items;
+        if (!Array.isArray(items)) throw new Error("news_response_invalid");
+        return items;
+      },
+    };
+    await Promise.allSettled(Object.entries(requests).map(async ([key, request]) => {
+      try {
+        const payload = await request();
+        if (generation !== epoch || destroyed || paused || signal.aborted) return;
+        if (key === "macro" && !observations(payload).length && observations(state.macro).length) {
+          state.errors.add(key);
+          return;
+        }
+        state[key] = payload;
+        state.errors.delete(key);
+      } catch (error) {
+        if (generation !== epoch || destroyed || paused || signal.aborted) return;
+        state.errors.add(key);
+      }
+      render();
+    }));
+    if (generation !== epoch || destroyed || paused || signal.aborted) return;
+    state.reading = false;
+    render();
+    if (!state.errors.has("macro")) watchJob(state.macro?.refresh_task_key, generation, signal);
+  }
   return {
-    async mount() {
-      await load();
-    },
-    async unmount() {
-      destroyed = true;
-      controller?.abort();
-      controller = null;
-    },
-    pause() {},
-    resume() {},
+    async mount() { await load(); },
+    async unmount() { destroyed = true; epoch++; clearTimer(); controller?.abort(); declarePageDataState(null); },
+    pause() { paused = true; epoch++; clearTimer(); controller?.abort(); },
+    resume() { paused = false; void load(); },
   };
 }

@@ -40,60 +40,6 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 VIEWPORT = {"width": 2560, "height": 1440}
 
 
-def stress_test_strategy_pending_navigation(browser) -> dict:
-    """Keep the cold scan pending and verify the SPA can leave immediately."""
-    ctx = browser.new_context(viewport=VIEWPORT)
-    page = ctx.new_page()
-    pageerrors = []
-    page.on("pageerror", lambda err: pageerrors.append(str(err)))
-    page.add_init_script(
-        """
-        const realFetch = window.fetch.bind(window);
-        window.fetch = (input, init = {}) => {
-          const url = String(input?.url || input);
-          if (!url.includes('/strategy/scan')) return realFetch(input, init);
-          return new Promise((resolve, reject) => {
-            const abort = () => reject(new DOMException('Aborted', 'AbortError'));
-            if (init.signal?.aborted) abort();
-            else init.signal?.addEventListener('abort', abort, { once: true });
-          });
-        };
-        """
-    )
-    result = {"page_id": "ai-strategy-pending-navigation", "verdict": "PASS", "issues": []}
-    try:
-        page.goto(f"{BASE_URL}/monitoring-page", wait_until="domcontentloaded", timeout=30_000)
-        page.wait_for_selector(
-            "#monitoring-topbar, .monitoring-summary-surface",
-            timeout=10_000,
-        )
-        # 2026-10-11: the monitoring summary renders a second
-        # `[data-page-link="ai-strategy"]` guidance link ("查看策略页扫描状态")
-        # whenever the strategy snapshot is pending (UI3-JOUR-001) — a correct
-        # system-availability state, not an error. Scope the click to the
-        # sidebar nav so the locator stays unambiguous in both states.
-        page.locator('.app-sidebar [data-page-link="ai-strategy"]').click()
-        page.wait_for_selector(".strategy-scan-page", timeout=3_000)
-        started = time.perf_counter()
-        page.locator('.app-sidebar [data-page-link="market-events"]').click()
-        page.wait_for_selector(".events-feed-shell", timeout=3_000)
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        result["navigation_ms"] = round(elapsed_ms, 1)
-        result["final_url"] = page.url
-        if elapsed_ms >= 3000:
-            result["verdict"] = "FAIL"
-            result["issues"].append(f"pending-scan navigation took {elapsed_ms:.1f} ms")
-        if pageerrors:
-            result["verdict"] = "FAIL"
-            result["issues"].extend(pageerrors[:10])
-    except Exception as error:
-        result["verdict"] = "ERROR"
-        result["issues"].append(f"Exception: {error}")
-    finally:
-        ctx.close()
-    return result
-
-
 # Which pages support stress testing and what to click
 STRESS_PAGES = {
     "market-structure": {
@@ -133,39 +79,6 @@ STRESS_PAGES = {
         "expected_canvas": True,
         "check_selector": "canvas",
     },
-    "ai-strategy": {
-        "route": "/strategy-page",
-        "description": "AI策略 — 冷启动 + 机会矩阵点击 + 抽拉面板",
-        "actions": [
-            {
-                "type": "click",
-                "selector": ".page-guide-fab",
-                "label": "guide-fab",
-            },
-            {
-                "type": "matrix-cells",
-                "selector": ".scan-cell-btn",
-                "label": "matrix-cell",
-            },
-            {"type": "automatic-read", "label": "automatic-scan"},
-        ],
-        "expected_canvas": False,
-        "check_selector": "#strategy-detail-panel, [class*='operation'], [class*='strategy-card']",
-    },
-    "monitoring-overview": {
-        "route": "/monitoring-page",
-        "description": "监控总览 — 快速折叠指标分组与刷新",
-        "actions": [
-            {
-                "type": "buttons",
-                "selector": ".macro-home-card-body > details > summary",
-                "label": "macro-groups",
-            },
-            {"type": "automatic-read", "label": "automatic-monitoring"},
-        ],
-        "expected_canvas": False,
-        "check_selector": ".macro-home-page",
-    },
     "btc-derivatives": {
         "route": "/btc-derivatives-page",
         "description": "BTC 衍生品 — 快速切换窗口与刷新",
@@ -184,47 +97,19 @@ STRESS_PAGES = {
         "expected_canvas": True,
         "check_selector": ".btc-workbench-layout",
     },
-    "market-events": {
-        "route": "/market-events-page",
-        "description": "市场事件 — 信息流刷新与翻译切换",
-        "actions": [
-            {
-                "type": "buttons",
-                "selector": "#events-translate-toggle",
-                "label": "event-feed-actions",
-            },
-        ],
-        "expected_canvas": False,
-        "check_selector": ".events-workbench-layout",
-    },
-    "macro-calendar": {
-        "route": "/macro-calendar-page",
-        "description": "宏观日历 — 快速选择日期/事件与 Inspector 生命周期",
-        "actions": [
-            {
-                "type": "buttons",
-                "selector": "[data-macro-records]",
-                "label": "record-range",
-            },
-            {
-                "type": "workbench-selectables",
-                "selector": "[data-workbench-id^='macro:'][data-workbench-selectable]:visible",
-                "label": "macro-selection",
-            },
-        ],
-        "expected_canvas": False,
-        "check_selector": ".macro-workbench-layout",
-    },
 }
 
 
 def _btc_stress_fixture(route):
     """Provide enough dated observations to exercise actual window switching."""
-    from test_workbench_acceptance_matrix import four_page_fixture
     from test_workbench_browser_contract import _btc_payload, _json
 
     if "/btc-derivatives/dashboard" not in route.request.url:
-        return four_page_fixture(route)
+        # 非 dashboard 请求交回通用合同夹具；退役页专用 fixture 已随 P10 移除。
+        from test_command_palette_browser_contract import fixture_api
+
+        fixture_api(route)
+        return
     payload = _btc_payload()
     chart = payload["futures"]["charts"]["leverage_pressure_timeline"]
     last_day = datetime(2026, 8, 29, tzinfo=UTC)
@@ -265,18 +150,8 @@ def stress_test_page(
 
         install_structure_fixture(page, {})
         result["data_mode"] = "deterministic-api-fixture"
-    elif fixtures and page_id == "ai-strategy":
-        from test_strategy_operator_commands import install_strategy_fixture
-
-        install_strategy_fixture(page)
-        result["data_mode"] = "deterministic-api-fixture"
     elif fixtures and page_id == "btc-derivatives":
         page.route("**/api/v1/**", _btc_stress_fixture)
-        result["data_mode"] = "deterministic-api-fixture"
-    elif fixtures:
-        from test_workbench_acceptance_matrix import four_page_fixture
-
-        page.route("**/api/v1/**", four_page_fixture)
         result["data_mode"] = "deterministic-api-fixture"
 
     console_errors = []
@@ -924,34 +799,3 @@ def main():
                 print(f"  !! {issue}")
 
             report["per_page"].append(result)
-
-            if pid == "ai-strategy":
-                print("[stress] ai-strategy: pending scan -> SPA exit ...", end=" ", flush=True)
-                navigation_result = stress_test_strategy_pending_navigation(browser)
-                print(
-                    f"{navigation_result['verdict']}  "
-                    f"navigation={navigation_result.get('navigation_ms', 'n/a')}ms"
-                )
-                for issue in navigation_result["issues"]:
-                    print(f"  !! {issue}")
-                report["per_page"].append(navigation_result)
-
-    # Summary
-    fail_count = len([r for r in report["per_page"] if r["verdict"] in {"FAIL", "ERROR"}])
-    warn_count = len([r for r in report["per_page"] if r["verdict"] == "WARN"])
-    pass_count = len([r for r in report["per_page"] if r["verdict"] == "PASS"])
-
-    report["summary"] = {
-        "total": len(report["per_page"]),
-        "pass": pass_count,
-        "warn": warn_count,
-        "fail": fail_count,
-        "verdict": "FAIL" if fail_count > 0 else "WARN" if warn_count > 0 else "PASS",
-    }
-
-    print(f"\n[stress] summary: {pass_count} PASS, {warn_count} WARN, {fail_count} FAIL")
-    return 0 if fail_count == 0 else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

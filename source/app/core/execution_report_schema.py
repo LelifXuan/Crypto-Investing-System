@@ -1,6 +1,5 @@
 """Explicit additive report_input migration; the prior ledger stays unchanged."""
 
-import hashlib
 import json
 import sqlite3
 import time
@@ -11,6 +10,7 @@ from pathlib import Path
 from app.core import execution_basis_schema as basis_schema
 from app.core import execution_cash_schema as cash_schema
 from app.core import execution_schema, sqlite_migrations
+from app.core.migration_hash import matches
 
 VERSION = "execution-report-inputs-20261026-v1"
 RESOURCE_SHA256 = "6ca5c882f943c864786e99df677cdab4be35b434c4d3ac473fa3f37f915ebf93"
@@ -20,7 +20,9 @@ JOURNAL = "execution_report_input_schema_migrations"
 
 def resource():
     raw = RESOURCE.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != RESOURCE_SHA256:
+    # 换行口径规范化后比对：同批资源分别按 CRLF / LF 签名，而检出一律是 LF。
+    # 只统一换行，内容改动仍会被拒绝（见 app/core/migration_resource_checksum.py）。
+    if not matches(raw, RESOURCE_SHA256):
         raise ValueError("report_input_migration_resource_checksum_mismatch")
     result = json.loads(raw)
     if not isinstance(result, dict) or any(

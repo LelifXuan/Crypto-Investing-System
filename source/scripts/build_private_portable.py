@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from app.core import migration_hash
+
 PREFIX = "CIS-Workbench-UI2/"
 PORTABLE_BUNDLE_GLOB = "CIS-*.zip"
 EXCLUDED_DIRS = {
@@ -200,7 +202,7 @@ NOTES = """# Crypto Research Terminal — {delivery}（内部便携包）
 
 {security_notice}
 包含 Windows 64 位 Python 3.14、依赖、当前工作区代码；无需安装系统 Python。
-完整解压后双击 start.bat，访问 http://127.0.0.1:8002/monitoring-page。
+完整解压后双击 start.bat，访问 http://127.0.0.1:8002/crypto。
 按 Ctrl+C 停止服务。不要直接从压缩包内部启动。
 
 不含历史数据库、运行缓存、日志、验收截图；
@@ -284,7 +286,10 @@ def execution_metadata(root: Path) -> dict:
         )
         asset = root / "source/app/db/migrations/account_registration_guard_20261031_v1.json"
         payload = asset.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
+        digest = (
+            migration_hash.matching_digest(payload, checksums[0] if checksums else None)
+            or hashlib.sha256(payload).hexdigest()
+        )
         try:
             resource_version = json.loads(payload).get("version")
         except (ValueError, AttributeError) as error:
@@ -314,7 +319,10 @@ def execution_metadata(root: Path) -> dict:
         )
         asset = root / "source/app/db/migrations/execution_statements_20261025_v1.json"
         payload = asset.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
+        digest = (
+            migration_hash.matching_digest(payload, checksums[0] if checksums else None)
+            or hashlib.sha256(payload).hexdigest()
+        )
         try:
             resource_version = json.loads(payload).get("version")
         except (ValueError, AttributeError) as error:
@@ -345,7 +353,10 @@ def execution_metadata(root: Path) -> dict:
         )
         asset = root / "source/app/db/migrations/execution_cash_20261025_v1.json"
         payload = asset.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
+        digest = (
+            migration_hash.matching_digest(payload, checksums[0] if checksums else None)
+            or hashlib.sha256(payload).hexdigest()
+        )
         try:
             resource_version = json.loads(payload).get("version")
         except (ValueError, AttributeError) as error:
@@ -376,7 +387,10 @@ def execution_metadata(root: Path) -> dict:
         )
         asset = root / "source/app/db/migrations/execution_basis_20261025_v1.json"
         payload = asset.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
+        digest = (
+            migration_hash.matching_digest(payload, checksums[0] if checksums else None)
+            or hashlib.sha256(payload).hexdigest()
+        )
         try:
             resource_version = json.loads(payload).get("version")
         except (ValueError, AttributeError) as error:
@@ -407,7 +421,10 @@ def execution_metadata(root: Path) -> dict:
         )
         asset = root / "source/app/db/migrations/execution_report_inputs_20261026_v1.json"
         payload = asset.read_bytes()
-        digest = hashlib.sha256(payload).hexdigest()
+        digest = (
+            migration_hash.matching_digest(payload, checksums[0] if checksums else None)
+            or hashlib.sha256(payload).hexdigest()
+        )
         try:
             resource_version = json.loads(payload).get("version")
         except (ValueError, AttributeError) as error:
@@ -454,7 +471,9 @@ def execution_metadata(root: Path) -> dict:
         )
         resource = root / "source/app/db/migrations/execution_equity_reports_20261026_v1.json"
         raw = resource.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
+        digest = migration_hash.matching_digest(raw, checksums[0] if checksums else None) or (
+            hashlib.sha256(raw).hexdigest()
+        )
         calculator = (root / "source/app/services/execution_equity.py").read_text(encoding="utf-8")
         formulas = re.findall(r'^VERSION = "([^"]+)"', calculator, flags=re.MULTILINE)
         try:
@@ -502,8 +521,8 @@ if not exist ".env" (
   pause
   exit /b 1
 )
-echo PORTABLE PACKAGE V2.6 - CONFIGURATION EMBEDDED
-echo Open http://127.0.0.1:8002/monitoring-page
+echo PORTABLE PACKAGE V3.0 - CONFIGURATION EMBEDDED
+echo Open http://127.0.0.1:8002/crypto
 """
     r"""
 "runtime_python\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8002
@@ -602,11 +621,11 @@ def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
         "embeds_local_env": True,
         "secret_gate": "fail-closed scan before and after archive write",
         "encrypted": False,
-        "delivery": "V2.6 / Daily and 4H Crypto Research Workbench",
+        "delivery": "V3.0 / Daily and 4H Crypto Research Workbench",
         "application_version": tomllib.loads(
             (root / "source/pyproject.toml").read_text(encoding="utf-8")
         )["project"]["version"],
-        "ui_release": "V2.6",
+        "ui_release": "V3.0",
         "workbench_pages": [
             "Research",
             "Monitoring",
@@ -616,7 +635,7 @@ def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
             "Analysis",
             "Structure",
         ],
-        "landing_path": "/monitoring-page",
+        "landing_path": "/crypto",
         "research": research_metadata(root),
         "execution": execution_metadata(root),
         "legacy_stage_acceptance": {

@@ -13,7 +13,8 @@ bootstrap_runtime_environment()
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        # Credentials belong to the application, independently of launch cwd.
+        env_file=app_paths.repo_root / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -299,6 +300,8 @@ class Settings(BaseSettings):
     # report AuthMissing even when the key is present (usd_cny had no source).
     twelvedata_api_key: str = Field(default="", alias="TWELVEDATA_API_KEY")
     alpha_vantage_api_key: str = Field(default="", alias="ALPHA_VANTAGE_API_KEY")
+    coinmarketcap_api_key: str = Field(default="", alias="COINMARKETCAP_API_KEY", repr=False)
+    tushare_token: str = Field(default="", alias="TUSHARE_TOKEN", repr=False)
     history_mark_prices_keep_per_series: int = Field(
         default=720,
         alias="HISTORY_MARK_PRICES_KEEP_PER_SERIES",

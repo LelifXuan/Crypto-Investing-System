@@ -167,7 +167,7 @@ async def crypto_workspace_page(request: Request):
 
 @web_router.get("/traditional")
 async def traditional_workspace_page(request: Request):
-    return render_page(request, "交易工作区", "trading-workspace")
+    return render_page(request, "大宗与美股", "trading-workspace-traditional")
 
 
 # P06：环境与事件合并页（监控总览/宏观日历/市场事件引用相关摘要，工作区引用）。

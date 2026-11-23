@@ -175,7 +175,7 @@ def test_current_reference_search_links_and_spa_lifecycle(width, height):
         # Leave with a queued search. It must not render over another SPA page.
         search.fill("压缩")
         reveal_navigation(page)
-        page.locator('a[data-page-link="macro-calendar"]').click()
+        page.locator('a[data-page-link="market-structure"]').click()
         expect(page.locator(".knowledge-hero")).to_have_count(0)
         page.wait_for_timeout(350)
         expect(page.locator(".knowledge-hero")).to_have_count(0)

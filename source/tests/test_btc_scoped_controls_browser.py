@@ -45,7 +45,12 @@ def scoped_payload(expiry="2026-12-25", bucket="60D"):
         }
 
     value["futures"]["charts"]["leverage_pressure_timeline"] = chart(
-        "杠杆压力时间线", [("BTC 价格", [100000 + i for i in range(180)])]
+        "杠杆压力时间线",
+        [
+            ("BTC 价格", [100000 + i for i in range(180)]),
+            ("聚合 OI", [1_000_000_000 + i * 1000 for i in range(180)]),
+            ("Funding Z", [0.1] * 180),
+        ],
     )
     value["options"]["charts"] = {
         "key_levels_history": chart("关键价位迁移", [("Put Wall", [90000 + offset] * 180)]),
@@ -130,11 +135,14 @@ def test_local_controls_keep_unrelated_charts_scroll_and_focus(width, height, tm
             )
         ).to_have_count(1)
         reads = len(state["reads"])
+        # Exercise a real window change even though the default is now 30D.
+        choose(page, "btc-window", "中期 90D")
+        ready(page)
         page.evaluate("""() => {window.savedCharts = Object.fromEntries(
           [...document.querySelectorAll('.btc-chart-card canvas')]
             .map(c => [c.id,Chart.getChart(c)]));}""")
         control = page.locator('[data-dropdown-id="btc-window"]')
-        control.scroll_into_view_if_needed()
+        control.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
         before = control.bounding_box()["y"]
         choose(page, "btc-window", "短期 30D")
         ready(page)

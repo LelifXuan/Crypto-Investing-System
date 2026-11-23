@@ -55,6 +55,7 @@ def test_builder_uses_historical_identity_units_and_independent_clocks():
         "BTC 标记价",
         "Binance OI",
         "日均结算费率 Z",
+        "日均结算费率",
     ]
     assert chart["datasets"][0]["unit"] == "USDT" and chart["datasets"][1]["unit"] == "USDT"
     index = chart["labels"].index("2026-09-05")
