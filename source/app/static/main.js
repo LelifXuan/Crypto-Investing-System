@@ -37,10 +37,14 @@ const loadPageModule = (path) => {
 const pageModules = {
   "research-workbench": () => loadPageModule("./pages/research.js"),
   "market-analysis": () => loadPageModule("./pages/analysis.js"),
+  "stock-analysis": () => loadPageModule("./pages/analysis.js"),
+  "traditional-analysis": () => loadPageModule("./pages/analysis.js"),
   // FIX-2 / P1-2 (2026-11-16): cross_page_check 渲染迁入后为契约级变更，
   // 按 ai-strategy 先例钉住模块版本，确保旧缓存不再继续服务无核验注记的旧页。
   "monitoring-overview": () => loadPageModule("./pages/monitoringHome.js?v=cross-page-check-v1"),
   "market-structure": () => loadPageModule("./pages/structure/index.js"),
+  "stock-structure": () => loadPageModule("./pages/structure/index.js"),
+  "traditional-structure": () => loadPageModule("./pages/structure/index.js"),
   "market-events": () => loadPageModule("./pages/market_events.js"),
   "macro-calendar": () => loadPageModule("./pages/macro_calendar.js"),
   "knowledge-base": () => loadPageModule("./pages/knowledge.js"),
@@ -65,13 +69,17 @@ const PAGE_META = {
   "macro-calendar": { title: "宏观日历", group: "研究", route: "/macro-calendar-page", layout: "overview" },
   "market-analysis": { title: "技术指标", group: "Crypto", route: "/indicators-page", layout: "analysis" },
   "market-structure": { title: "形态结构", group: "Crypto", route: "/structure-page", layout: "analysis" },
+  "stock-analysis": { title: "技术指标", group: "美股", route: "/stocks/indicators", layout: "analysis" },
+  "stock-structure": { title: "形态结构", group: "美股", route: "/stocks/structure", layout: "analysis" },
+  "traditional-analysis": { title: "技术指标", group: "指数与黄金", route: "/traditional/indicators", layout: "analysis" },
+  "traditional-structure": { title: "形态结构", group: "指数与黄金", route: "/traditional/structure", layout: "analysis" },
   "btc-derivatives": { title: "BTC 衍生品市场", group: "Crypto", route: "/btc-derivatives-page", layout: "analysis" },
   "ai-strategy": { title: "机会扫描", group: "Crypto", route: "/strategy-page", layout: "workbench" },
   "ashare-etf": { title: "A股 ETF", group: "配置", route: "/ashare-etf-page", layout: "workbench" },
   "gold-allocation": { title: "黄金配置", group: "配置", route: "/gold-allocation-page", layout: "workbench" },
   "knowledge-base": { title: "知识百科", group: "参考", route: "/knowledge-page", layout: "reference" },
   "trading-workspace": { title: "Crypto 工作区", group: "交易工作区", route: "/crypto", layout: "workbench" },
-  "trading-workspace-traditional": { title: "大宗与美股", group: "交易工作区", route: "/traditional", layout: "workbench" },
+  "trading-workspace-traditional": { title: "指数与黄金", group: "交易工作区", route: "/traditional", layout: "workbench" },
   // P06：环境与事件合并页。
   "market-context": { title: "环境与事件", group: "研究", route: "/context", layout: "overview" },
 };
@@ -84,11 +92,9 @@ let activePageId = null;
 let spaNavigationInFlight = false;
 let routeEnterCleanupTimer = null;
 let pageIdentityCleanupTimer = null;
-// When a nav click lands while the previous page's boot() is still settling
-// (mount() may await a data fetch), the click used to be silently dropped —
-// the link felt dead and verify_pages' SPA-switch test timed out waiting for
-// content that never came. Queue the pending navigation instead and flush it
-// once the in-flight boot settles.
+// Serialize DOM/module initialization, keeping the latest navigation intent.
+// Controllers with backgroundMount explicitly allow unmount during their
+// initial data read; those requests must not hold this navigation queue.
 let pendingSpaNavigation = null;
 const assetLoadPromises = new Map();
 
@@ -178,7 +184,7 @@ function loadScriptOnce(src, globalName) {
 async function ensureAssetsForPage(pageId) {
   if (pageId === "research-workbench") ensureStylesheetOnce(`/static/research.css${assetVersion}`, "research.css");
   if (
-    pageId === "market-analysis" ||
+    pageId === "market-analysis" || pageId === "stock-analysis" || pageId === "traditional-analysis" ||
     pageId === "btc-derivatives" ||
     pageId === "gold-allocation" ||
     pageId === "ashare-etf" ||
@@ -229,7 +235,9 @@ function setDocumentTitleForPage(pageId) {
   if (heading) heading.textContent = title;
   const breadcrumb = document.getElementById("app-breadcrumb");
   if (breadcrumb) breadcrumb.textContent = meta.group;
-  document.title = `${title} | Market Research Terminal`;
+  const marketTitle = pageId.endsWith("-analysis") || pageId.endsWith("-structure")
+    ? `${meta.group} · ${title}` : title;
+  document.title = `${marketTitle} | Market Research Terminal`;
   document.body.dataset.pageTitle = title;
   document.body.dataset.pageLayout = meta.layout;
   setActiveNavigation(pageId);
@@ -483,7 +491,27 @@ async function boot() {
     // and return a teardown-only controller. Wrapper modules expose an
     // explicit mount() and opt into the second lifecycle step.
     if (renderResult && typeof renderResult.mount === "function") {
-      await activeController.mount();
+      const controller = activeController;
+      const scope = activeCommandScope;
+      if (renderResult.backgroundMount === true) {
+        // Opt-in requires a synchronous teardown that aborts pending reads and
+        // guards late page mutations. Never let an old mount rejection clear a
+        // newer page's controller, commands, or content (including A→B→A).
+        void Promise.resolve(controller.mount()).catch((error) => {
+          if (activeController !== controller || activeCommandScope !== scope
+              || document.body.dataset.page !== pageId || error?.name === "AbortError") return;
+          console.error("page:mount:error", pageId, error);
+          scope?.destroy();
+          activeCommandScope = null;
+          activeController = null;
+          void Promise.resolve(controller.unmount()).catch((cleanupError) => {
+            console.error("page:unmount:error", pageId, cleanupError);
+          });
+          renderFatalPageError("页面渲染失败", "页面初始化过程中出现运行时错误，请刷新或稍后重试。", "mount");
+        });
+      } else {
+        await controller.mount();
+      }
     }
     enterMountedPage();
   } catch (error) {
@@ -499,6 +527,9 @@ async function boot() {
 }
 
 const scheduleBoot = () => {
+  // Initial boot uses this entry too: keep a click during module loading from
+  // launching a second boot against the same root before a controller exists.
+  spaNavigationInFlight = true;
   document.body.classList.add("is-page-loading");
   void boot().finally(() => {
     spaNavigationInFlight = false;

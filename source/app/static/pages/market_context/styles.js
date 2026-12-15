@@ -10,12 +10,26 @@
 const MC_STYLE_HREF = "/static/pages/market_context/context.css";
 const MC_STYLE_KEY = "market_context/context.css";
 
+const pendingStyles = new WeakMap();
+
 export function ensureContextStyles() {
-  if (typeof document === "undefined") return;
-  const existing = document.querySelector(`link[rel="stylesheet"][href*="${MC_STYLE_KEY}"]`);
-  if (existing) return;
-  const link = document.createElement("link");
+  if (typeof document === "undefined") return Promise.resolve();
+  let link = document.querySelector(`link[rel="stylesheet"][href*="${MC_STYLE_KEY}"]`);
+  if (link?.sheet) return Promise.resolve();
+  if (link && pendingStyles.has(link)) return pendingStyles.get(link);
+  const created = !link;
+  link ||= document.createElement("link");
   link.rel = "stylesheet";
   link.href = MC_STYLE_HREF;
-  document.head.appendChild(link);
+  const ready = new Promise((resolve, reject) => {
+    link.addEventListener("load", resolve, { once: true });
+    link.addEventListener("error", () => {
+      link.remove();
+      pendingStyles.delete(link);
+      reject(new Error("环境页面样式加载失败"));
+    }, { once: true });
+  });
+  pendingStyles.set(link, ready);
+  if (created) document.head.appendChild(link);
+  return ready;
 }

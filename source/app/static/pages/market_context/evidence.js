@@ -1,4 +1,5 @@
 // Current observations and news do not become point-in-time decision inputs.
+import { missingSegments } from "./newsTranslation.js";
 export function esc(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -18,36 +19,54 @@ const GROUPS = [
   ["inflation_labor", "通胀与就业", ["inflation", "growth_labor"]],
   ["risk_appetite", "风险偏好与跨资产", ["cross_asset_confirmation"]],
 ];
-const INVALID = new Set(["missing", "pending", "pending_release", "unavailable", "unavailable_placeholder",
-  "auth_missing", "source_error", "source_unavailable", "disabled", "not_configured", "parser_error"]);
+// A published overview and an individually valid reading are both required.
+// The overview's status describes scoring, independent of observation quality.
 export function observations(overview) {
-  return (overview?.layers || []).flatMap(layer => layer.indicators || []).filter(item =>
-    !INVALID.has(item.status) && item.value_num !== null && item.value_num !== undefined
-    && item.value_num !== "" && typeof item.value_num !== "boolean" && Number.isFinite(Number(item.value_num)));
+  if (overview?.freshness_state !== "fresh" || !Array.isArray(overview.layers)) return [];
+  return overview.layers.flatMap(layer => layer?.indicators || []).filter(item =>
+    ["ok", "live"].includes(item?.status)
+    && (item.fallback_level == null || item.fallback_level === "live_api")
+    && !["stale", "cached", "web_cached", "stale_cache", "seed_cache"].includes(item.signal_state)
+    && ["number", "string"].includes(typeof item.value_num)
+    && String(item.value_num).trim() !== "" && Number.isFinite(Number(item.value_num)));
 }
+const readingFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2, signDisplay: "negative" });
+const impactLabels = new Map([["bullish", "偏多"], ["bearish", "偏空"], ["neutral", "中性"]]);
 function observationRow(item) {
-  const value = Number(item.value_num).toLocaleString("zh-CN", { maximumFractionDigits: 4 });
+  const value = readingFormat.format(item.value_num);
+  const tone = item.is_scored && impactLabels.has(item.direction) ? item.direction : "unscored";
+  const impact = impactLabels.get(tone) || "暂无方向判断";
   const date = clock(item.observation_ts).slice(0, 10);
-  const stale = item.status === "stale" || item.status === "cached";
   return `<li data-observation="${esc(item.indicator_key)}">
     <span class="mc-key">${esc(item.display_label || item.label)}</span>
-    <span class="mc-val">${esc(value)}${item.unit ? `<small> ${esc(item.unit)}</small>` : ""}</span>
-    <span class="mc-src">${esc(item.source_provider)}${stale ? " · 旧读数" : ""}</span>
+    <span class="mc-reading mc-reading--${tone}">
+      ${impactLabels.has(tone) ? `<span class="mc-impact-label">${impact}</span>` : ""}
+      <data class="mc-val" data-impact="${tone}" value="${esc(item.value_num)}" title="${impact} · 原值 ${esc(item.value_num)} ${esc(item.unit)}">${esc(value)}${item.unit ? `<small> ${esc(item.unit)}</small>` : ""}</data>
+    </span>
+    <span class="mc-src">${esc(item.source_provider)}</span>
     ${date ? `<time class="mc-time" title="数据所属日期">${esc(date)}</time>` : ""}</li>`;
 }
-export function observationGroups(overview) {
+export function pendingGroup(title, phase) {
+  return `<section class="mc-group mc-pending" aria-busy="true" aria-label="${esc(title)}">
+    <h3>${esc(title)}</h3><div style="${phase}" aria-hidden="true"><i></i><i></i><i></i></div></section>`;
+}
+export function observationGroups(overview, pendingPhase = null) {
+  if (pendingPhase !== null) return GROUPS.map(([, title]) => pendingGroup(title, pendingPhase)).join("");
+
   const visible = new Set(observations(overview));
+  if (!visible.size) return '<p class="mc-empty mc-macro-empty">宏观读数暂不可用</p>';
   return GROUPS.map(([id, title, layers]) => {
     const seen = new Set();
-    const items = (overview?.layers || []).filter(layer => layers.includes(layer.layer_key))
+    const items = overview.layers.filter(layer => layers.includes(layer?.layer_key))
       .flatMap(layer => layer.indicators || []).filter(item => {
         if (!visible.has(item) || seen.has(item.indicator_key)) return false;
         seen.add(item.indicator_key); return true;
       });
     return `<section class="mc-group" data-mc-group="${id}"><h3>${title}</h3>
       ${items.length ? `<ul>${items.slice(0, 6).map(observationRow).join("")}</ul>
-        ${items.length > 6 ? `<details data-mc-fold="${id}"><summary>其余 ${items.length - 6} 项</summary>
-          <ul>${items.slice(6).map(observationRow).join("")}</ul></details>` : ""}`
+        ${items.length > 6 ? `<button type="button" class="mc-more" data-mc-fold="${id}"
+          aria-haspopup="dialog" aria-controls="mc-observation-drawer">其余 ${items.length - 6} 项</button>
+          <template><ul class="mc-drawer-list">${items.slice(6).map(observationRow).join("")}</ul></template>` : ""}`
         : '<p class="mc-empty">本组暂无有效观测。</p>'}</section>`;
   }).join("");
 }
@@ -55,18 +74,46 @@ function safeLink(value) {
   try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : ""; }
   catch { return ""; }
 }
-export function newsHtml(news, { failed = false } = {}) {
+function newsTimes(item, payload) {
+  const kind = payload.source_event_time_kind;
+  const eventTime = clock(item.ts_event);
+  const published = clock(payload.source_published_at) || (kind === "published" ? eventTime : "");
+  const received = clock(item.ts_ingest);
+  const times = [published ? `来源发布 ${published}` : "首次发布时间待核"];
+  if (kind === "updated" && eventTime) times.push(`来源更新 ${eventTime}`);
+  if (!published && kind !== "updated" && eventTime) times.push(`记录时间 ${eventTime}`);
+  if (received) times.push(`系统接收 ${received}`);
+  return times.join(" · ");
+}
+function newsDirection(payload) {
+  const direction = payload?.news_direction;
+  return impactLabels.has(direction) ? direction : "neutral";
+}
+export function newsHtml(news, { failed = false, translation } = {}) {
   const items = Array.isArray(news) ? news : [];
-  return `<section class="mc-group mc-news" data-mc-group="news"><h3>市场动态</h3>
-    ${items.length ? `<ul>${items.map(item => {
+  const pending = items.filter(item => missingSegments(item).some(text => !translation?.cache.has(text)));
+  const quota = pending.some(item => ["mymemory_daily_quota_exhausted", "FailedOperation.NoFreeAmount"].includes(item.payload_json?.translation_error));
+  const messages = { preparing: "正在准备浏览器英中语言包…", working: "正在使用浏览器翻译…", activate: "浏览器需要一次点击以启动英中翻译", unavailable: "当前浏览器暂不支持本地翻译", failed: "本地翻译未完成" };
+  const message = pending.length ? [quota && "翻译服务免费额度已用尽", messages[translation?.state]].filter(Boolean).join(" · ") : "";
+  const action = pending.length && ["activate", "failed"].includes(translation?.state);
+  return `<section class="mc-group mc-news" data-mc-group="news"><header class="mc-news-head"><h3 id="mc-news-heading">市场动态</h3>
+    ${items.length ? `<span>${items.length} 条报道</span>` : ""}</header>
+    ${message || action ? `<div class="mc-news-status"><span role="status">${esc(message)}</span>${action ? `<button type="button" data-mc-translate>${translation.state === "activate" ? "继续翻译" : "重试翻译"}</button>` : ""}</div>` : ""}
+    ${items.length ? `<div class="mc-news-window" role="region" tabindex="0" aria-labelledby="mc-news-heading"><ul>${items.map(item => {
       const payload = item.payload_json || {};
-      const title = payload.translated_title || item.title || "";
-      const summary = payload.translated_summary || item.summary || "";
+      const title = payload.translated_title || translation?.cache.get(item.title) || item.title || "";
+      const summary = payload.translated_summary || translation?.cache.get(item.summary) || item.summary || "";
       const href = safeLink(payload.url || payload.link || payload.source_url);
-      return `<li><article><h4>${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>` : esc(title)}</h4>
-        ${summary ? `<p>${esc(summary)}</p>` : ""}<footer>${esc(item.source)} · ${esc(clock(item.ts_event))}</footer></article></li>`;
-    }).join("")}</ul>` : `<p class="mc-empty">${failed
-      ? "市场动态读取失败，未能确认当前是否有新闻；可点上方「重新读取」重试。"
+      const id = item.event_id || href || JSON.stringify([item.source, item.ts_event, item.title]);
+      const tone = newsDirection(payload);
+      return `<li><details data-mc-news-id="${esc(id)}">
+        <summary><span class="mc-news-tone mc-reading mc-reading--${tone}" data-news-direction="${tone}"><span class="mc-impact-label">${impactLabels.get(tone)}</span></span><h4>${esc(title || "无标题报道")}</h4></summary>
+        <footer><strong>${esc(item.source)}</strong> · ${esc(newsTimes(item, payload))}</footer>
+        ${summary ? `<p>${esc(summary)}</p>` : ""}
+        ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">阅读原文</a>` : ""}
+      </details></li>`;
+    }).join("")}</ul></div>` : `<p class="mc-empty">${failed
+      ? "市场动态读取失败，未能确认当前是否有新闻；可点上方「刷新」重试。"
       : "已读取，窗口内暂无新闻记录。"}</p>`}</section>`;
 }
 
@@ -89,11 +136,11 @@ export function timelineHtml(timeline, { failed = false } = {}) {
   // 读成功但为空才是"确实没有"。把两者写成同一句会让读者把故障读成真实零结果
   // （ACCEPTANCE §2：无事件必须是实际查询后的真实零结果）。
   if (failed) {
-    return `<section class="mc-group mc-timeline" data-mc-group="timeline" data-mc-state="failed"><h3>事件日历</h3><p class="mc-empty">事件日历读取失败，未能确认当前排期；可点上方「重新读取」重试。</p></section>`;
+    return `<section class="mc-group mc-timeline" data-mc-group="timeline" data-mc-state="failed"><h3>事件日历</h3><p class="mc-empty">事件日历读取失败，未能确认当前排期；可点上方「刷新」重试。</p></section>`;
   }
   const events = timeline?.all_events || timeline?.summary_events || [];
   return `<section class="mc-group mc-timeline" data-mc-group="timeline"><h3>事件日历</h3>
-    ${events.length ? `<ul>${events.slice(0, 12).map(event => `<li>
+    ${events.length ? `<ul class="mc-timeline-window" tabindex="0" aria-label="事件排期">${events.map(event => `<li>
       <span class="mc-key">${esc(event.display_title || "宏观事件")}</span>
       <time class="mc-time">${esc(clock(event.event_time))}</time>
       <span class="mc-state" data-event-timing="${esc(event.timing || "")}"${

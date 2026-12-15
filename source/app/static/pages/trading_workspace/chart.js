@@ -115,7 +115,10 @@ export function renderPriceChart(selection, options = {}) {
     return overlay.kind === "region" ? `<polygon class="tws-pattern-region" points="${mapped.join(" ")}"/>`
       : `<polyline class="tws-pattern-${escapeHtml(overlay.kind)}" points="${mapped.join(" ")}" fill="none"/>`;
   }).join("");
+  const firstBar = selection.priceCandles?.[0];
   const model = {
+    instrumentId: firstBar?.instrument_id || selection.instrument?.instrument_id || null,
+    timeframe: firstBar?.timeframe || selection.series?.[0]?.bar_interval || null,
     observations: allPoints.map((point) => ({ value: point.raw, event_time: point.iso })),
     priceCandles: selection.priceCandles || [],
     priceReference: { levels: levels.map(({ label, price }) => ({ label, price })) },
@@ -153,7 +156,7 @@ export function renderPriceChart(selection, options = {}) {
     </div>
     <script type="application/json" data-ws-chart-points-data>${jsonForScript(pointData)}</script>
     ${options.includeModel === false ? "" : `<script type="application/json" data-ws-chart-model>${jsonForScript(model)}</script>`}
-    <p class="tws-caption">最新收盘 ${escapeHtml(formatAxisValue(Number(allPoints.at(-1).raw)))} · K线开盘 ${escapeHtml(allPoints.at(-1).iso.slice(0, 16).replace("T", " "))} UTC · 共 ${total} 个观测</p>
+    <p class="tws-caption">最新收盘 ${escapeHtml(allPoints.at(-1).raw)} · K线开盘 ${escapeHtml(allPoints.at(-1).iso.slice(0, 16).replace("T", " "))} UTC · 共 ${total} 个观测</p>
   </div>`;
 }
 
@@ -168,14 +171,16 @@ export function mountPriceChart(root) {
   try { points = JSON.parse(dataEl.textContent || "[]"); model = JSON.parse(modelEl.textContent || "{}"); }
   catch { return { destroy: () => {} }; }
   if (points.length < 2) return { destroy: () => {} };
-  const total = points.length, minCount = Math.min(total, 12);
+  let total = points.length, minCount = Math.min(total, 12);
   const { padL, padR, padT, padB } = GEOMETRY;
   let W = GEOMETRY.W, H = GEOMETRY.H;
   let plotW = W - padL - padR, plotH = H - padT - padB;
   let svg = canvas.querySelector("[data-ws-chart-svg]");
   let crosshair = canvas.querySelector("[data-ws-chart-crosshair]");
   let visible = points, start = 0, count = total, activeIndex = -1, dragging = null;
+  const idleReadout = readout.textContent;
   const hideCrosshair = () => {
+    if (activeIndex >= 0) readout.textContent = idleReadout;
     activeIndex = -1;
     crosshair.hidden = true;
     crosshair.setAttribute("hidden", "");
@@ -332,7 +337,52 @@ export function mountPriceChart(root) {
     if (!destroyed && (Math.round(bounds.width) !== W || Math.round(bounds.height) !== H)) renderWindow();
   });
   resizeObserver.observe(canvas);
-  return { destroy: () => {
+  // The panel may have opened on fallback candles. A structure publication
+  // must update its candles, geometry and labels together. Keep the canvas
+  // mounted so a late response never discards focus, pointer capture or zoom.
+  function refresh(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const next = template.content.querySelector("[data-ws-chart-slot][data-ws-chart-state='ready']");
+    if (!next || destroyed) return false;
+    const nextModel = next.querySelector("[data-ws-chart-model]").textContent;
+    const changed = nextModel !== modelEl.textContent;
+    if (changed) {
+      const nextData = next.querySelector("[data-ws-chart-points-data]").textContent;
+      const incoming = JSON.parse(nextModel);
+      // A higher-timeframe structure can share an opening timestamp with
+      // the previous chart. Its bars are not the user's earlier selection.
+      const sameSeries = incoming.instrumentId === model.instrumentId && incoming.timeframe === model.timeframe;
+      const first = Date.parse(points[start].iso);
+      const cursor = activeIndex >= 0 ? Date.parse(points[activeIndex].iso) : null;
+      const pinned = start + count === total;
+      const full = count === total;
+      points = JSON.parse(nextData);
+      model = incoming;
+      total = points.length;
+      minCount = Math.min(total, 12);
+      if (full || !sameSeries) count = total;
+      const match = sameSeries && !pinned ? points.findIndex(point => Date.parse(point.iso) === first) : -1;
+      start = match < 0 ? total - count : match;
+      activeIndex = sameSeries && cursor !== null ? points.findIndex(point => Date.parse(point.iso) === cursor) : -1;
+      if (!sameSeries) finishDrag();
+      slot.dataset.wsChartPoints = String(total);
+      dataEl.textContent = nextData;
+      modelEl.textContent = nextModel;
+      readout.textContent = idleReadout;
+    }
+    slot.querySelector(".tws-chart-title")?.remove();
+    const title = next.querySelector(".tws-chart-title");
+    if (title) slot.prepend(title);
+    slot.querySelector(".tws-caption").replaceWith(next.querySelector(".tws-caption"));
+    // Replace the window provenance and key levels around the live chart.
+    for (const node of [...root.childNodes]) if (node !== slot) node.remove();
+    while (next.previousSibling) slot.before(next.parentNode.firstChild);
+    while (next.nextSibling) slot.after(next.parentNode.lastChild);
+    if (changed) renderWindow();
+    return true;
+  }
+  return { refresh, destroy: () => {
     destroyed = true;
     resizeObserver.disconnect();
     finishDrag();

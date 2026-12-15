@@ -90,6 +90,8 @@ export const JUDGMENT_VERSION_LABELS = {
   "trading-workspace-setups-v1": "机会规则 v1",
   "trading-workspace-lifecycle-v1": "生命周期口径 v1",
   "trading-workspace-projection-v1": "发布投影 v1",
+  "trading-workspace-projection-v2": "发布投影 v2",
+  "trading-workspace-projection-v3": "发布投影 v3",
   "trading-workspace-timeline-v1": "期限口径 v1",
 };
 
@@ -131,7 +133,7 @@ export const REVISION_KIND_META = {
   substantive: {
     label: "实质修订",
     tone: "chip-info",
-    note: "触发/失效/目标等条件发生了变化；旧版条件不能套用到新版结论上。",
+    note: "冻结记录有修订。请对照哪些条件发生了变化，分别核对各自结果。",
   },
   republished: {
     label: "同条件重发",
@@ -226,7 +228,7 @@ export const TRACKING_STATUS_META = {
   idle: {
     label: "已读取，等待结论",
     tone: "chip-info",
-    note: "后台已推进到最新已闭合 K 线，冻结条件仍未满足。",
+    note: "后台已核对部分收盘数据，尚无终止结论。进度以最后核对时间为准。",
   },
   running: {
     label: "正在推进",
@@ -376,7 +378,7 @@ export function describeFrozenAssumptions(judgment) {
 // 原始判断（冻结条件）
 // ---------------------------------------------------------------------------
 
-const CONDITION_LABELS = {
+export const CONDITION_LABELS = {
   entry_zone_low: "入场区下沿",
   entry_zone_high: "入场区上沿",
   chase_limit: "追价上限",
@@ -611,8 +613,7 @@ export function buildEventRows(events) {
  * 先后顺序；把歧义排除在分母外会让"到达目标"看起来比事实更好，把它算作
  * 失败又会编造顺序。逐类计数并标注"不计入胜负"是唯一不篡改事实的表达。
  */
-export function summariseTrackedEvents(events) {
-  const rows = buildEventRows(events);
+export function summariseTrackedEvents(events, rows = buildEventRows(events)) {
   const counts = new Map();
   for (const row of rows) counts.set(row.kind, (counts.get(row.kind) || 0) + 1);
   const summaryRows = Object.keys(TRACK_KIND_META)
@@ -684,7 +685,30 @@ export function describeTrackingEntry(trackingRow, judgment) {
 // 只读演变（derived_only）：不是事实，绝不可与 tracked 混读
 // ---------------------------------------------------------------------------
 
+export const EVENT_TIMING_LABELS = {
+  before_publication: "发布前回放",
+  overlaps_publication: "事件 K 线跨越发布时间",
+  after_publication: "首个事件在发布后",
+  unknown: "暂无可核对的事件时间",
+};
+
+export const OBSERVATION_NOTES = {
+  tracking_unavailable: "追踪记录暂不可用。",
+  incomplete_events: "事件与追踪记录不完整，暂不能核对。",
+  ambiguous: "同一根 K 线触及两侧边界，先后不明，不计胜负。",
+  untriggered: "追踪结束前未确认触发。",
+  open: "尚未得到终态记录。",
+  window_ended: "观察期结束，未确定退出价格。",
+  publication_uncertain: "无法把这次触价归入发布后的完整观察区间。",
+  no_execution_model: "已记录触价，未冻结完整的模拟成交及成本规则。",
+};
+
 export const EVOLUTION_STATUS_TEXT = {
+  coverage_gap: "时间序列不连续，已在缺口前停止。休市时段也需核对。",
+  unknown_clock: "判断或行情时间无法核实，已停止重算。",
+  unconfirmed_bar: "缺少收盘后的来源确认，已停止重算。",
+  source_mismatch: "行情来源缺失或变化，已停止重算。",
+  invalid_bar: "K 线价格缺失或超出范围，已停止重算。",
   evolving: "已按当前已闭合 K 线重算",
   no_judgments: "没有留存判断，无法重算",
   unknown_no_bars: "当前没有可用的已闭合 K 线，重算暂不可用",

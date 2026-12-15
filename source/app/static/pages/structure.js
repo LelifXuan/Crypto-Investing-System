@@ -1,4 +1,5 @@
-import { classicPatternCandidates, primaryStructure, referenceScopeFromUrl } from "./structureReading.js";
+import { classicPatternCandidates, primaryStructure, reversalFrames, currentStructureView, shortClassicWindow, reversalMinimum } from "./structureReading.js";
+import { flowReference } from "./flowReference.js";
 import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {
   chartSkeleton,
@@ -11,17 +12,15 @@ import {
   statusChip,
 } from "../core/dom.js";
 import { api, invalidateCache } from "../core/api.js";
-import { waitForPrecomputeTask } from "../core/precompute.js";
-import { appState, getInstrumentMeta, persistState } from "../core/state.js";
-import { FRESHNESS_STATUS_TEXT } from "../core/freshness.js";
+import { createTaskRereader, waitForPrecomputeTask } from "../core/precompute.js";
+import { chartWindowReady, checkReferenceInstrument, persistReferenceSelection, referenceState, REFERENCE_TIMEFRAMES } from "./referenceInstruments.js";
 import { mountDropdown } from "../ui/dropdown.js";
-import { mountResearchDivergence } from "../ui/researchDivergence.js";
 import { getSeriesColor, getPatternFill } from "../ui/charts.js";
 
 import { layoutStructureLabels, measureStructureLabelGutter } from "./structureLabels.js";
 import { renderDisclosureToggle, setDisclosureState } from "../ui/disclosure.js";
 
-const TIMEFRAMES = ["1h", "4h", "1d", "1w", "1M"];
+let appState;
 const SYSTEMS = [
   { key: "all", label: "全部系统" },
   { key: "swing", label: "摆动结构" },
@@ -46,28 +45,18 @@ const VIEWPORT_CONFIG = {
   "1M": { minBars: 40, maxBars: 156, defaultFocusBars: 80, contextBars: 156, snapshotBars: 260, minPadding: 10, rightPadding: 4 },
 };
 
-function getStoredViewportMode() {
-  try {
-    return localStorage.getItem("structureViewportMode") || "focus";
-  } catch {
-    return "focus";
-  }
-}
-
 const state = {
-  sidebarCollapsed: (()=>{try{return localStorage.getItem("structureSidebarCollapsed") === "true";}catch{return false;}})(),
+  sidebarCollapsed: false,
   selectedSystem: "all",
   minConfidence: 0.5,
   confidenceFilter: "curated",
-  priceMode: (()=>{try{return localStorage.getItem("structurePriceMode") === "line" ? "line" : "candles";}catch{return "candles";}})(),
-  viewMode: getStoredViewportMode(),
+  priceMode: "candles",
+  viewMode: "focus",
   requestToken: 0,
+  chartTimeframe: null,
   bundle: null,
 };
 
-if (!VIEWPORT_LABELS[state.viewMode]) {
-  state.viewMode = "focus";
-}
 
 const BIAS_LABELS = {
   unavailable: "待确认",
@@ -143,13 +132,13 @@ function matchesSelectedSystem(system) {
 }
 
 function renderShell() {
-  const instrument = getInstrumentMeta(appState.selectedInstrumentId);
+  const instrument = appState.instrument;
   return setRoot(`
     <section class="structure-page structure-page-compact">
       <section class="hero-card structure-toolbar-card" aria-label="形态结构筛选与数据状态">
         <div class="toolbar-grid">
           <label class="field">
-            <span>交易品种</span>
+            <span>${appState.group === "stock" ? "美股标的 · OKX 现货" : "交易品种"}</span>
             <button class="dropdown"
                     data-dropdown-id="structure-instrument"
                     data-dropdown-size="default"
@@ -157,7 +146,7 @@ function renderShell() {
                     aria-haspopup="listbox"
                     aria-expanded="false">
               <span class="dropdown-icon" data-slot="icon" hidden></span>
-              <span class="dropdown-label">${(() => { const m = appState.instruments.find(i => i.id === appState.selectedInstrumentId); return m ? `${m.code} · ${m.name}` : ""; })()}</span>
+              <span class="dropdown-label">${instrument ? `${instrument.code} · ${instrument.name}` : ""}</span>
               <span class="dropdown-arrow" aria-hidden="true"><svg viewBox="0 0 10 10" width="11" height="11"><path d="M2 4l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
             </button>
           </label>
@@ -224,15 +213,18 @@ function renderShell() {
           <div class="structure-main-head">
             <div>
               <p class="eyebrow">形态叠加图</p>
-              <h2>${escapeHtml(instrument.code)} · ${escapeHtml(appState.selectedTimeframe)}</h2>
+              <h2>${escapeHtml(instrument?.code || appState.selectedInstrumentId)} · ${escapeHtml(appState.selectedTimeframe)}</h2>
             </div>
             <div class="structure-main-actions">
+              ${appState.group === "stock" ? '<button type="button" class="secondary" data-equity-jump aria-controls="equity-flows" aria-expanded="false">原股资金</button>' : ""}
+              <button type="button" class="secondary" data-flow-jump aria-controls="structure-order-flow">订单流研究</button>
               <div id="structure-chart-state" class="structure-chart-state" aria-live="polite"></div>
               ${renderDisclosureToggle({ id: "structure-sidebar-toggle", controls: "structure-summary-panel", expanded: !state.sidebarCollapsed, expandLabel: "展开结构解读", collapseLabel: "收起结构解读" })}
             </div>
           </div>
           <div id="structure-statusbar" class="structure-chart-status" aria-live="polite"></div>
-          <div id="structure-chart-panel" class="structure-chart-panel loading">正在加载结构快照…</div>
+          <div id="structure-search-notes" aria-live="polite"></div>
+          <div id="structure-chart-panel" class="structure-chart-panel"></div>
         </article>
 
         <!-- 解耦批视觉修缮（2026-10-11）：右侧系统摘要卡在快照到达前渲染
@@ -251,7 +243,8 @@ function renderShell() {
           </div>
         </article>
       </section>
-
+      ${appState.group === "stock" ? '<div id="equity-flows" hidden></div>' : ""}
+      <div id="structure-order-flow"></div>
     </section>
   `);
 }
@@ -288,7 +281,7 @@ function formatAxisTime(value, timeframe) {
   return formatted.slice(0, 5);
 }
 
-function buildChartScale(candles, width, height, minPrice, maxPrice, { compactAxis = false, labelsBelow = false, annotationWidth = 112 } = {}) {
+function buildChartScale(candles, width, height, minPrice, maxPrice, { compactAxis = false, labelsBelow = false, annotationWidth = 40 } = {}) {
   // 窄容器时压缩刻度边距,给绘图区留出空间;字号保持 CSS 像素不变。
   const margin = compactAxis
     ? { top: 52, right: 14, bottom: 50, left: 52 }
@@ -325,6 +318,18 @@ function buildLinePath(points, scale) {
     .join(" ");
 }
 
+function buildCloseMarkup(candles, scale) {
+  // SVG moveto alone has no visible stroke. A single published close has
+  // a position but no slope, so show that point without inventing a segment.
+  if (candles.length === 1) {
+    const bar = candles[0], close = Number(bar.close);
+    if (!Number.isFinite(close) || close <= 0) return "";
+    const title = `${structureChartTime(bar.ts_open,true)} UTC · 收 ${bar.close}`;
+    return `<circle data-structure-close-line cx="${scale.xForIndex(0).toFixed(2)}" cy="${scale.yForPrice(close).toFixed(2)}" r="4" fill="var(--ink)"><title>${escapeHtml(title)}</title></circle>`;
+  }
+  return `<path data-structure-close-line d="${buildLinePath(candles, scale)}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>`;
+}
+
 function buildCandleMarkup(candles, scale) {
   const css = getComputedStyle(document.documentElement);
   const bull = css.getPropertyValue("--bull").trim() || "#34745f";
@@ -359,7 +364,7 @@ function buildAxisMarkup(candles, scale, { compactAxis = false } = {}) {
   const xMarkup = xTicks
     .map((index) => {
       const x = scale.xForIndex(index);
-      const label = formatAxisTime(candles[index]?.ts_open, appState.selectedTimeframe);
+      const label = formatAxisTime(candles[index]?.ts_open, state.chartTimeframe || appState.selectedTimeframe);
       return `
         <line class="structure-svg-grid vertical" x1="${x.toFixed(2)}" y1="${scale.plot.y}" x2="${x.toFixed(2)}" y2="${(scale.plot.y + scale.plot.height).toFixed(2)}"></line>
         <text class="structure-svg-axis" x="${x.toFixed(2)}" y="${(scale.plot.y + scale.plot.height + 32).toFixed(2)}" text-anchor="middle">${escapeHtml(label)}</text>
@@ -390,13 +395,28 @@ function pointTime(point) {
   return normalizeTs(point?.ts ?? point?.timestamp ?? point?.ts_open ?? point?.time);
 }
 
+// Each normalized chart window owns its candle array. Reuse its time
+// lookup for every overlay anchor, with no references to retired windows.
+const candleTimes = new WeakMap();
 function nearestCandleIndex(candles, tsValue, fallbackIndex = 0) {
   const target = normalizeTs(tsValue);
   if (target === null || !candles.length) return fallbackIndex;
+  let lookup = candleTimes.get(candles);
+  if (!lookup) {
+    const exact = new Map();
+    const times = candles.map((candle, index) => {
+      const ts = normalizeTs(candle.ts_open);
+      if (ts !== null && !exact.has(ts)) exact.set(ts, index);
+      return ts;
+    });
+    lookup = { exact, times };
+    candleTimes.set(candles, lookup);
+  }
+  if (lookup.exact.has(target)) return lookup.exact.get(target);
+  // Preserve the first nearest candle on ties and tolerate missing times.
   let bestIndex = 0;
   let bestDistance = Number.POSITIVE_INFINITY;
-  candles.forEach((candle, index) => {
-    const ts = normalizeTs(candle.ts_open);
+  lookup.times.forEach((ts, index) => {
     if (ts === null) return;
     const distance = Math.abs(ts - target);
     if (distance < bestDistance) {
@@ -612,7 +632,7 @@ function extendOverlayToLatestCandle(mapped, role, candles, scale, item, priceGu
 }
 
 function viewportConfig() {
-  return VIEWPORT_CONFIG[appState.selectedTimeframe] || VIEWPORT_CONFIG["1d"];
+  return VIEWPORT_CONFIG[state.chartTimeframe || appState.selectedTimeframe] || VIEWPORT_CONFIG["1d"];
 }
 
 function calculateViewport(candles, geometry, backendViewport = null) {
@@ -880,8 +900,29 @@ function currentPriceGuide(snapshot, candles) {
   // level check when the snapshot verdict is missing.
   const resolved = textDecision.resolved_state || null;
 
+  const progress = primary.target_progress;
+  if (progress) {
+    const key = progress.invalidated_closed_at ? "invalidation" : progress.second_target_closed_at ? "take_profit_2"
+      : progress.first_target_closed_at ? "take_profit_1"
+      : primary.status === "breakdown_confirmed" ? "breakdown_confirm" : "breakout_confirm";
+    return { state: "target_progress", label: primary.explanation.status_text, close,
+      level: finiteLevel(levels[key]), message: primary.explanation.summary };
+  }
+
   const breakout = finiteLevel(levels.breakout_confirm);
   const breakdown = finiteLevel(levels.breakdown_confirm);
+  if (primary.pattern_type === "symmetrical_triangle" && primary.contraction) {
+    // A provisional triangle uses only the published close-confirmation verdict.
+    // A raw boundary comparison would skip the detector's confirmation buffer.
+    const confirmed = primary.status === "breakout_confirmed" || primary.status === "breakdown_confirmed";
+    if (confirmed) {
+      const up = primary.status === "breakout_confirmed";
+      return { state: up ? "breakout" : "breakdown", label: up ? "收盘上破" : "收盘下破",
+        close, level: up ? breakout : breakdown, break_index: patternConfirmationIndex(primary, candles) };
+    }
+    return { state: primary.status === "invalidated" || primary.status === "expired" ? primary.status : "inside",
+      label: primary.explanation?.status_text || "等待收盘突破", close, level: null };
+  }
   const invalidation = finiteLevel(levels.invalidation);
   const upper = textDecision.boundary_valid
     ? finiteLevel(textDecision.upper_boundary)
@@ -966,10 +1007,41 @@ function firstCrossIndex(candles, level, direction, startIndex = 0) {
   return candles.length ? candles.length - 1 : null;
 }
 
+function buildContractionGuide(primary, guide, closeText) {
+  const contraction = primary?.contraction;
+  if (primary?.pattern_type !== "symmetrical_triangle" || !contraction) return "";
+  const ranges = (contraction.leg_ranges_pct || []).map(finiteLevel);
+  const width = finiteLevel(contraction.width_ratio);
+  const volume = {
+    contracting: "波段均量缩减", not_contracting: "波段均量未充分收缩", unavailable: "同期成交量证据不足",
+  }[contraction.volume_state] || "同期成交量证据不足";
+  const levels = primary.target_progress?.confirmed_levels || primary.levels || {};
+  const upper = finiteLevel(levels.breakout_confirm);
+  const lower = finiteLevel(levels.breakdown_confirm);
+  const stateLabel = primary.target_progress ? guide.label : ({
+    breakout_confirmed: "已收盘上破", breakdown_confirmed: "已收盘下破",
+    invalidated: "形态已失效", expired: "形态已到期",
+  }[primary.status] || "等待收盘突破");
+  const evidence = [
+    ranges.length >= 2 && ranges.every((v) => v !== null && v >= 0)
+      ? "逐段振幅 " + ranges.map((v) => formatNumber(v, 2) + "%").join("、") : "",
+    width !== null && width >= 0 && width < 1 ? "末端宽度为初始的 " + formatNumber(width * 100, 1) + "%" : "",
+    volume,
+  ].filter(Boolean);
+  const bounds = [
+    closeText,
+    upper !== null ? "上破确认位 " + formatStructurePrice(upper) : "",
+    lower !== null ? "下破确认位 " + formatStructurePrice(lower) : "",
+  ].filter(Boolean);
+  return `<div class="structure-price-guide" data-contraction-guide><strong>${escapeHtml(primary.display_name)} · ${escapeHtml(stateLabel)}</strong><span>${escapeHtml(bounds.join(" ｜ "))}</span><p class="muted">${escapeHtml(evidence.join("；"))}</p></div>`;
+}
+
 function buildCurrentPriceGuideMarkup(guide, textDecision, classicPatterns, candles) {
   if (!guide) return "";
   const levelText = Number.isFinite(guide.level) ? `关键位 ${formatStructurePrice(guide.level)}` : "";
   const closeText = Number.isFinite(guide.close) ? `最新收盘 ${formatStructurePrice(guide.close)}` : "";
+  const contraction = buildContractionGuide(classicPatterns?.primary, guide, closeText);
+  if (contraction) return contraction;
   const decision = textDecision || {};
   const closeAsOf = Date.parse(candles?.at(-1)?.ts_open);
   const activeChannels = state.bundle?.cache_state === "fresh" && !state.bundle?.is_stale
@@ -988,7 +1060,11 @@ function buildCurrentPriceGuideMarkup(guide, textDecision, classicPatterns, cand
       && primary?.status === "breakdown_confirmed";
     const title = descending ? `${triangleBreak ? "三角形下破后，" : "价格"}仍在下降通道内` : "价格位于已识别通道内";
     const ranges = activeChannels.map((item) => `${item.channel_scale === "broad" ? "较长" : "近期"}通道 ${formatStructurePrice(item.levels.support_line)}–${formatStructurePrice(item.levels.resistance_line)}`);
-    return `<div class="structure-price-guide guide-${descending ? "bearish" : "neutral"}"><strong>${escapeHtml(title)}</strong><span>${escapeHtml([closeText, ...ranges].filter(Boolean).join(" ｜ "))}</span></div>`;
+    const headline = guide.state === "target_progress" ? `${guide.label} · ${title}` : title;
+    return `<div class="structure-price-guide guide-${descending ? "bearish" : "neutral"}"><strong>${escapeHtml(headline)}</strong><span>${escapeHtml([closeText, levelText, ...ranges].filter(Boolean).join(" ｜ "))}</span></div>`;
+  }
+  if (guide.state === "target_progress") {
+    return `<div class="structure-price-guide"><strong>${escapeHtml(guide.label)}</strong><span>${escapeHtml([closeText, levelText].filter(Boolean).join(" ｜ "))}</span></div>`;
   }
   const boundaryText = decision.boundary_valid
     && Number.isFinite(Number(decision.lower_boundary))
@@ -1065,7 +1141,8 @@ function channelMidlineGeometry(lines, candidate) {
 }
 
 function classicPatternsToGeometry(classicPatterns) {
-  return classicPatternCandidates(classicPatterns).filter((candidate) => candidate?.renderable !== false).flatMap((candidate) => {
+  return classicPatternCandidates(classicPatterns).filter((candidate) => candidate?.renderable !== false
+    && !candidate.target_progress?.invalidated_closed_at).flatMap((candidate) => {
     const role = candidate.display_role || "candidate";
     const region = candidate.region || {};
     const fillToken = region.fill_token || "patternNeutral";
@@ -1300,7 +1377,7 @@ function buildOverlayMarkup(geometry, candles, scale, priceGuide) {
             const high = Number(point?.candle_high ?? candle?.high);
             const low = Number(point?.candle_low ?? candle?.low);
             const details = [
-              `${appState.selectedTimeframe}｜${kind}`,
+              `${state.chartTimeframe || appState.selectedTimeframe}｜${kind}`,
               `时间：${formatDateTime(time)}`,
               `价格：${formatNumber(pointPrice(point), 2)}`,
               Number.isFinite(high) ? `最高：${formatNumber(high, 2)}` : "",
@@ -1361,6 +1438,119 @@ function displayStructureTerminology(markup) {
   return markup.replaceAll("对称三角形", "收敛三角形");
 }
 
+function bandLabel(row) {
+  const labels = { left_higher: "左峰较高", right_higher: "右峰较高", left_lower: "左底较低", right_lower: "右底较低" };
+  return labels[row.variant] || (row.pattern_type === "double_top" ? "近等高" : "近等低");
+}
+
+function cashReplayLinks(row) {
+  if (appState.group !== "stock" || row.instrument_id !== appState.selectedInstrumentId) return "";
+  const top = row.pattern_type === "double_top";
+  const events = [[row.confirmation_time, top ? "首次跌破" : "首次突破"], [row.retest_time, "首次回到带内"],
+    [row.reclaim_time, top ? "收复上沿" : "跌回下沿下方"]];
+  return events.filter(([at]) => at && Number.isFinite(Date.parse(at))).map(([at, label]) => {
+    const context = escapeHtml([row.timeframe, reversalName(row), label].join(" · "));
+    return `<button type="button" class="secondary" data-flow-cutoff="${escapeHtml(at)}"
+      data-flow-stock="${escapeHtml(row.instrument_id)}" data-flow-context="${context}"
+      title="${context} · ${escapeHtml(structureChartTime(at,true))} UTC">${label}时资金</button>`;
+  }).join(" ");
+}
+
+function describeBand(row) {
+  const outer = row.neckline_band;
+  if (!outer) return "";
+  const range = (b) => [b.low, b.high].map(v => escapeHtml(formatStructurePrice(v))).join(" – ");
+  const child = row.refinement;
+  const role = { support: "支撑", resistance: "压力" };
+  const evidence = [role[child?.left?.role], role[child?.right?.role]];
+  const pair = evidence.every(Boolean) ? ` · 左侧${evidence[0]}与右侧${evidence[1]}` : "";
+  const missing = {
+    missing_flanking_swing: "缺少两侧摆动点", coincident_swings: "两侧摆动价相同",
+    no_closed_bars: "同源历史不足", discontinuous_history: "同源历史不连续",
+    zero_width_band: "外带已重合",
+  }[child?.reason] || "行情或中心极值未通过核验";
+  const fallback = child?.timeframe ? `${escapeHtml(child.timeframe)} ${missing}，保留外带`
+    : row.timeframe === "1h" ? "1h 为最低观察周期，保留外带" : "暂不收窄";
+  const label = child?.status === "refined"
+    ? ` · ${escapeHtml(child.timeframe)} 内带 ${range(child)}${pair}${child.sensitive ? "（对取点窗口敏感）" : ""}`
+    : ` · ${fallback}`;
+  const volume = { higher:"放大", lower:"收缩", equal:"持平" }[row.volume_evidence?.second_vs_first];
+  const top = row.pattern_type === "double_top";
+  const phase = { confirmed:"收盘已穿越外带", retested:"收盘回到带内", reclaimed:top ? "收盘已收复上沿" : "收盘已跌回下沿之下",
+    testing_second_extreme:"第二极值试探中", awaiting_neckline:"等待收盘穿越外带" }[row.stage];
+  return `<div class="structure-reversal-reading" data-neckline-variant="${escapeHtml(row.variant)}">
+    <strong>${reversalName(row)} · ${bandLabel(row)} · ${phase || "观察中"}</strong>
+    <p>颈线外带 ${range(outer)}${label}</p>
+    <p>两端 ${row.anchors.filter(a => a.role !== "neckline").map(a => escapeHtml(formatStructurePrice(a.price))).join(" / ")}${volume ? " · 第二处成交量较第一处" + volume : ""}</p>${cashReplayLinks(row)}</div>`;
+}
+
+function renderNecklineBands(patterns, candles, scale) {
+  if (!candles.length || !matchesSelectedSystem("classic") || state.viewMode === "swing" || !overlayLayerState.fill) return "";
+  return (patterns?.reversal_observations || []).map(row => {
+    if (!row.confirmation_time && !overlayLayerState.candidate) return "";
+    const anchor = normalizeTs(row.anchors?.[1]?.time);
+    const index = candles.findIndex(c => normalizeTs(c.ts_open) >= anchor);
+    if (index < 0 || !anchor) return "";
+    const x = scale.xForIndex(index);
+    const width = scale.xForIndex(candles.length - 1) - x;
+    function rect(band, inner) {
+      if (!band || !Number.isFinite(Number(band.low)) || !Number.isFinite(Number(band.high))) return "";
+      const low = Math.max(scale.minPrice, Number(band.low));
+      const high = Math.min(scale.maxPrice, Number(band.high));
+      if (low > high) return "";
+      const y = scale.yForPrice(high);
+      return `<rect x="${x}" y="${y}" width="${width}" height="${Math.max(1,scale.yForPrice(low)-y)}" fill="${CHART_SERIES.classic.color}" fill-opacity="${inner ? .17 : .07}" stroke="${CHART_SERIES.classic.color}" stroke-opacity=".58" stroke-dasharray="${inner ? "none" : "5 4"}"/>`;
+    }
+    return `<g data-neckline-band="${escapeHtml(row.variant)}" pointer-events="none">${rect(row.neckline_band,false)}${row.refinement?.status === "refined" ? rect(row.refinement,true) : ""}</g>`;
+  }).join("");
+}
+
+function renderReversalAnchors(patterns, candles, scale) {
+  if (!patterns?.reversals?.length || !matchesSelectedSystem("classic") || state.viewMode === "swing") return "";
+  const barIndices = new Map(candles.map((bar, i) => [normalizeTs(bar.ts_open), i]));
+  return patterns.reversals.map((row) => {
+    if (!["double_top", "double_bottom"].includes(row.pattern_type)) return "";
+    const confirmed = row.stage === "confirmed";
+    if (!confirmed && !overlayLayerState.candidate) return "";
+    const color = CHART_SERIES.classic.color;
+    const points = (row.anchors || []).map((anchor) => {
+      const index = barIndices.get(normalizeTs(anchor.time)), price = Number(anchor.price);
+      if (index == null || anchor.price == null || !Number.isFinite(price)) return null;
+      return { x: scale.xForIndex(index), y: scale.yForPrice(price), role: anchor.role, price };
+    });
+    const segments = points.map((point, i) => point ? `${i && points[i-1] ? "L" : "M"} ${point.x} ${point.y}` : "").join(" ");
+    const markers = points.filter(Boolean).map((point) => {
+      const role = { first_extreme:"第一极值", neckline:"颈线", second_extreme:"第二极值" }[point.role] || "锚点";
+      return `<circle cx="${point.x}" cy="${point.y}" r="3.5" fill="${color}"><title>${reversalName(row)} · ${role} ${escapeHtml(formatStructurePrice(point.price))}</title></circle>`;
+    }).join("");
+    return `<g data-reversal-anchors="${escapeHtml(row.pattern_type)}"><path d="${segments}" fill="none" stroke="${color}" stroke-width="2"${confirmed ? "" : ' stroke-dasharray="5 4"'} />${markers}</g>`;
+  }).join("");
+}
+
+function chartDimensions(measureHost) {
+  // 2026-09-04 (ui-audit P1#3): SVG 尺寸随容器实际宽度重算,不再固定
+  // 1040×520 后整体缩小(390px 视口下 0.275 倍缩放,轴标签只剩 ~3.3px,
+  // §7.9 图表可读性)。窄宽度下减少 x 轴标签数量并压缩左右边距,保持
+  // 屏幕字号恒定。
+  // Measure the inner content box (clientWidth includes padding; the SVG
+  // lives inside it). When the panel still carries its loading text the
+  // measurement falls back to the card, then to a sane desktop default.
+  const hostCS = measureHost ? getComputedStyle(measureHost) : null;
+  const innerWidth = measureHost && hostCS
+    ? measureHost.clientWidth
+      - (parseFloat(hostCS.paddingLeft) || 0)
+      - (parseFloat(hostCS.paddingRight) || 0)
+    : 0;
+  const containerWidth = Math.max(
+    280,
+    Math.round(innerWidth || 1040),
+  );
+  const width = containerWidth;
+  const height = Math.round(width < 640 ? Math.max(360, Math.min(480, width * 0.9))
+    : Math.max(480, Math.min(800, window.innerHeight * 0.52, width * 0.55)));
+  return { width, height };
+}
+
 function renderChart(snapshot, candles) {
   const chartPanel = document.getElementById("structure-chart-panel");
   const contractGeometry = classicPatternsToGeometry(snapshot.classic_patterns);
@@ -1389,6 +1579,9 @@ function renderChart(snapshot, candles) {
   const viewport = calculateViewport(candles, geometry, backendViewport);
   const visibleCandles = viewport.candles.length ? viewport.candles : candles;
   const priceGuide = currentPriceGuide(snapshot, visibleCandles);
+  // Count the full publication, not the zoomed or focused chart window.
+  const short = shortClassicWindow(snapshot, candles);
+  if (short) priceGuide.label = "经典图形待确认";
   const rawVisibleGeometry = visibleGeometryForViewport(geometry, visibleCandles, viewport.offset);
   const visibleGeometry = rawVisibleGeometry.filter((item) => {
     if (suppressInvalidatedChannelOverlay(item, priceGuide)) return false;
@@ -1416,36 +1609,12 @@ function renderChart(snapshot, candles) {
   const prices = [...candlePrices, ...overlayPrices];
   const minPrice = Math.min(...prices);
   const maxPrice = Math.max(...prices);
-  // 2026-09-04 (ui-audit P1#3): SVG 尺寸随容器实际宽度重算,不再固定
-  // 1040×520 后整体缩小(390px 视口下 0.275 倍缩放,轴标签只剩 ~3.3px,
-  // §7.9 图表可读性)。窄宽度下减少 x 轴标签数量并压缩左右边距,保持
-  // 屏幕字号恒定。
-  // Measure the inner content box (clientWidth includes padding; the SVG
-  // lives inside it). When the panel still carries its loading text the
-  // measurement falls back to the card, then to a sane desktop default.
-  const measureHost = chartPanel?.isConnected
-    ? chartPanel
-    : document.getElementById("structure-chart-panel");
-
-  const hostCS = measureHost ? getComputedStyle(measureHost) : null;
-  const innerWidth = measureHost && hostCS
-    ? measureHost.clientWidth
-      - (parseFloat(hostCS.paddingLeft) || 0)
-      - (parseFloat(hostCS.paddingRight) || 0)
-    : 0;
-  const containerWidth = Math.max(
-    280,
-    Math.round(innerWidth || 1040),
-  );
-  const width = containerWidth;
-  const height = Math.round(width < 640 ? Math.max(360, Math.min(480, width * 0.9))
-    : Math.max(480, Math.min(800, window.innerHeight * 0.52, width * 0.55)));
+  const { width, height } = chartDimensions(chartPanel);
   const compactAxis = width < 640;
   // A collapsed reading rail gives its annotation lane back to the candles.
   // Keep the desktop ticks/font; only the labels move below the time axis.
   const labelsBelow = compactAxis || state.sidebarCollapsed;
   let scale = buildChartScale(visibleCandles, width, height, minPrice, maxPrice, { compactAxis, labelsBelow });
-  const pricePath = buildLinePath(visibleCandles, scale);
   const candleMarkup = state.priceMode === "candles" ? buildCandleMarkup(visibleCandles, scale) : "";
   const priceMode = candleMarkup ? "candles" : "line";
   const overlayMarkup = buildOverlayMarkup(visibleGeometry, visibleCandles, scale, priceGuide);
@@ -1459,13 +1628,15 @@ function renderChart(snapshot, candles) {
     <svg viewBox="0 0 ${width} ${height}" data-price-mode="${priceMode}" class="structure-chart-svg${compactAxis ? " is-compact" : ""}" style="width: ${width}px; height: ${height}px;" role="img" aria-label="形态结构图">
       ${buildAxisMarkup(visibleCandles, scale, { compactAxis })}
       ${buildLegendMarkup(availability,{compactAxis,priceMode})}
-      ${candleMarkup || `<path data-structure-close-line d="${pricePath}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>`}
+      ${candleMarkup || buildCloseMarkup(visibleCandles, scale)}
       ${profileMarkup}
       ${overlayMarkup}
+      ${renderNecklineBands(snapshot.classic_patterns, visibleCandles, scale)}
+      ${renderReversalAnchors(snapshot.classic_patterns, visibleCandles, scale)}
       ${guideMarkerMarkup}
     </svg>
     ${invalidSwingPointCount > 0 ? `<div class="structure-geometry-warning" role="status">部分摆动点与 K 线无法对齐，已隐藏 ${invalidSwingPointCount} 个异常节点。</div>` : ""}
-    ${buildCurrentPriceGuideMarkup(priceGuide, snapshot.overall?.text_decision, snapshot.classic_patterns, visibleCandles)}
+    ${buildCurrentPriceGuideMarkup(priceGuide, short ? null : snapshot.overall?.text_decision, snapshot.classic_patterns, visibleCandles)}
     <div class="structure-chart-footer">
       ${buildLayerToggleMarkup()}
       <div class="structure-chart-meta">
@@ -1483,9 +1654,11 @@ function renderChart(snapshot, candles) {
       scale = buildChartScale(visibleCandles, width, height, minPrice, maxPrice, { annotationWidth });
       svg.innerHTML = displayStructureTerminology(`${buildAxisMarkup(visibleCandles, scale, { compactAxis })}
         ${buildLegendMarkup(availability, { compactAxis, priceMode })}
-        ${priceMode === "candles" ? buildCandleMarkup(visibleCandles, scale) : `<path data-structure-close-line d="${buildLinePath(visibleCandles, scale)}" fill="none" stroke="${CHART_SERIES.price.color}" stroke-width="${CHART_SERIES.price.width}" stroke-linecap="round" stroke-linejoin="round"></path>`}
+        ${priceMode === "candles" ? buildCandleMarkup(visibleCandles, scale) : buildCloseMarkup(visibleCandles, scale)}
         ${buildMarketProfileMarkup(visibleGeometry, scale, priceGuide)}
         ${buildOverlayMarkup(visibleGeometry, visibleCandles, scale, priceGuide)}
+        ${renderNecklineBands(snapshot.classic_patterns, visibleCandles, scale)}
+      ${renderReversalAnchors(snapshot.classic_patterns, visibleCandles, scale)}
         ${buildGuideMarkerMarkup(priceGuide, scale)}`);
     }
   }
@@ -1494,13 +1667,13 @@ function renderChart(snapshot, candles) {
   chartPanel.querySelectorAll("[data-structure-price-mode]").forEach((button)=>{
     button.addEventListener("click",()=>{
       state.priceMode = button.dataset.structurePriceMode === "line" ? "line" : "candles";
-      try { localStorage.setItem("structurePriceMode",state.priceMode); } catch {}
+      appState.write("structurePriceMode", state.priceMode);
       renderChart(snapshot,candles);
     });
   });
 }
 
-function renderSummary(snapshot) {
+function renderSummary(snapshot, search, short) {
   const systems = Array.isArray(snapshot.systems) ? snapshot.systems : [];
   const panel = document.getElementById("structure-summary-panel");
   const orderedSystems = ["swing", "classic", "profile"].map((key) => systems.find((item) => item.system === key) || null);
@@ -1512,7 +1685,20 @@ function renderSummary(snapshot) {
     <div class="structure-summary-grid">
       <section class="structure-systems-evidence" aria-label="分组依据">
       <div class="structure-systems-list">${orderedSystems
-        .map((system) => {
+        .map((system, index) => {
+          if (index === 1 && short) {
+            return `<article class="structure-summary-tile structure-system-merge">
+              <div class="structure-system-merge-head">
+                <div><p class="eyebrow">经典图形</p><strong class="structure-system-title">${escapeHtml(short.title)}</strong></div>
+                ${statusChip(short.state)}
+              </div>
+              <ul class="plain-list compact"><li>${escapeHtml(short.reasons[0])}</li></ul>
+            </article>`;
+          }
+          if (!system && index === 1 && search) {
+            return `<article class="structure-summary-tile structure-system-merge">
+              <p class="eyebrow">经典形态</p><strong>暂无有效形态</strong></article>`;
+          }
           if (!system) {
             return `
               <article class="structure-summary-tile structure-system-merge">
@@ -1532,7 +1718,7 @@ function renderSummary(snapshot) {
           // The screened main shape owns its visible explanation. The legacy
           // fusion score can contain other candidates and remains a backend fact.
           const chartClassic = system.system === "classic" && Boolean(snapshot.classic_patterns);
-          const direction = chartClassic ? mainShape?.direction_bias : system.direction || system.bias;
+          const direction = chartClassic ? (mainShape?.status === "invalidated" ? "neutral" : mainShape?.direction_bias) : system.direction || system.bias;
           const title = chartClassic ? mainShape?.display_name || "暂无清晰形态" : labelFor(BIAS_LABELS, direction);
           const status = chartClassic
             ? mainShape?.explanation?.status_text || (mainShape ? "说明待补齐" : "未形成主图形态")
@@ -1541,7 +1727,8 @@ function renderSummary(snapshot) {
             ? mainShape?.explanation?.evidence || (mainShape
               ? ["主图形态已识别，详细依据尚未收录。"]
               : ["当前没有通过筛选的主图形态，先观察价格与摆动结构。"])
-            : system.top_reasons || system.drivers_json).slice(0, 2);
+            : system.top_reasons || system.drivers_json);
+          const visibleReasons = chartClassic && mainShape?.target_progress ? reasons.slice(-2) : reasons.slice(0, 2);
           return `
             <article class="structure-summary-tile structure-system-merge">
               <div class="structure-system-merge-head">
@@ -1552,7 +1739,7 @@ function renderSummary(snapshot) {
                 ${statusChip(status, chipToneForDirection(direction))}
               </div>
               <ul class="plain-list compact">
-                ${(reasons.length ? reasons : ["暂无额外说明"]).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
+                ${(visibleReasons.length ? visibleReasons : ["暂无额外说明"]).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
               </ul>
             </article>
           `;
@@ -1562,52 +1749,104 @@ function renderSummary(snapshot) {
   `);
 }
 
-function renderFromBundle(bundle) {
+function reversalName(row) {
+  return row.pattern_type === "double_top" ? "M 顶" : "W 底";
+}
+
+function renderReversalFrames(bundle) {
+  const frames = reversalFrames(bundle, { instrumentId: appState.selectedInstrumentId, timeframe: appState.selectedTimeframe }).filter(frame => !frame.stale);
+  if (!frames.length) return "";
+  function details(row) {
+    const top = row.pattern_type === "double_top", levels = row.levels || {};
+    const price = (key) => levels[key] == null ? "待核验" : formatStructurePrice(levels[key]);
+    const confirmed = row.stage === "confirmed";
+    const stage = confirmed ? "颈线已确认" : row.stage === "testing_second_extreme"
+      ? (top ? "第二峰试探中" : "第二底试探中") : "等待颈线确认";
+    const height = top ? "颈线减去峰颈高度" : "颈线加上底颈高度";
+    return `<div class="structure-reversal-reading" data-stage="${escapeHtml(row.stage)}">
+      <strong>${reversalName(row)} · ${stage}</strong>
+      <p>${confirmed ? "已收盘" : "待收盘"}${top ? "跌破" : "突破"}颈线 ${escapeHtml(price("neckline"))} · 失效位 ${escapeHtml(price("invalidation"))}</p>
+      <p>${confirmed ? "第一目标" : "确认后第一目标"} ${escapeHtml(price("take_profit_1"))}（${height} ${escapeHtml(price("pattern_height"))}）</p></div>`;
+  }
+  const [local, parent] = frames;
+  function matchingBand(row, bands) {
+    return bands.find(b => row.pattern_type === b.pattern_type && row.anchors?.length === 3 &&
+      row.anchors.every((a, i) => a.time === b.anchors?.[i]?.time && a.price === b.anchors[i].price));
+  }
+  const w = local.rows.find((row) => row.pattern_type === "double_bottom");
+  const paired = local.timeframe === "4h" && parent?.timeframe === "1d" && w && !local.stale && !parent.stale
+    && !["pending", "unavailable", "insufficient_history"].includes(parent.status);
+  let reading = "";
+  if (paired && parent.rows.some((row) => row.pattern_type === "double_top" && row.stage === "confirmed")) {
+    reading = "日线 M 顶已确认，4 小时 W 底对应反弹情景。后续续跌须等反弹失效或出现新的下破证据。";
+  } else if (paired && !parent.rows.length) {
+    const latest = [...parent.archived].sort((a, b) => Date.parse(b.ended_at) - Date.parse(a.ended_at))[0];
+    const end = Date.parse(latest?.ended_at);
+    // The daily history has its own retention window and can predate the visible 4h chart.
+    const dailyCutoff = Date.parse(parent.asOf);
+    const secondTest = Date.parse(w.anchors?.find((a) => a.role === "second_extreme")?.time);
+    if (latest?.pattern_type === "double_top" && latest.status === "completed" && end <= dailyCutoff && end <= secondTest) {
+      const phase = w.stage === "confirmed" ? "已确认，观察等距反弹目标" : w.stage === "awaiting_neckline"
+        ? "正在等待收盘突破颈线" : "仍在试探第二底，等距目标须等收盘突破颈线";
+      reading = `日线 M 顶已达目标。4 小时 W 底${phase}。若收盘跌破 W 底失效位或日线出现新的下破，再评估续跌情景。`;
+    }
+  }
+  return `<section class="structure-reversal-frames" aria-label="多周期形态观察">${frames.map((f) => {
+    const count = f === local ? bundle.candles?.length : bundle.higher_timeframe?.closed_bars;
+    const minimum = reversalMinimum(f.timeframe);
+    const status = {pending:"正在更新", unavailable:"数据暂不可用"}[f.status]
+      || (minimum && count > 0 && count < minimum ? `M 顶与 W 底至少需要 ${minimum} 根已收盘 K 线` : "");
+    const history = f.archived.map((row) => {
+      const outcome = row.status === "invalidated" ? "已失效" : "已完成";
+      const target = row.levels?.take_profit_1;
+      return `<p class="structure-reversal-history">历史 · ${reversalName(row)} · ${outcome}${target == null ? "" : " · 当时第一目标 " + escapeHtml(formatStructurePrice(target))} · ${escapeHtml(String(row.ended_at).slice(0,16).replace("T"," "))} UTC</p>`;
+    }).join("");
+    const source = f === local ? bundle.snapshot : bundle.higher_timeframe?.snapshot;
+    const observations = (f === local ? null : bundle.higher_timeframe?.reversal_observations)
+      ?? source?.classic_patterns?.reversal_observations ?? [];
+    const standard = f.rows.map(row => {
+      const band = matchingBand(row, observations);
+      if (!band) return details(row);
+      const reached = ["reclaimed", "retested"].includes(band.stage);
+      const target = row.levels?.take_profit_1;
+      // A historical breakdown can already have been reclaimed. Show its
+      // clock and the current band state together, without a new direction.
+      const qualifier = reached ? "首次确认时第一目标" : row.confirmation_time ? "第一目标" : "确认后第一目标";
+      const confirmed = row.confirmation_time ? ` · 首次确认 ${escapeHtml(structureChartTime(row.confirmation_time, true))} UTC` : "";
+      const invalidation = row.levels?.invalidation;
+      return describeBand(band) + `<p class="structure-copy">${target == null ? "" : qualifier + " " + escapeHtml(formatStructurePrice(target))}${invalidation == null ? "" : " · 失效位 " + escapeHtml(formatStructurePrice(invalidation))}${confirmed}</p>`;
+    }).join("");
+    const bands = observations.filter(b => !f.rows.some(row => matchingBand(row, [b]))).map(describeBand).join("");
+    const context = f.pattern && !["double_top", "double_bottom"].includes(f.pattern.pattern_type) ? f.pattern.display_name : "";
+    return `<article data-reversal-period="${escapeHtml(f.timeframe)}"><p class="eyebrow">${escapeHtml(f.period)}${context ? " · " + escapeHtml(context) : ""}</p>
+      ${standard || (bands ? "" : `<p>${escapeHtml(status || (f.screened ? "暂无进行中的 M 顶或 W 底" : "反转形态待更新"))}</p>`)}${bands}${history}</article>`;
+  }).join("")}${reading ? `<p class="structure-reversal-context">${escapeHtml(reading)}</p>` : ""}</section>`;
+}
+
+function renderFromBundle(bundle, { fromRead = false } = {}) {
   if (!bundle) {
     return;
   }
+  const view = currentStructureView(bundle, { includeBands: true });
+  // A larger-period reply can change just the notes. Keep the live SVG and
+  // focused controls only when the actual plotted window is identical.
+  // User changes to layers, filters and viewport always take the redraw path.
+  const previous = state.bundle;
+  let keepChart = false;
+  if (fromRead && previous?.snapshot && previous.cache_state === bundle.cache_state
+      && previous.is_stale === bundle.is_stale && document.querySelector("#structure-chart-panel .structure-chart-svg")) {
+    const prior = currentStructureView(previous, { includeBands: true });
+    keepChart = prior.expanded === view.expanded
+      && JSON.stringify(prior.snapshot) === JSON.stringify(view.snapshot)
+      && JSON.stringify(prior.candles) === JSON.stringify(view.candles);
+  }
+  state.chartTimeframe = view.expanded ? (view.snapshot.timeframe === "30d" ? "1M" : view.snapshot.timeframe) : null;
   updateChartTitle();
   state.bundle = bundle;
-  const candles = normalizeCandles(bundle.candles);
-  const snapshot = bundle.snapshot || null;
-  if (!snapshot) {
-    const chartPanel = document.getElementById("structure-chart-panel");
-    const summaryPanel = document.getElementById("structure-summary-panel");
-    if (candles.length) {
-      chartPanel.dataset.snapshotState = "price-only";
-      const fallbackSnapshot = {
-        active_items: [],
-        systems: [],
-        geometry: [],
-        diagnostics: {},
-        overall: {},
-        snapshot_version: `${appState.selectedTimeframe}-price-only`,
-      };
-      renderChart(fallbackSnapshot, candles);
-      summaryPanel.innerHTML = `<article class="structure-summary-tile" role="status">
-        <p class="eyebrow">结构分析</p><h3>价格数据已就绪</h3>
-        <p class="structure-copy">结构分析准备中，先显示价格走势。</p>
-      </article>`;
-      renderStatus(bundle.status_message || "价格数据已就绪，结构分析准备中。", "info");
-      return;
-    }
-    if (chartPanel) {
-      chartPanel.className = "structure-chart-panel empty";
-      chartPanel.dataset.snapshotState = "missing";
-      chartPanel.innerHTML = `<div class="empty-state">K线数据准备中。</div>`;
-    }
-    if (summaryPanel) {
-      summaryPanel.innerHTML = `
-        <article class="structure-summary-tile">
-          <p class="eyebrow">缓存状态</p>
-          <h3>${escapeHtml(bundle.cache_state === "missing" ? "缺少快照" : "暂无结构结果")}</h3>
-          <p class="structure-copy">${escapeHtml(bundle.status_message || `当前仅能展示${FRESHNESS_STATUS_TEXT.cached}，系统将自动更新结构快照。`)}</p>
-        </article>
-      `;
-    }
-    renderStatus(bundle.status_message || "当前尚无结构快照，系统将自动更新。", bundle.cache_state === "missing" ? "warning" : "neutral");
-    return;
-  }
+  const candles = normalizeCandles(view.candles);
+  const snapshot = view.snapshot;
+  document.getElementById("structure-search-notes").innerHTML = displayStructureTerminology(renderReversalFrames(bundle)) + [view.search, view.history]
+    .filter(Boolean).map((line) => `<p class="structure-copy">${escapeHtml(line)}</p>`).join("");
   const safeSnapshot = {
     active_items: [],
     systems: [],
@@ -1617,7 +1856,8 @@ function renderFromBundle(bundle) {
     ...snapshot,
   };
   document.getElementById("structure-chart-panel").dataset.snapshotState = "ready";
-  renderChart(safeSnapshot, candles);
+  document.getElementById("structure-chart-panel").setAttribute("aria-busy", "false");
+  if (!keepChart) renderChart(safeSnapshot, candles);
   // 2026-09-04 (P1#3): first render can measure the panel while it still
   // carries the loading-shell width. Once this frame lays out, re-render
   // once if the real inner width diverges from the rendered SVG width.
@@ -1632,40 +1872,21 @@ function renderFromBundle(bundle) {
       renderChart(safeSnapshot, candles);
     }
   });
-  renderSummary(safeSnapshot);
-  const lastCandleTs = candles[candles.length - 1]?.ts_open;
-  const scopeLabel = state.selectedSystem === "all" ? "综合判断" : labelFor(SYSTEM_LABELS, state.selectedSystem);
-  const freshnessMessage = bundle.freshness_message || "";
-  const freshnessTone = bundle.freshness_state === "stale" || bundle.freshness_state === "lagging" ? "warning" : "neutral";
-  renderStatus(
-    freshnessMessage && bundle.freshness_state !== "fresh"
-      ? freshnessMessage
-      : bundle.status_message ||
-      `快照时间：${formatDateTime(safeSnapshot.generated_at || safeSnapshot.overall?.last_updated_at)} ｜ 最新价格时间：${formatDateTime(lastCandleTs)} ｜ 当前范围：${scopeLabel}`,
-    bundle.is_stale ? "warning" : freshnessTone,
-    { available: true },
-  );
+  renderSummary(safeSnapshot, view.search, shortClassicWindow(safeSnapshot, view.candles));
+  renderSnapshotStatus();
 }
 
-function renderStatus(message, tone = "neutral", { available = false } = {}) {
-  const el = document.getElementById("structure-statusbar");
-  const state = document.getElementById("structure-chart-state");
-  if (state) {
-    const label = available
-      ? tone === "warning" ? "缓存可用 · 待更新" : "快照可用 · 自动维护"
-      : tone === "loading" || tone === "info" ? "快照更新中" : "快照需关注";
-    const chipTone = available && tone !== "warning" ? "chip-info" : tone === "danger" ? "chip-danger" : "chip-warning";
-    state.innerHTML = `<span class="status-chip ${chipTone}">${escapeHtml(label)}</span>`;
-  }
-  const showDetail = !available || tone === "warning" || tone === "danger";
-  el.innerHTML = showDetail && message ? `<div class="status-banner status-${tone}">${escapeHtml(message)}</div>` : "";
+function renderSnapshotStatus() {
+  document.getElementById("structure-chart-state").innerHTML = '<span class="status-chip chip-info">已更新</span>';
+  document.getElementById("structure-statusbar").replaceChildren();
 }
 
 function updateChartTitle() {
   const titleNode = document.querySelector(".structure-main-head h2");
   if (!titleNode) return;
-  const instrument = getInstrumentMeta(appState.selectedInstrumentId);
-  titleNode.textContent = `${instrument.code} · ${appState.selectedTimeframe}`;
+  const instrument = appState.instrument;
+  const source = appState.group === "stock" ? ` · OKX 现货 ${instrument.id.toUpperCase()}` : "";
+  titleNode.textContent = `${instrument.code} · ${state.chartTimeframe || appState.selectedTimeframe}${source}`;
 }
 
 function attachEvents(loadData) {
@@ -1675,6 +1896,12 @@ function attachEvents(loadData) {
     if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
     resizeFrame = requestAnimationFrame(() => {
       resizeFrame = null;
+      // Ignore duplicate resize notifications without disturbing chart focus.
+      const box = chartPanel.querySelector(".structure-chart-svg")?.viewBox.baseVal;
+      if (box) {
+        const { width, height } = chartDimensions(chartPanel);
+        if (width === box.width && height === box.height) return;
+      }
       renderFromBundle(state.bundle);
     });
   };
@@ -1699,35 +1926,40 @@ function attachEvents(loadData) {
     handlers.push(() => node.removeEventListener(eventName, handler));
   };
 
+  const bindDropdown = (node, options) => {
+    const dropdown = mountDropdown(node, options);
+    handlers.push(() => dropdown.destroy());
+  };
   const instrumentRoot = document.querySelector('.dropdown[data-dropdown-id="structure-instrument"]');
   if (instrumentRoot) {
-    mountDropdown(instrumentRoot, {
+    bindDropdown(instrumentRoot, {
       items: appState.instruments.map((i) => ({ value: i.id, label: `${i.code} · ${i.name}` })),
       value: appState.selectedInstrumentId,
       placeholder: "选择品种",
       onChange: async (v) => {
+        if (!appState.instruments.some(item => item.id === v)) return;
         appState.selectedInstrumentId = v;
-        persistState();
+        persistReferenceSelection(appState);
         await loadData();
       },
     });
   }
   const timeframeRoot = document.querySelector('.dropdown[data-dropdown-id="structure-timeframe"]');
   if (timeframeRoot) {
-    mountDropdown(timeframeRoot, {
-      items: TIMEFRAMES.map((t) => ({ value: t, label: t })),
+    bindDropdown(timeframeRoot, {
+      items: REFERENCE_TIMEFRAMES.map((t) => ({ value: t, label: t })),
       value: appState.selectedTimeframe,
       placeholder: "选择周期",
       onChange: async (v) => {
         appState.selectedTimeframe = v;
-        persistState();
+        persistReferenceSelection(appState);
         await loadData();
       },
     });
   }
   const systemRoot = document.querySelector('.dropdown[data-dropdown-id="structure-system"]');
   if (systemRoot) {
-    mountDropdown(systemRoot, {
+    bindDropdown(systemRoot, {
       items: SYSTEMS.map((s) => ({ value: s.key, label: s.label })),
       value: state.selectedSystem,
       placeholder: "选择系统",
@@ -1739,7 +1971,7 @@ function attachEvents(loadData) {
   }
   const confidenceRoot = document.querySelector('.dropdown[data-dropdown-id="structure-confidence"]');
   if (confidenceRoot) {
-    mountDropdown(confidenceRoot, {
+    bindDropdown(confidenceRoot, {
       items: [{value:"curated",label:"已筛选主形态"}, ...[0, 0.3, 0.5, 0.7].map((c) => ({ value: String(c), label: c.toFixed(2) + "+" }))],
       value: state.confidenceFilter === "curated" ? "curated" : String(state.minConfidence),
       placeholder: "选择形态筛选",
@@ -1752,13 +1984,13 @@ function attachEvents(loadData) {
   }
   const viewmodeRoot = document.querySelector('.dropdown[data-dropdown-id="structure-viewmode"]');
   if (viewmodeRoot) {
-    mountDropdown(viewmodeRoot, {
+    bindDropdown(viewmodeRoot, {
       items: Object.entries(VIEWPORT_LABELS).map(([k, l]) => ({ value: k, label: l })),
       value: state.viewMode,
       placeholder: "选择视图",
       onChange: (v) => {
         state.viewMode = VIEWPORT_LABELS[v] ? v : "focus";
-        localStorage.setItem("structureViewportMode", state.viewMode);
+        appState.write("structureViewportMode", state.viewMode);
         renderFromBundle(state.bundle);
       },
     });
@@ -1766,7 +1998,7 @@ function attachEvents(loadData) {
 
   listen("#structure-sidebar-toggle", "click", () => {
     state.sidebarCollapsed = !state.sidebarCollapsed;
-    try { localStorage.setItem("structureSidebarCollapsed", String(state.sidebarCollapsed)); } catch {}
+    appState.write("structureSidebarCollapsed", String(state.sidebarCollapsed));
     const button = document.getElementById("structure-sidebar-toggle");
     const panel = document.getElementById("structure-summary-panel");
     if (state.sidebarCollapsed && panel?.contains(document.activeElement)) button?.focus();
@@ -1779,8 +2011,32 @@ function attachEvents(loadData) {
   return () => handlers.forEach((dispose) => dispose());
 }
 
+// Fetch the adjacent interval once, then republish only the selected parent.
+// Both jobs use the existing writer boundary and share the chart's abort scope.
+async function refreshBandHistory(instrumentId, timeframe, lower, signal) {
+  for (const [page, period] of [["analysis", lower], ["structure", timeframe]]) {
+    signal.throwIfAborted();
+    const receipt = await api.precomputeHint({
+      current_page: page, candidates: [page], instrument_id: instrumentId,
+      timeframe: period, visible: true, reason: "neckline_history", priority: 6,
+    }, { signal });
+    const key = receipt?.queued_keys?.[0];
+    if (!key) throw new Error("颈线历史任务未创建");
+    await waitForPrecomputeTask(key, { signal, waitForCompletion: true, maxAttempts: 90 });
+  }
+}
+
 export async function renderStructure() {
-  Object.assign(appState, referenceScopeFromUrl(window.location.search, appState.instruments || [], TIMEFRAMES));
+  appState = referenceState(document.body.dataset.page, window.location.search);
+  const mode = appState.read("structureViewportMode");
+  state.viewMode = VIEWPORT_LABELS[mode] ? mode : "focus";
+  state.priceMode = appState.read("structurePriceMode") === "line" ? "line" : "candles";
+  state.sidebarCollapsed = appState.read("structureSidebarCollapsed") === "true";
+  state.bundle = null;
+  state.chartTimeframe = null;
+  state.selectedSystem = "all";
+  state.confidenceFilter = "curated";
+  state.minConfidence = 0.5;
   const currentUrl = new URL(window.location.href);
   if (currentUrl.searchParams.has("inspect") || currentUrl.searchParams.has("keep")) {
     currentUrl.searchParams.delete("inspect");
@@ -1791,15 +2047,36 @@ export async function renderStructure() {
   let disposed = false, readPending = false;
   let activeController = null;
   const referenceController = new AbortController();
-  const researchDivergence = mountResearchDivergence({
-    root: document.getElementById("page-root"), anchor: "#structure-statusbar", signal: referenceController.signal,
-    selection: () => ({ instrumentId: appState.selectedInstrumentId, timeframe: appState.selectedTimeframe }),
-  });
-  const bundles = new Map();
+  const updateFlow = flowReference(document.getElementById("structure-order-flow"), referenceController.signal);
+  let researchDivergence = null;
+  const summaryPanel = document.getElementById("structure-summary-panel");
+  const summarySkeleton = summaryPanel.innerHTML;
+  const chartPanel = document.getElementById("structure-chart-panel");
+
+  function showPlaceholder(pending) {
+    state.bundle = null;
+    state.chartTimeframe = null;
+    updateChartTitle();
+    document.getElementById("structure-search-notes").replaceChildren();
+    document.getElementById("structure-chart-state").textContent = pending ? "正在更新" : "";
+    document.getElementById("structure-statusbar").replaceChildren();
+    if (pending && chartPanel.dataset.snapshotState === "pending") return;
+    chartPanel.className = "structure-chart-panel";
+    delete chartPanel.dataset.snapshotVersion;
+    chartPanel.dataset.snapshotState = pending ? "pending" : "unavailable";
+    chartPanel.setAttribute("aria-busy", String(pending));
+    summaryPanel.setAttribute("aria-busy", String(pending));
+    chartPanel.innerHTML = pending ? chartSkeleton(20)
+      : '<div class="empty-state" role="status">形态分析暂不可用，稍后自动更新。</div>';
+    summaryPanel.innerHTML = pending ? summarySkeleton : '<div class="empty-state">暂无解读</div>';
+  }
+
+  const checkedBandWindows = new Map();
   const detachEvents = attachEvents(loadData);
 
   function loadData({ forceRefresh = false, background = false, signal: outerSignal } = {}) {
-    void researchDivergence.update({ force: forceRefresh });
+    updateFlow(appState);
+    if (researchDivergence) void researchDivergence.update({ force: forceRefresh });
     // Cancel immediately, including task polling, when the selection changes.
     activeController?.abort();
     const controller = new AbortController();
@@ -1817,50 +2094,74 @@ export async function renderStructure() {
       candlesLimit: timeframe === "1h" ? 220 : 180,
       signal: signal,
     };
-    if (!background) {
-    updateChartTitle();
-    state.bundle = null;
-    if (bundles.has(requestKey)) {
-      renderFromBundle(bundles.get(requestKey));
-    } else {
-      const chartPanel = document.getElementById("structure-chart-panel");
-      chartPanel.className = "structure-chart-panel";
-      delete chartPanel.dataset.snapshotState;
-      chartPanel.innerHTML = chartSkeleton(20);
-      document.getElementById("structure-summary-panel").innerHTML = "";
-    }
-    renderStatus("正在读取已保存的价格与结构快照…", "info");
-
-    }
+    if (!background || !state.bundle) showPlaceholder(true);
+    let rejectedVersion = null;
 
     function display(bundle) {
-      if (!current()) return;
-      const previous = bundles.get(requestKey);
-      // A failed refresh must not remove a complete last-known-good snapshot
-      // or replace displayable prices with an empty availability response.
-      if (previous?.snapshot && !bundle.snapshot) return;
-      if (previous?.candles?.length && !bundle.candles?.length) return;
-      if (background && previous && JSON.stringify([previous.snapshot,previous.candles,previous.cache_state,previous.is_stale]) === JSON.stringify([bundle.snapshot,bundle.candles,bundle.cache_state,bundle.is_stale])) return;
-      bundles.set(requestKey, bundle);
-      renderFromBundle(bundle);
-      if (!previous?.candles?.length && bundle.candles?.length) {
-        revealStagger(document.getElementById("structure-chart-panel"));
-        revealStagger(document.getElementById("structure-summary-panel"));
+      if (!current()) return false;
+      checkReferenceInstrument(bundle, instrumentId);
+      if (!bundle.snapshot || !chartWindowReady(bundle, timeframe)
+          || (rejectedVersion && bundle.snapshot.snapshot_version === rejectedVersion)) {
+        showPlaceholder(true);
+        return false;
+      }
+      // The higher period is independently published. A stale parent must
+      // never supply geometry, bands or a comparison to a valid local chart.
+      if (bundle.higher_timeframe?.is_stale) bundle = { ...bundle, higher_timeframe: null };
+      const previous = state.bundle;
+      const displayed = (item) => [item.snapshot, item.target_progress, item.retired_pattern,
+        item.higher_timeframe, item.candles, item.cache_state, item.is_stale,
+        item.freshness_state, item.freshness_message, item.status_message];
+      if (previous?.snapshot && (previous === bundle
+          || JSON.stringify(displayed(previous)) === JSON.stringify(displayed(bundle)))) return true;
+      renderFromBundle(bundle, { fromRead: true });
+      if (!previous) {
+        revealStagger(chartPanel);
+        revealStagger(summaryPanel);
+      }
+      return true;
+    }
+
+    async function checkMissingBandHistory(bundle) {
+      // Only fill a genuine archive gap after the primary chart has painted.
+      // No lower-period decision or price is ever spliced into the parent.
+      const snapshot = bundle.snapshot;
+      if (!current() || bundle.is_stale || snapshot?.instrument_id !== instrumentId ||
+          snapshot.timeframe !== timeframe) return;
+      const missing = snapshot.classic_patterns?.reversal_observations?.find(row =>
+        ["no_closed_bars", "discontinuous_history"].includes(row.refinement?.reason));
+      const lower = missing?.refinement?.timeframe;
+      if (!lower || lower === timeframe) return;
+      const windowKey = missing.anchors.map(a => a.time).join("|");
+      if (!forceRefresh && checkedBandWindows.get(requestKey) === windowKey) return;
+      try {
+        await refreshBandHistory(instrumentId, timeframe, lower, signal);
+        if (current()) display(await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true }));
+      } catch (error) {
+        if (current()) console.warn("structure:band-history-unavailable", error);
+      } finally {
+        if (current()) checkedBandWindows.set(requestKey, windowKey);
       }
     }
 
     return (async () => {
       try {
-        let bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: forceRefresh || background });
+        // Bypass the browser TTL on revisits: the server may have invalidated
+        // a formerly fresh window or already queued a replacement task.
+        let bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
         if (!current()) return;
-        // First paint is independent of network backfill / detector completion.
-        display(bundle);
-        const initialVersion = bundle.snapshot?.snapshot_version;
-        let taskKey = bundle.refresh_task_key;
-        const needsRefresh = forceRefresh || bundle.cache_state === "missing" || bundle.is_stale
-          || ["due", "lagging", "stale", "missing"].includes(bundle.freshness_state);
-        if (!needsRefresh) return;
-        if (forceRefresh || !taskKey) {
+        const needsRefresh = forceRefresh || !display(bundle);
+        if (needsRefresh) {
+          rejectedVersion = bundle.snapshot?.snapshot_version;
+          showPlaceholder(true);
+        }
+        let taskKey = needsRefresh ? bundle.refresh_task_key : null;
+        const higherTask = bundle.higher_timeframe?.refresh_task_key;
+        if (!needsRefresh && !higherTask) {
+          await checkMissingBandHistory(bundle);
+          return;
+        }
+        if (forceRefresh || (needsRefresh && !taskKey)) {
           const receipt = await api.precomputeHint({
             current_page: "market-structure",
             instrument_id: instrumentId,
@@ -1873,42 +2174,28 @@ export async function renderStructure() {
           taskKey = receipt.queued_keys?.[0];
         }
         if (!current()) return;
-        if (!taskKey) {
-          renderStatus("刷新失败，保留当前数据，系统将自动重读。", "warning");
-          return;
-        }
-        await waitForPrecomputeTask(taskKey, {
-          signal: signal,
-          maxAttempts: 90,
-          onProgress: async (task, attempt) => {
-            // New candles may be persisted before the structure task finishes.
-            // Read them without waiting for judgement; never start a sync build.
-            if (attempt > 0 && attempt % 2 === 0) {
-              bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
-              display(bundle);
-            }
-            if (current()) renderStatus(
-              task.status === "queued"
-                ? "结构分析排队中，保留当前数据。"
-                : "结构分析更新中，保留当前数据。",
-              "info",
-            );
-          },
+        const keys = [...new Set([taskKey, higherTask].filter(Boolean))];
+        if (!keys.length) return false;
+        const reread = createTaskRereader(async () => {
+          if (!current()) return;
+          bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
+          display(bundle);
         });
+        await Promise.allSettled(keys.map((key) => waitForPrecomputeTask(key, {
+          signal: signal,
+          waitForCompletion: true,
+          maxAttempts: 90,
+        }).then(reread)));
         if (!current()) return;
-        bundle = await api.getStructureBundle(instrumentId, timeframe, { ...options, force: true });
-        display(bundle);
-        if (!current()) return;
-        if (!bundle.snapshot || bundle.snapshot.snapshot_version === initialVersion) {
-          renderStatus("本轮未取得新结构，保留当前数据，系统将自动重读。", "warning");
-        }
+        if (!state.bundle) return false;
+        await checkMissingBandHistory(state.bundle);
       } catch (error) {
         if (!current() || error?.name === "AbortError") return;
-        if (!bundles.has(requestKey)) {
-          renderFromBundle({ candles: [], cache_state: "missing", status_message: "数据读取失败，系统将自动重读。" });
-        }
-        renderStatus(`更新未完成，已保留可用数据：${String(error.message || error)}`, "warning");
+        console.warn("structure:read-unavailable", error);
+        showPlaceholder(false);
         return false;
+      } finally {
+        if (current() && !state.bundle && chartPanel.dataset.snapshotState === "pending") showPlaceholder(false);
       }
     })().finally(() => {
       if (activeController === controller) {
@@ -1922,6 +2209,26 @@ export async function renderStructure() {
   const loadPromise = loadData().catch((error) => {
     if (!disposed) console.error("structure:initial-load:error", error);
   });
+
+  // The optional Crypto reading has a deep dependency tree. Start the
+  // price/structure read first and never load this tree for spot charts.
+  if (appState.group === "market") {
+    void import("../ui/researchDivergence.js").then(({ mountResearchDivergence }) => {
+      if (disposed) return;
+      researchDivergence = mountResearchDivergence({
+        root: document.getElementById("page-root"), anchor: "#structure-statusbar",
+        signal: referenceController.signal,
+        selection: () => ({ instrumentId: appState.selectedInstrumentId, timeframe: appState.selectedTimeframe }),
+      });
+      return researchDivergence.update();
+    }).catch((error) => {
+      if (disposed) return;
+      console.warn("structure:reference-unavailable", error);
+      const note = document.createElement("p");
+      note.textContent = "研究参考暂时不可用，价格与结构图可独立查看。";
+      document.getElementById("structure-statusbar")?.after(note);
+    });
+  }
 
   return () => {
     disposed = true;

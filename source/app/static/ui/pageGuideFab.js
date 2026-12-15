@@ -101,27 +101,13 @@ export function mountPageGuide(termId) {
     setExpanded(panel.hidden);
   }
 
-  // Space 手势的合成 click 偶发绕过 keydown 的 preventDefault 延迟到达
-  // （焦点陷阱在 keyup 前后移动焦点时），造成一次按键 toggle 两次——面板被
-  // 立即关回并把持久化偏好写成 false，reload 后自然无法恢复。历史 flaky
-  // 「reload 后指南面板未恢复展开」的最可能机制就是这条双 toggle 链。
-  // 给 Space 手势一个 350ms 的 click 抑制窗：窗内到达的合成 click 直接吞掉，
-  // 保证一次按键恰好 toggle 一次（键入即开、再键即关的语义不变）。
-  let suppressClickUntil = 0;
-  function handleFabKeydown(event) {
-    // Space's synthesized click can be lost when the mobile navigation focus
-    // trap moves focus during keyup. Handle it on keydown and suppress the
-    // browser's delayed click so a single keypress always toggles once.
+  // Toggle on the first keydown while the drawer still has focus. Consume
+  // Space's native button activation on keyup without suppressing later clicks.
+  function handleSpace(event) {
     if (event.key === " " || event.code === "Space") {
       event.preventDefault();
-      suppressClickUntil = performance.now() + 350;
-      toggle();
+      if (event.type === "keydown" && !event.repeat) toggle();
     }
-  }
-
-  function handleFabClick() {
-    if (performance.now() < suppressClickUntil) return;
-    toggle();
   }
 
   function closeGuide({ restoreFocus = false } = {}) {
@@ -141,8 +127,9 @@ export function mountPageGuide(termId) {
     if (event.key === "Escape") closeGuide({ restoreFocus: true });
   }
 
-  fab.addEventListener("click", handleFabClick);
-  fab.addEventListener("keydown", handleFabKeydown);
+  fab.addEventListener("click", toggle);
+  fab.addEventListener("keydown", handleSpace);
+  fab.addEventListener("keyup", handleSpace);
   document.addEventListener("pointerdown", handleOutsidePointer, true);
   document.addEventListener("keydown", handleKeydown);
 
@@ -155,8 +142,9 @@ export function mountPageGuide(termId) {
 
   return {
     unmount() {
-      fab.removeEventListener("click", handleFabClick);
-      fab.removeEventListener("keydown", handleFabKeydown);
+      fab.removeEventListener("click", toggle);
+      fab.removeEventListener("keydown", handleSpace);
+      fab.removeEventListener("keyup", handleSpace);
       document.removeEventListener("pointerdown", handleOutsidePointer, true);
       document.removeEventListener("keydown", handleKeydown);
       fab.remove();

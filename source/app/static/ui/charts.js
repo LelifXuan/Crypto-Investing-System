@@ -5,6 +5,30 @@ let referenceLinePluginRegistered = false;
 let expiryAnchorsPluginRegistered = false;
 let weeklyBarsPluginRegistered = false;
 
+// 2026-11-28: 卡顿诊断（scripts/lag_probe_cdp_20261128.py）实测页面第一个 2D
+// canvas 首次使用时，浏览器光栅管线（GPU 进程 canvas 上下文、字形缓存）初始化
+// 会同步阻塞主线程 1.3–1.5s（headless 与有头一致，约 50% 的冷启动触发），且全部
+// 计入首个 Chart.js 图表的构建帧。对照实验：任意 canvas 早期做一次 64×64 的
+// fillRect + fillText + getImageData 预热（实测 ~4ms）后，首个图表构建稳定在
+// ~34ms。本模块在数据到达前执行一次预热，把这笔一次性成本挪到启动早期。
+function warmUpCanvasPipeline() {
+  try {
+    const warm = document.createElement("canvas");
+    warm.width = 64;
+    warm.height = 64;
+    const ctx = warm.getContext("2d");
+    if (!ctx) return;
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "12px sans-serif";
+    ctx.fillText("warmup", 4, 32);
+    ctx.getImageData(0, 0, 8, 8);
+  } catch {
+    /* 预热失败不影响图表功能 */
+  }
+}
+warmUpCanvasPipeline();
+
 /* === §16.C — Token-driven chart theme ============================
    Read once from `:root` via getComputedStyle. If the document isn't
    ready (e.g. SSR / unit test bootstrap), fall back to the existing
@@ -95,10 +119,10 @@ const SERIES_FALLBACK = Object.freeze({
   EMA12:               "#dcb09a",
   EMA20:               "#a89569",
   EMA20_Alt:           "#cba071",  // btc-derivatives 用,区别于 analysis EMA20
-  EMA30:               "#d9534f",
+  EMA6:               "#d9534f",
   EMA50:               "#7ba39d",
-  EMA60:               "#d3aa18",
-  EMA90:               "#3979d6",
+  EMA24:               "#d3aa18",
+  EMA52:               "#3979d6",
   EMA12_signal:        "#e99696",
   EMA120:              "#4d6485",
   EMA200:              "#3a5170",
@@ -183,10 +207,10 @@ const CHART_SERIES = Object.freeze({
   EMA12:               _readCssVar("--series-ema-short",           SERIES_FALLBACK.EMA12),
   EMA20:               _readCssVar("--series-ema-mid",             SERIES_FALLBACK.EMA20),
   EMA20_Alt:           _readCssVar("--series-ema-mid-alt",         SERIES_FALLBACK.EMA20_Alt),
-  EMA30:               _readCssVar("--series-ema-30",             SERIES_FALLBACK.EMA30),
+  EMA6:               _readCssVar("--series-ema-6",             SERIES_FALLBACK.EMA6),
   EMA50:               _readCssVar("--series-ema-long",            SERIES_FALLBACK.EMA50),
-  EMA60:               _readCssVar("--series-ema-60",            SERIES_FALLBACK.EMA60),
-  EMA90:               _readCssVar("--series-ema-90",            SERIES_FALLBACK.EMA90),
+  EMA24:               _readCssVar("--series-ema-24",            SERIES_FALLBACK.EMA24),
+  EMA52:               _readCssVar("--series-ema-52",            SERIES_FALLBACK.EMA52),
   EMA12_signal:        _readCssVar("--series-ema12-signal",      SERIES_FALLBACK.EMA12_signal),
   EMA120:              _readCssVar("--series-ema-long-deep",       SERIES_FALLBACK.EMA120),
   EMA200:              _readCssVar("--series-ema-long-deepest",    SERIES_FALLBACK.EMA200),

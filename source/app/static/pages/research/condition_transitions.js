@@ -1,6 +1,7 @@
 // Adjacent closed PRICE conditions only. Historical background/participation
 // must be reconstructed separately before claiming a whole-scenario transition.
 // No fetching, state, timers, DOM, permission or indicator vote counts.
+import { researchProfile } from "./model.js";
 import { classifySituation } from "./situations.js";
 
 export const CONDITION_TRANSITION_VERSION = "closed-price-transition-v1";
@@ -24,10 +25,11 @@ const direction = (f) => {
 
 function validFrame(f, timeframe, cutoff, compare) {
   const s=f?.trend_systems, duration=timeframe === "4h" ? FOUR : DAY;
-  return typeof compare === "function" && f?.series?.timeframe === timeframe
+  const profile = researchProfile(s);
+  return profile?.arrangement === true && typeof compare === "function" && f?.series?.timeframe === timeframe
     && f.series.provider === "okx" && f.series.quote === "USDT" && f.series.bar_timezone === "UTC"
     && ["BTC","ETH","HYPE","OKB"].includes(f.series.asset) && ["SPOT","SWAP"].includes(f.series.product)
-    && f.price_formula_version === "crypto-price-v2" && stamp(f.event_time_ms) && f.event_time_ms % duration === 0
+    && f.price_formula_version === profile.price && stamp(f.event_time_ms) && f.event_time_ms % duration === 0
     && Number.isFinite(cutoff) && f.event_time_ms <= cutoff
     && /^research-price:[0-9a-f]{64}$/.test(f.source_snapshot_id) && /^[0-9a-f]{64}$/.test(f.input_hash)
     && /^[0-9a-f]{64}$/.test(f.source_input_hash)
@@ -36,10 +38,10 @@ function validFrame(f, timeframe, cutoff, compare) {
     && clock(f.source_published_at) >= clock(f.source_available_at) && clock(f.source_published_at) <= cutoff
     && Number.isInteger(f.closed_bars) && f.closed_bars >= 1 && f.closed_bars <= 5000
     && compare(f.close,"0") === 1
-    && s?.formula_version === "ema-vegas-arrangement-v3" && s.confirmation_basis === "period_complete_arrangement"
-    && s.history_contiguous === true && JSON.stringify(s.ema_periods) === "[30,60,90]" && s.vegas_reference_period === 12
+    && s.confirmation_basis === "period_complete_arrangement"
+    && s.history_contiguous === true && JSON.stringify(s.ema_periods) === JSON.stringify(profile.periods) && s.vegas_reference_period === 12
     && [s.ema_maturity,s.vegas_maturity].every((m)=>["ready","immature","missing"].includes(m))
-    && (s.ema_maturity !== "ready" || f.closed_bars >= 90) && (s.vegas_maturity !== "ready" || f.closed_bars >= 676)
+    && (s.ema_maturity !== "ready" || f.closed_bars >= profile.periods[2]) && (s.vegas_maturity !== "ready" || f.closed_bars >= 676)
     && Array.isArray(f.key_levels) && f.key_levels.length <= 2 && f.key_levels.every((x)=>x != null)
     && new Set(f.key_levels.map((x)=>x.role)).size === f.key_levels.length
     && Array.isArray(f.retests) && (timeframe === "1d"
@@ -113,6 +115,9 @@ function trendChange(before,after) {
   return {change:previous === current ? "continued" : [previous,current].includes("mixed") ? "alignment_changed" : "direction_changed",previous,current};
 }
 
+const fastPeriod = (f) => researchProfile(f.trend_systems).periods[0];
+const fastEMA = (f) => f[`ema_${fastPeriod(f)}`];
+
 function priceInput(f,d,compare) {
   const structure={availability:"current",long:"unknown",short:"unknown",eventTimes:{},challenge:false};
   const phases={waiting_break:"unbroken",waiting_retest:"breakout",retest_latest:"retest",retest_held:"held",invalidated:"invalidated"};
@@ -125,10 +130,10 @@ function priceInput(f,d,compare) {
   const day=d ? direction(d) : "unknown";
   const opposite=f.key_levels.find((l)=>l.role === (day === "up" ? "support" : "resistance"));
   structure.challenge=["up","down"].includes(day) && levelValid(opposite,f,compare) && opposite.state === "closed_breach";
-  const volume=compare(f.quote_volume_ratio_20,"0"), position=compare(f.close,f.ema_30);
+  const volume=compare(f.quote_volume_ratio_20,"0"), position=compare(f.close,fastEMA(f));
   return {availability:"current",trend:{availability:"current",daily:day,fourHour:direction(f)},structure,
     activity:[0,1].includes(volume) ? {availability:"current",ratioToPrior20:compare(f.quote_volume_ratio_20,"1")} : null,
-    position:position != null ? {availability:"current",relativeToEMA30:position} : null};
+    position:position != null ? {availability:"current",fastPeriod:fastPeriod(f),relativeToFastEMA:position} : null};
 }
 
 // All frames must already have been canonical-verified by the observations API.
@@ -140,11 +145,11 @@ export function comparePriceConditions(previous,current,compare,{asOf,basis="cur
   const p=previous?.four_hour,c=current?.four_hour,cutoff=clock(asOf);
   const priorCutoff=basis === "known_published_inputs" ? c?.event_time_ms-1 : cutoff;
   if (!validFrame(p,"4h",priorCutoff,compare) || !validFrame(c,"4h",cutoff,compare)
-    || !sameMarket(p.series,c.series) || c.event_time_ms-p.event_time_ms !== FOUR
+    || p.price_formula_version !== c.price_formula_version || !sameMarket(p.series,c.series) || c.event_time_ms-p.event_time_ms !== FOUR
     || p.basis !== (basis === "current_history" ? "truncated_current_history" : "published_input")
     || c.basis !== "published_input") return missing("adjacent_price_inputs_required");
   if (basis === "current_history" && (p.source_snapshot_id !== c.source_snapshot_id || p.source_input_hash !== c.source_input_hash)) return missing("current_history_origin_mismatch");
-  const dailyValid=(d,f,at,expectedBasis)=>validFrame(d,"1d",at,compare) && sameMarket(d.series,f.series)
+  const dailyValid=(d,f,at,expectedBasis)=>validFrame(d,"1d",at,compare) && d.price_formula_version === f.price_formula_version && sameMarket(d.series,f.series)
     && d.event_time_ms === Math.floor(f.event_time_ms/DAY)*DAY && d.basis === expectedBasis;
   const pd=dailyValid(previous.daily,p,priorCutoff,p.basis) ? previous.daily : null;
   const cd=dailyValid(current.daily,c,cutoff,c.basis) ? current.daily : null;
@@ -176,7 +181,7 @@ export function comparePriceConditions(previous,current,compare,{asOf,basis="cur
   } else if (basis === "known_published_inputs" && inputRelation === "window_changed") {
     change="input_window_changed";text="前序与当前使用的历史窗口不同，排列差异可能受计算起点影响；本根变化应另看同一历史回算。";
   }
-  const positionBefore=compare(p.close,p.ema_30),positionAfter=compare(c.close,c.ema_30);
+  const positionBefore=compare(p.close,fastEMA(p)),positionAfter=compare(c.close,fastEMA(c));
   const activityState=(f)=>[0,1].includes(compare(f.quote_volume_ratio_20,"0")) ? compare(f.quote_volume_ratio_20,"1") : null;
   const activityBefore=activityState(p),activityAfter=activityState(c);
   const relativeChange=(before,after)=>before == null || after == null ? "unknown" : before === after ? "continued" : "classification_changed";
@@ -185,7 +190,7 @@ export function comparePriceConditions(previous,current,compare,{asOf,basis="cur
     scope:"closed_price_conditions_only",change,text,from_close_ms:p.event_time_ms,to_close_ms:c.event_time_ms,
     condition_key:JSON.stringify([CONDITION_TRANSITION_VERSION,basis,marketKeys.map((k)=>c.series[k]),p.event_time_ms,c.event_time_ms,p.input_hash,c.input_hash,pd?.input_hash || null,cd?.input_hash || null,inputRelation || null]),
     structure:sides,trend:{four_hour:fourTrend,daily:dailyTrend},
-    position:{change:relativeChange(positionBefore,positionAfter),before:positionBefore,after:positionAfter,scope:"close_relative_to_own_ema30"},
+    position:{change:relativeChange(positionBefore,positionAfter),before:positionBefore,after:positionAfter,scope:`close_relative_to_own_ema${fastPeriod(c)}`},
     activity:{change:relativeChange(activityBefore,activityAfter),before:activityBefore,after:activityAfter,scope:"each_bar_relative_to_its_own_prior20_mean_not_raw_volume_growth"},
     volatility:{change:natr == null ? "unknown" : natr>0 ? "expanding" : natr<0 ? "contracting" : "unchanged",before:p.natr_14,after:c.natr_14},
     previous:beforeSituation,current:afterSituation,
@@ -194,11 +199,13 @@ export function comparePriceConditions(previous,current,compare,{asOf,basis="cur
 
 function publishedFrame(view,retests=[]) {
   const s=view?.snapshot,a=s?.analysis;
-  if (!s || !a || view.status !== "ready") return null;
+  const profile = researchProfile(view?.trend_systems);
+  if (!s || !a || !profile || view.status !== "ready") return null;
+  const fast = profile.periods[0];
   return {basis:"published_input",source_snapshot_id:s.snapshot_id,source_input_hash:a.input_hash,
     source_published_at:s.published_at,source_available_at:a.available_at,series:a.series,
     event_time_ms:a.event_time_ms,input_hash:a.input_hash,price_formula_version:a.formula_version,
-    closed_bars:a.closed_bars,close:a.close,ema_30:a.ema?.["30"]?.value ?? null,
+    closed_bars:a.closed_bars,close:a.close,[`ema_${fast}`]:a.ema?.[fast]?.value ?? null,
     atr_14:a.atr_14,natr_14:a.natr_14,quote_volume_ratio_20:a.quote_volume_ratio_20,
     trend_systems:view.trend_systems,key_levels:a.key_levels,retests};
 }

@@ -140,6 +140,9 @@ export function decIsPositive(value) {
  * 值是可读业务原因；不含方向措辞、不掺市场判断。
  */
 export const PLAN_REASON_TEXT = {
+  plan_current_validity_unverified: "该条件曾触发，但当前有效性未核验或已经终止，不能据此建立新计划。",
+  plan_opportunity_terminal: "这份判断已经结束，请查看最新判断。已保存的计划仍可核对。",
+  plan_scope_mismatch: "所选标的、市场、周期或机会与原判断不一致，请重新读取后再保存。",
   // 几何（与 _validate_plan_geometry 一一对应）
   plan_geometry_required: "入场区上下沿与保护止损必填：研究计划必须冻结完整条件，不能留空。",
   plan_geometry_entry_zone_inverted: "入场区下沿必须不高于上沿。",
@@ -185,7 +188,15 @@ export function planReasonText(code) {
 
 /** 机会 `blocked_reasons` 里几何相关缺口码的文案（前缀会被剥掉）。 */
 export const PLAN_BLOCKED_GAP_TEXT = {
-  no_verifiable_target: "交易方向上没有已确认的结构目标位，计划无法冻结目标，因此不能建立。",
+  no_verifiable_target: "原判断未提供可核验的结构目标位，暂不能建立计划。",
+  net_reward_risk_min: "按入场区间内最不利的价格计算，扣费后的收益风险比未达到要求。",
+  target_already_reached_at_trigger: "触发确认时价格已到达原目标位，请查看后续判断。",
+  pullback_zone_touched: "尚未回到原定入场区间。",
+  confirmation_close_beyond_zone: "触及入场区后，后续收盘价尚未确认回调结束。",
+  retest_bar_after_breakout: "突破后的完整 K 线尚未回踩确认区间。",
+  retest_close_holds_buffer: "回踩后的收盘价尚未满足突破确认条件。",
+  protective_not_touched: "入场前价格已经触及保护边界。",
+  borrow_uncertain: "借券条件尚未核实。",
   zone_geometry_valid: "入场区与保护边界的几何还不可用，不能冻结计划条件。",
   target_available: "尚未确认可核验的目标位，计划不能建立。",
   structure_trend_confirmed: "结构趋势尚未确认，计划方向没有可核验依据。",
@@ -326,6 +337,22 @@ export function planSnapshotId(selection) {
   return decimalOrNull(selection.snapshotId);
 }
 
+// Release belongs to the saved plan, even after the same opportunity is
+// republished. Reserving new budget additionally requires the current snapshot.
+export function matchesPlanScope(plan, selection) {
+  const opportunity = selection?.activeRow?.opportunity;
+  return Boolean(plan?.plan_id
+    && plan.instrument_id && plan.instrument_id === selection?.instrument?.instrument_id
+    && plan.market && plan.market === selection?.market
+    && plan.horizon && plan.horizon === selection?.horizon
+    && plan.opportunity_id && plan.opportunity_id === opportunity?.opportunity_id);
+}
+
+export function isTerminalOpportunity(opportunity) {
+  return opportunity?.current_validity?.status === "terminal"
+    || ["expired", "invalidated", "closed"].includes(opportunity?.state);
+}
+
 /**
  * 资格判定：返回 {eligible, blockers[], snapshotId, direction}。
  *
@@ -354,6 +381,21 @@ export function describePlanEligibility(selection) {
   }
 
   const snapshotId = planSnapshotId(selection);
+  if (isTerminalOpportunity(opportunity) && opportunity.state !== "triggered") {
+    blockers.push({
+      code: "plan_opportunity_terminal",
+      detailCode: "plan_opportunity_terminal",
+      text: PLAN_REASON_TEXT.plan_opportunity_terminal,
+    });
+  } else if (opportunity.state === "triggered" && opportunity.current_validity?.status !== "verified") {
+    blockers.push({
+      code: "plan_current_validity_unverified",
+      detailCode: "plan_current_validity_unverified",
+      text: isTerminalOpportunity(opportunity)
+        ? PLAN_REASON_TEXT.plan_opportunity_terminal
+        : PLAN_REASON_TEXT.plan_current_validity_unverified,
+    });
+  }
   if (!snapshotId) {
     blockers.push({
       code: "plan_snapshot_missing",
@@ -429,6 +471,16 @@ export function describePlanEligibility(selection) {
     }
     seen.add(group);
     unique.push({ ...item, detailCode: group, sourceCodes: [item.detailCode] });
+  }
+  // Explain the original cutoff only for an explicit publication gap. A
+  // missing field on a legacy record alone does not prove why it is absent.
+  const gap = unique.find((item) => item.detailCode === "plan_target_missing");
+  if (gap?.code === "plan_blocked_reason") {
+    const cutoff = {
+      trend_pullback: "确认回调参考位时",
+      breakout_retest: "突破前一根 K 线收盘时",
+    }[opportunity.setup];
+    if (cutoff) gap.text = `${cutoff}，交易方向上没有已确认的结构目标位。后来确认的价位不会补入这份判断。`;
   }
   return {
     eligible: unique.length === 0,

@@ -1,5 +1,5 @@
 // Separate horizons, never multiply indicator votes or invent position sizes.
-import { priceView } from "./model.js";
+import { priceView, researchProfile } from "./model.js";
 import { classifyPrimarySystems } from "./primary_context.js";
 
 const known = (v) => ["up", "down"].includes(v);
@@ -31,7 +31,7 @@ export function horizonHierarchy(state, reading) {
   const cutoff = Date.parse(state.data?.generated_at);
   const published = reading.availability === "published";
   const weeklyKnown = published && !state.observationsError && observed?.snapshot_id === four?.snapshot?.snapshot_id
-    && Date.parse(observed.as_of) === cutoff && week?.formula_version === "complete-utc-week-ema-v1"
+    && Date.parse(observed.as_of) === cutoff && week?.formula_version === (researchProfile(daily?.trend_systems)?.price === "crypto-price-v3" ? "complete-utc-week-ema-v2" : "complete-utc-week-ema-v1")
     && week.source_snapshot_id === daily?.snapshot?.snapshot_id && week.source_input_hash === daily?.snapshot?.analysis?.input_hash
     && week.source_series?.asset === state.asset && week.source_series?.product === state.product
     && week.source_series?.timeframe === "1d" && week.closed_by_ms <= cutoff && week.event_time_ms <= cutoff

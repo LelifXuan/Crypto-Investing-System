@@ -20,7 +20,7 @@ export const analysisObjectId = (key) => `analysis:${key}`;
 
 export function buildAnalysisInspections({ analysis: a, cards, bundle, phase, direction, descriptions }) {
   const fields = {
-    'ema-trend': [['EMA 30', last(a.ema30)], ['EMA 60', last(a.ema60)], ['EMA 90', last(a.ema90)]],
+    'ema-trend': [['EMA 6', last(a.ema6)], ['EMA 24', last(a.ema24)], ['EMA 52', last(a.ema52)]],
     adx: [['ADX', last(a.adxValues.adxValues)], ['+DI', last(a.adxValues.plusDi)], ['-DI', last(a.adxValues.minusDi)]],
     macd: [['MACD 柱', last(a.macdValues.hist)], ['MACD', last(a.macdValues.line)], ['信号线', last(a.macdValues.signal)]],
     rsi: [['RSI 14', last(a.rsiValues)]],
@@ -29,7 +29,7 @@ export function buildAnalysisInspections({ analysis: a, cards, bundle, phase, di
     obv: [['OBV', last(a.obvValues)]],
     kdj: [['K', last(a.kdjValues.k)], ['D', last(a.kdjValues.d)], ['J', last(a.kdjValues.j)]],
     cci: [['CCI 20', last(a.cciValues)]],
-    vegas: [['EMA 12', last(a.ema12)], ['快轨下沿', last(a.vegasFastLow)], ['快轨上沿', last(a.vegasFastHigh)], ['慢轨下沿', last(a.vegasSlowLow)], ['慢轨上沿', last(a.vegasSlowHigh)]],
+    vegas: [['EMA 12', last(a.ema12)], ['快轨 EMA144', last(a.vegasFastLow)], ['快轨 EMA169', last(a.vegasFastHigh)], ['慢轨 EMA576', last(a.vegasSlowLow)], ['慢轨 EMA676', last(a.vegasSlowHigh)]],
     volume: [['成交量', last(a.volumes)]],
   };
   const timestamp = bundle.data_ts || bundle.snapshot_at || null;

@@ -1,6 +1,6 @@
 // Bridge already validated published projections into the finite classifier.
 // No source fetching, quote arithmetic, DOM reads, or parsing display prose.
-import { priceView } from "./model.js";
+import { researchProfile, priceView } from "./model.js";
 import { flowReading, scopedObservations, windowReading } from "./observations.js";
 import { buildMomentumInput } from "./momentum.js";
 import { buildClassicInput } from "./classic.js";
@@ -9,7 +9,7 @@ import { buildIndicatorContextInput } from "./indicator_context.js";
 const trendDirection = (view) => {
   const s = view?.trend_systems;
   if (!s || s.ema_maturity !== "ready" || s.vegas_maturity !== "ready") return "unknown";
-  if (s.formula_version === "ema-vegas-arrangement-v3" && s.history_contiguous !== true) return "unknown";
+  if (researchProfile(s)?.arrangement && s.history_contiguous !== true) return "unknown";
   // Complete, opposing EMA/VEGAS arrays are known disagreement, not missing
   // observations. Keep this normalization aligned with price-condition deltas.
   if (["mixed","conflict"].includes(s.combined_direction)) return "mixed";
@@ -71,9 +71,10 @@ export function buildSituationInput(state, reading, compare, context={}) {
   input.structure = structureInput(reading);
   if (!analysis || four.status !== "ready") return input;
   input.background=backgroundInputs(state,reading,compare,context,analysis);
-  const relativeToEMA30 = compare(analysis.close, analysis.ema?.["30"]?.value);
-  const expectedPosition = ({"1":"above", "-1":"below", "0":"at"})[String(relativeToEMA30)];
-  if (expectedPosition && four.trend_systems?.price_vs_ema30 === expectedPosition) input.position = {availability:"current", relativeToEMA30};
+  const fastPeriod = researchProfile(four.trend_systems)?.periods[0];
+  const relativeToFastEMA = compare(analysis.close, analysis.ema?.[fastPeriod]?.value);
+  const expectedPosition = ({"1":"above", "-1":"below", "0":"at"})[String(relativeToFastEMA)];
+  if (expectedPosition && four.trend_systems?.[`price_vs_ema${fastPeriod}`] === expectedPosition) input.position = {availability:"current", fastPeriod, relativeToFastEMA};
   // Compare only exact decimal fields from the canonical closed-price input.
   const volume = compare(analysis.quote_volume_ratio_20, "0");
   if (volume === 0 || volume === 1) input.activity = {availability:"current", ratioToPrior20:compare(analysis.quote_volume_ratio_20, "1")};

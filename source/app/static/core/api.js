@@ -204,7 +204,8 @@ export const api = {
   },
   getTaskStatus(taskKey, options = {}) {
     return requestJson(`/precompute/tasks/${encodeURIComponent(taskKey)}`, {
-      ttl: 2,
+      params: { wait_ms: options.waitMs },
+      ttl: options.waitMs ? 0 : 2,
       retry: 1,
       force: options.force ?? false,
       signal: options.signal,
@@ -481,6 +482,12 @@ export const api = {
       },
       signal: options.signal,
       timeoutMs: options.timeoutMs ?? 30000,
+    });
+  },
+  getLatestQuote(instrumentId, options = {}) {
+    return requestJson("/market-prices/quotes/latest", {
+      params: { instrument_id: instrumentId, prefer_live: options.preferLive ? "true" : "false", wait_ms: options.waitMs },
+      ttl: 0, force: true, signal: options.signal, timeoutMs: options.timeoutMs ?? 8000,
     });
   },
   getLatestMark(instrumentId, options = {}) {

@@ -63,7 +63,7 @@ function scanStatusLine(data, summary) {
   const job = data?.cache_meta?.refresh_job;
   const active = job && ["queued", "running"].includes(job.status);
   const incomplete = (summary?.pending || 0) + (summary?.stale || 0);
-  if (active && /^building_(btc|eth|hype|bnb|okb)$/.test(job.phase || "")) {
+  if (active && appState.instruments.some(({ code }) => job.phase === `building_${code.toLowerCase()}`)) {
     parts.push(`正在计算 ${job.phase.slice(9).toUpperCase()}`);
   }
   const tail = active ? "正在更新分析"

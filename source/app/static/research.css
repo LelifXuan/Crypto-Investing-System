@@ -2,7 +2,7 @@
 @import url('./pages/research/experiments/style.css');
 @import url('./pages/research/diagnostics/style.css');
 
-#page-root .research-workbench { --research-ema-30:#d9534f; --research-ema-60:#d3aa18; --research-ema-90:#3979d6; --research-ema-12:#e99696; display: grid; gap: 18px; color: var(--ink); min-width: 0; }
+#page-root .research-workbench { --research-ema-fast:#d9534f; --research-ema-mid:#d3aa18; --research-ema-slow:#3979d6; --research-ema-12:#e99696; display: grid; gap: 18px; color: var(--ink); min-width: 0; }
 #page-root .research-workbench button:not(.disclosure-toggle), #page-root .research-workbench summary { font: inherit; }
 #page-root .research-workbench button:not(.disclosure-toggle) { cursor: pointer; box-shadow: none; transform: none; border-radius: 6px; }
 #page-root .research-workbench button:not(.disclosure-toggle):focus-visible, #page-root .research-workbench summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -42,9 +42,9 @@
 #page-root .research-chart-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-left: auto; color: var(--text-secondary); font-size: 12px; }
 #page-root .research-chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
 #page-root .research-chart-legend span::before { content: ""; width: 20px; height: 2px; background: var(--accent); }
-#page-root .research-chart-legend [data-ema="30"]::before { background: var(--research-ema-30); }
-#page-root .research-chart-legend [data-ema="60"]::before { background: var(--research-ema-60); }
-#page-root .research-chart-legend [data-ema="90"]::before, #page-root .research-chart-legend [data-ema="120"]::before { background: var(--research-ema-90); }
+#page-root .research-chart-legend [data-ema="6"]::before, #page-root .research-chart-legend [data-ema="30"]::before { background: var(--research-ema-fast); }
+#page-root .research-chart-legend [data-ema="24"]::before, #page-root .research-chart-legend [data-ema="60"]::before { background: var(--research-ema-mid); }
+#page-root .research-chart-legend [data-ema="52"]::before, #page-root .research-chart-legend [data-ema="90"]::before, #page-root .research-chart-legend [data-ema="120"]::before { background: var(--research-ema-slow); }
 #page-root .research-chart-legend [data-ema="12"]::before { background: var(--research-ema-12); height:3px; opacity:.55; }
 #page-root .research-source-line, #page-root .research-vegas-observation { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--text-tertiary); font-size: 12px; padding: 12px 0 4px; }
 #page-root .research-chart-stage { position: relative; min-width: 0; }

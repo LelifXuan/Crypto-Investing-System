@@ -30,7 +30,9 @@ export function layoutStructureLabels(svg, plot, { compact = false } = {}) {
       let span = document.createElementNS(ns, "tspan");
       span.setAttribute("x", x);
       label.append(span);
-      for (const ch of text) {
+      // A decimal price is one visual unit. Wrap its name separately,
+      // never leave a final decimal digit on its own line.
+      for (const ch of text.match(/[-+−]?\d[\d,.]*(?:%|[kKmMbB])?|[^\d]/gu) || []) {
         const before = span.textContent;
         span.textContent += ch;
         if (before && span.getComputedTextLength() > available) {

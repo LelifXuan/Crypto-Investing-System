@@ -128,8 +128,10 @@ export function classifySituation(input = {}) {
   const volatility = classifyVolatility(empty ? null : input.volatility);
   const costs = classifyCosts(empty ? null : input.costs);
   const liquidation = classifyLiquidations(empty ? null : input.liquidation);
-  const position = !empty && input.position?.availability === "current" && sign(input.position.relativeToEMA30)
-    ? {state:({"1":"above", "-1":"below", "0":"at"})[String(input.position.relativeToEMA30)]} : {state:"unknown"};
+  const fastPeriod = input.position?.fastPeriod ?? 30;
+  const relativeToFastEMA = input.position?.relativeToFastEMA ?? input.position?.relativeToEMA30;
+  const position = !empty && input.position?.availability === "current" && sign(relativeToFastEMA)
+    ? {state:({"1":"above", "-1":"below", "0":"at"})[String(relativeToFastEMA)]} : {state:"unknown"};
   const background=classifyBackground(empty ? {} : input.background);
   const momentum=classifyMomentum(empty ? null : input.momentum);
   const classic=classifyClassic(empty ? null : input.classic);
@@ -191,9 +193,9 @@ export function classifySituation(input = {}) {
     const pullingBack = trend.focus === "up" && position.state === "below" || trend.focus === "down" && position.state === "above";
     if (pullingBack) {
       id = "aligned_price_pullback";
-      title = trend.focus === "up" ? "多头排列下，4H 价格回落 EMA30 下方" : "空头排列下，4H 价格反弹 EMA30 上方";
+      title = trend.focus === "up" ? `多头排列下，4H 价格回落 EMA${fastPeriod} 下方` : `空头排列下，4H 价格反弹 EMA${fastPeriod} 上方`;
       explanation = "价格位置与均线排列分开判断；价格逆向运动尚不能自动改写排列，也不等于入场条件成立。";
-      conflicts.push("趋势组仍同向，但价格处于EMA30的相反一侧，需要结构确认恢复或失效。");
+      conflicts.push(`趋势组仍同向，但价格处于EMA${fastPeriod}的相反一侧，需要结构确认恢复或失效。`);
     }
   } else if (trend.state === "counter_daily") {
     id = "counter_daily"; title = trend.daily === "up" ? "日线偏多，4H 偏空；回调与反转待区分" : "日线偏空，4H 偏多；反弹与反转待区分";

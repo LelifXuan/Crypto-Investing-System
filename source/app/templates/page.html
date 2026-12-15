@@ -27,22 +27,23 @@
       </div>
 
       <nav class="editorial-nav">
-        <!-- 2026-11-17（P05.4 / P11 预检阻断项 #5）：交易工作区此前只能手输 URL，
-             侧栏没有入口；且 /traditional 从未登记进门禁。此处补两个入口，
-             旧页并存至 P10 退役。 -->
-        <section class="editorial-nav-group" aria-labelledby="nav-workspace">
-          <h2 id="nav-workspace">交易工作区</h2>
+        <section class="editorial-nav-group" aria-labelledby="nav-crypto">
+          <h2 id="nav-crypto">Crypto</h2>
           <a data-page-link="trading-workspace" href="/crypto" aria-label="Crypto 工作区" title="Crypto 工作区"><span data-nav-icon="workbench"></span><span>Crypto 工作区</span></a>
-          <a data-page-link="trading-workspace-traditional" href="/traditional" aria-label="大宗与美股" title="大宗与美股"><span data-nav-icon="overview"></span><span>大宗与美股</span></a>
-        </section>
-        <section class="editorial-nav-group" aria-labelledby="nav-research">
-          <h2 id="nav-research">市场研究</h2>
-          <!-- P10 退役：monitoring-overview/research-workbench/ai-strategy 已重定向，
-               侧栏入口移除（旧 URL 307 到替代面）。indicators/structure/btc-derivatives
-               独立计算展示尚未全迁入工作区，保留。 -->
           <a data-page-link="market-analysis" href="/indicators-page" aria-label="技术指标" title="技术指标"><span data-nav-icon="analysis"></span><span>技术指标</span></a>
           <a data-page-link="market-structure" href="/structure-page" aria-label="形态结构" title="形态结构"><span data-nav-icon="structure"></span><span>形态结构</span></a>
           <a data-page-link="btc-derivatives" href="/btc-derivatives-page" aria-label="BTC 衍生品" title="BTC 衍生品"><span data-nav-icon="derivatives"></span><span>BTC 衍生品</span></a>
+        </section>
+        <section class="editorial-nav-group" aria-labelledby="nav-stocks">
+          <h2 id="nav-stocks">美股</h2>
+          <a data-page-link="stock-analysis" href="/stocks/indicators" aria-label="美股技术指标" title="美股技术指标"><span data-nav-icon="analysis"></span><span>技术指标</span></a>
+          <a data-page-link="stock-structure" href="/stocks/structure" aria-label="美股形态结构" title="美股形态结构"><span data-nav-icon="structure"></span><span>形态结构</span></a>
+        </section>
+        <section class="editorial-nav-group" aria-labelledby="nav-traditional">
+          <h2 id="nav-traditional">指数与黄金</h2>
+          <a data-page-link="trading-workspace-traditional" href="/traditional" aria-label="指数与黄金工作区" title="指数与黄金工作区"><span data-nav-icon="overview"></span><span>指数与黄金工作区</span></a>
+          <a data-page-link="traditional-analysis" href="/traditional/indicators" aria-label="指数与黄金技术指标" title="指数与黄金技术指标"><span data-nav-icon="analysis"></span><span>技术指标</span></a>
+          <a data-page-link="traditional-structure" href="/traditional/structure" aria-label="指数与黄金形态结构" title="指数与黄金形态结构"><span data-nav-icon="structure"></span><span>形态结构</span></a>
         </section>
         <section class="editorial-nav-group" aria-labelledby="nav-events">
           <!-- P10 退役：market-events/macro-calendar 已并入 /context，侧栏入口移除。 -->

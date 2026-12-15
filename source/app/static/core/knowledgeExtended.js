@@ -38,8 +38,8 @@ export const knowledgeNotes = {
   },
   "ema": {
     "definition": "EMA给近期收盘更高权重，用均线方向、排列和价格位置观察趋势。",
-    "how_to_use": "EMA30>EMA60>EMA90为多头排列，反向为空头排列；继续看斜率、间距和收盘相对位置，区分均线发散与均线纠缠。",
-    "example": "EMA30>EMA60>EMA90但收盘在EMA30下方，表示偏多排列中的回撤；若4H转空而日线仍多，应各按自身关键位管理。",
+    "how_to_use": "EMA6>EMA24>EMA52为多头排列，反向为空头排列；继续看斜率、间距和收盘相对位置，区分均线发散与均线纠缠。",
+    "example": "EMA6>EMA24>EMA52但收盘在EMA6下方，表示偏多排列中的回撤；若4H转空而日线仍多，应各按自身关键位管理。",
     "formula": "EMA(t)=α×Close(t)+(1−α)×EMA(t−1)，α=2/(N+1)。",
     "risk_note": "多条EMA仍来自同一价格序列，不能按条数累加为独立确认。",
     "useful_when": [],

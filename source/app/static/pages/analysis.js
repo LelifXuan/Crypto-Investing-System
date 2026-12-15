@@ -1,4 +1,5 @@
-import { referenceScopeFromUrl } from "./structureReading.js";
+import { chartWindowReady, checkReferenceInstrument, persistReferenceSelection, referenceState, REFERENCE_TIMEFRAMES } from "./referenceInstruments.js";
+import { flowReference } from "./flowReference.js";
 import { mountAutomaticRead } from "../ui/automaticRead.js";
 import {referenceRsi,referenceKdj,referenceCci,applyReferenceMaturity,describeReferenceMacd,describeReferenceObv as obvInterpretation,describeReferenceCci as cciInterpretation} from "./analysisMaturity.js";
 import { bandwidthPercent, volatilityLevel } from "./analysisVolatility.js";
@@ -9,8 +10,6 @@ let api;
 let invalidateCache;
 let appState;
 let getWindowProfile;
-let persistState;
-let errorState;
 let escapeHtml;
 let formatDateTime;
 let formatChartTime;
@@ -19,23 +18,18 @@ let formatNumber;
 let impactChip;
 let knowledgeTooltip;
 let setRoot;
-let revealStagger;
-let revealContentOnce;
-let skeletonPhaseStyle;
 let statusBanner;
-let statusChip;
-let syncStatusbarReadyState;
 let updatePageContext;
-let chartSkeleton;
 let barDataset;
 let candleDataset;
 let destroyChartsForPage;
 let getSeriesColor;
 let lineDataset;
 let renderChart;
-let sanitizeChartSeries = (values) => Array.isArray(values) ? values.map(finiteInputNumber) : [];
+const sanitizeChartSeries = (values) => Array.isArray(values) ? values.map(finiteInputNumber) : [];
 let scheduleAnalysisMatrixWarmup;
 let waitForPrecomputeTask;
+let waitForAbortableDelay;
 let rangeStateLabel;
 let mountDropdown;
 let activeRangeClassification = null;
@@ -45,30 +39,31 @@ let observeChartsForPage;
 let workbench = null;
 let pageController = null;
 let markController = null;
+let markExpiryTimer = null;
+let markActivity = "";
+let markPaused = false;
 let latestDisplayedMark = null;
 let markInstrumentId = null;
 
 async function ensureDeps() {
-  if (api && appState && renderChart) {
+  if (api && mountAnalysisWorkbench) {
     return;
   }
   // PERF-R4: 共享 core/ui 模块一律走无版本路径——带 ?v= 与不带是两个 URL，
   // 浏览器会双份下载+双份实例化（同一模块状态被劈成两份）。版本失效由
   // 入口模块（main.js loadPageModule）承担，图内共享模块保持单一实例。
-  const [apiModule, stateModule, domModule, chartModule, precomputeModule, rangeModule, dropdownModule, workbenchModule] = await Promise.all([
+  const [apiModule, stateModule, domModule, precomputeModule, rangeModule, dropdownModule, workbenchModule] = await Promise.all([
     import(`../core/api.js`),
     import(`../core/state.js`),
     import(`../core/dom.js`),
-    import(`../ui/charts.js`),
     import(`../core/precompute.js`),
     import(`../core/rangeState.js`),
     import(`../ui/dropdown.js`),
     import('./analysisWorkbench.js'),
   ]);
   ({ api, invalidateCache } = apiModule);
-  ({ appState, getWindowProfile, persistState } = stateModule);
+  ({ getWindowProfile } = stateModule);
   ({
-    errorState,
     escapeHtml,
     formatChartTime,
     formatDateTime,
@@ -77,15 +72,22 @@ async function ensureDeps() {
     impactChip,
     knowledgeTooltip,
     setRoot,
-    revealStagger,
-    revealContentOnce,
-    skeletonPhaseStyle,
     statusBanner,
-    statusChip,
-    syncStatusbarReadyState,
     updatePageContext,
-    chartSkeleton,
   } = domModule);
+  ({ scheduleAnalysisMatrixWarmup, waitForPrecomputeTask, waitForAbortableDelay } = precomputeModule);
+  ({ rangeStateLabel } = rangeModule);
+  ({ mountDropdown } = dropdownModule);
+  ({ mountAnalysisWorkbench } = workbenchModule);
+}
+
+// charts.js warms a real canvas at module evaluation. On a cold graphics
+// process that can stall the main thread before the first network read.
+// Let the quote, readings and controls paint before starting that import.
+async function ensurePlotting(token) {
+  if (renderChart) return;
+  await nextAnimationFrame();
+  if (!isRunActive(token)) return;
   ({
     barDataset,
     candleDataset,
@@ -93,13 +95,8 @@ async function ensureDeps() {
     getSeriesColor,
     lineDataset,
     renderChart,
-    sanitizeChartSeries,
     observeChartsForPage,
-  } = chartModule);
-  ({ scheduleAnalysisMatrixWarmup, waitForPrecomputeTask } = precomputeModule);
-  ({ rangeStateLabel } = rangeModule);
-  ({ mountDropdown } = dropdownModule);
-  ({ mountAnalysisWorkbench } = workbenchModule);
+  } = await import("../ui/charts.js"));
 }
 
 const MIN_ANALYSIS_CANDLES = {
@@ -233,11 +230,17 @@ function macd(values) {
 function obv(closes, volumes) {
   const output = [0];
   for (let index = 1; index < closes.length; index += 1) {
-    const previous = output[index - 1] || 0;
+    const previous = output[index - 1];
+    // An unknown contribution invalidates cumulative OBV. A flat close
+    // contributes zero independently of the traded quantity.
+    if (previous === null || (closes[index] !== closes[index - 1] && volumes[index] === null)) {
+      output.push(null);
+      continue;
+    }
     if (closes[index] > closes[index - 1]) {
-      output.push(previous + (volumes[index] || 0));
+      output.push(previous + volumes[index]);
     } else if (closes[index] < closes[index - 1]) {
-      output.push(previous - (volumes[index] || 0));
+      output.push(previous - volumes[index]);
     } else {
       output.push(previous);
     }
@@ -249,15 +252,17 @@ function vwap(highs, lows, closes, volumes, window = 50) {
   const output = new Array(closes.length).fill(null);
   let weightedSum = 0;
   let volumeSum = 0;
+  let lastGap = -1;
   const weighted = closes.map((close, index) => ((highs[index] + lows[index] + close) / 3) * (volumes[index] || 0));
   for (let index = 0; index < closes.length; index += 1) {
+    if (volumes[index] === null) lastGap = index;
     weightedSum += weighted[index];
     volumeSum += volumes[index] || 0;
     if (index >= window) {
       weightedSum -= weighted[index - window];
       volumeSum -= volumes[index - window] || 0;
     }
-    if (index + 1 >= window && volumeSum > 0) {
+    if (index - lastGap >= window && volumeSum > 0) {
       output[index] = weightedSum / volumeSum;
     }
   }
@@ -315,41 +320,41 @@ function buildLabels(candles, timeframe) {
   });
 }
 
-function classifyEmaRegime({ closes, ema30, ema60, ema90, atrValues, sampleCount }) {
-  if(sampleCount<90) return {state:"unavailable",tone:"neutral",label:"排列待确认",summary:"EMA30/60/90 完整周期不足，排列待确认。"};
+function classifyEmaRegime({ closes, ema6, ema24, ema52, atrValues, sampleCount }) {
+  if(sampleCount<52) return {state:"unavailable",tone:"neutral",label:"排列待确认",summary:"EMA6/24/52 完整周期不足，排列待确认。"};
   const c = closes.at(-1);
-  const e30 = ema30.at(-1);
-  const e60 = ema60.at(-1);
-  const e90 = ema90.at(-1);
-  if (![c, e30, e60, e90].every((value) => Number.isFinite(value) && value > 0)) {
+  const e6 = ema6.at(-1);
+  const e24 = ema24.at(-1);
+  const e52 = ema52.at(-1);
+  if (![c, e6, e24, e52].every((value) => Number.isFinite(value) && value > 0)) {
     return {state:"unavailable",tone:"neutral",label:"排列待确认",summary:"最近收盘价或均线缺失，排列待确认。"};
   }
-  const bullishOrder = e30 > e60 && e60 > e90;
-  const bearishOrder = e30 < e60 && e60 < e90;
-  const emaMax = Math.max(e30, e60, e90);
-  const emaMin = Math.min(e30, e60, e90);
+  const bullishOrder = e6 > e24 && e24 > e52;
+  const bearishOrder = e6 < e24 && e24 < e52;
+  const emaMax = Math.max(e6, e24, e52);
+  const emaMin = Math.min(e6, e24, e52);
   const spreadPct = c > 0 ? ((emaMax - emaMin) / c) * 100 : 0;
   const atr = atrValues?.at(-1);
-  const distAtr = Number.isFinite(atr) && atr > 0 ? Math.abs(c - e30) / atr : null;
-  // A price's percentage distance from EMA30 uses EMA30 as the reference.
-  const distPct = Math.abs((c - e30) / e30) * 100;
+  const distAtr = Number.isFinite(atr) && atr > 0 ? Math.abs(c - e6) / atr : null;
+  // A price's percentage distance from EMA6 uses EMA6 as the reference.
+  const distPct = Math.abs((c - e6) / e6) * 100;
   const extended = (distAtr !== null && distAtr >= 1.5) || distPct >= 3.0;
   const atrDetail = distAtr === null ? "" : ` (${distAtr.toFixed(1)}x ATR)`;
 
   if (bullishOrder) {
-    if (c < e30) return { state: "bullish_pullback", tone: "neutral", label: "多头排列但收盘回落", summary: `EMA 多头排列 · 最近收盘价低于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，上行结构面临回撤。` };
-    if (extended) return { state: "risk_hot", tone: "event", label: "多头延续但追高风险", summary: `EMA 多头排列 · 最近收盘价高于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，追高风险上升。` };
+    if (c < e6) return { state: "bullish_pullback", tone: "neutral", label: "多头排列但收盘回落", summary: `EMA 多头排列 · 最近收盘价低于 EMA6 ${distPct.toFixed(1)}%${atrDetail}，上行结构面临回撤。` };
+    if (extended) return { state: "risk_hot", tone: "event", label: "多头延续但追高风险", summary: `EMA 多头排列 · 最近收盘价高于 EMA6 ${distPct.toFixed(1)}%${atrDetail}，追高风险上升。` };
     if (spreadPct >= 0.8) return { state: "strong_bullish", tone: "bullish", label: "多头排列", summary: `EMA 多头排列 · 均线间距 ${spreadPct.toFixed(2)}%，趋势结构健康。` };
     return { state: "bullish", tone: "bullish", label: "多头排列", summary: `EMA 多头排列 · 均线间距偏窄 ${spreadPct.toFixed(2)}%，方向向上但动能温和。` };
   }
   if (bearishOrder) {
-    if (c > e30) return { state: "bearish_rebound", tone: "neutral", label: "空头排列但收盘反弹", summary: `EMA 空头排列 · 最近收盘价高于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，下行结构面临反弹。` };
-    if (extended) return { state: "risk_cold", tone: "event", label: "空头延续但追空风险", summary: `EMA 空头排列 · 最近收盘价低于 EMA30 ${distPct.toFixed(1)}%${atrDetail}，追空风险上升。` };
+    if (c > e6) return { state: "bearish_rebound", tone: "neutral", label: "空头排列但收盘反弹", summary: `EMA 空头排列 · 最近收盘价高于 EMA6 ${distPct.toFixed(1)}%${atrDetail}，下行结构面临反弹。` };
+    if (extended) return { state: "risk_cold", tone: "event", label: "空头延续但追空风险", summary: `EMA 空头排列 · 最近收盘价低于 EMA6 ${distPct.toFixed(1)}%${atrDetail}，追空风险上升。` };
     if (spreadPct >= 0.8) return { state: "strong_bearish", tone: "bearish", label: "空头排列", summary: `EMA 空头排列 · 均线间距 ${spreadPct.toFixed(2)}%，空头结构清晰。` };
     return { state: "bearish", tone: "bearish", label: "空头排列", summary: `EMA 空头排列 · 均线间距偏窄，空头结构但动能温和。` };
   }
 
-  if (spreadPct <= 0.6) return { state: "neutral", tone: "neutral", label: "均线纠缠", summary: `EMA 均线纠缠 · EMA30/60/90 间距仅 ${spreadPct.toFixed(2)}%，方向优势不足，等待收盘脱离成本带。` };
+  if (spreadPct <= 0.6) return { state: "neutral", tone: "neutral", label: "均线纠缠", summary: `EMA 均线纠缠 · EMA6/24/52 间距仅 ${spreadPct.toFixed(2)}%，方向优势不足，等待收盘脱离成本带。` };
   return { state: "neutral", tone: "neutral", label: "均线交错", summary: `EMA 均线交错 · 排列尚未形成一致，需等待方向确认。` };
 }
 
@@ -391,7 +396,7 @@ function signalLabel(text) {
   if (text.startsWith("放量")) return "放量";
   if (text.startsWith("量能")) return "量能平稳";
   if (text.startsWith("中性")) return "中性";
-  return text.slice(0, 4);
+  return "";
 }
 
 /**
@@ -400,7 +405,7 @@ function signalLabel(text) {
  * 合同（CONTRACTS「当前统一边界」）要求周/日引用**日线 SMA50/200**；4h EMA 参数
  * 候选身份保留。因此这张卡同时给出两组读数，并明确各自周期不足时的状态——不能
  * 用 EMA 顶替 SMA，也不能因为 SMA200 尚在预热就整卡留空（2026-11-21 Codex 复核
- * T02：页面此前只有 EMA30/60，合同要求的两条均线完全不可见）。
+ * T02：此前未展示合同要求的两条日线 SMA）。
  */
 /**
  * SMA50/200 的周期身份（CONTRACTS 行 29 / 704）。
@@ -454,20 +459,20 @@ function smaIdentity(timeframe, core, dailySma, closes) {
   };
 }
 
-function trendInterpretation(close, ema30Value, ema60Value, ema90Value, sampleCount, sma50Value, sma200Value, smaBasis, smaComparisonClose, smaComparisonAt) {
+function trendInterpretation(close, ema6Value, ema24Value, ema52Value, sampleCount, sma50Value, sma200Value, smaBasis, smaComparisonClose, smaComparisonAt) {
   const emaPart = (() => {
-    if(sampleCount<90) return "EMA30/60/90 完整周期不足，排列待确认。";
-    if (![close,ema30Value,ema60Value,ema90Value].every(v=>Number.isFinite(v) && v>0)) return "EMA30/60/90 当前读数待确认。";
-    const position=close>ema30Value ? "上方" : close<ema30Value ? "下方" : "附近";
-    if (ema30Value > ema60Value && ema60Value > ema90Value) return `EMA 多头排列；价格在 EMA30 ${position}。`;
-    if (ema30Value < ema60Value && ema60Value < ema90Value) return `EMA 空头排列；价格在 EMA30 ${position}。`;
+    if(sampleCount<52) return "EMA6/24/52 完整周期不足，排列待确认。";
+    if (![close,ema6Value,ema24Value,ema52Value].every(v=>Number.isFinite(v) && v>0)) return "EMA6/24/52 当前读数待确认。";
+    const position=close>ema6Value ? "上方" : close<ema6Value ? "下方" : "附近";
+    if (ema6Value > ema24Value && ema24Value > ema52Value) return `EMA 多头排列；价格在 EMA6 ${position}。`;
+    if (ema6Value < ema24Value && ema24Value < ema52Value) return `EMA 空头排列；价格在 EMA6 ${position}。`;
     return "EMA 均线纠缠／交错，尚未形成同向排列。";
   })();
   const smaPart = (() => {
     // 非日线周期没有日线 SMA 来源时必须说明身份，不能写"尚未形成"——
     // 后者会让读者以为再等几根就有了，实际是这个周期的 SMA 根本不是合同口径。
     if (smaBasis === "not_daily_period") {
-      return "本周期不提供 SMA50/200（合同要求周／日引用日线 SMA，未引用日线来源时不给该读数）。";
+      return "SMA50/200 采用日线收盘价，本周期未引入日线数据。";
     }
     const has50 = Number.isFinite(sma50Value) && sma50Value > 0;
     const has200 = Number.isFinite(sma200Value) && sma200Value > 0;
@@ -499,14 +504,20 @@ function trendInterpretation(close, ema30Value, ema60Value, ema90Value, sampleCo
   return `${emaPart} ${smaPart}`;
 }
 
-function rsiInterpretation(value) {
-  if (!Number.isFinite(value)) return "RSI 读数待确认，需完整且有效的计算窗口。";
-  if (value >= 75) return "超买风险，动量很强但追高回撤风险上升。";
-  if (value >= 60) return "偏多，RSI 处于强势区但尚未极端。";
-  if (value > 45) return "中性，RSI 位于45至60之间。";
-  if (value > 30) return "偏空，反弹动能仍不足。";
-  return "超卖修复，空头惯性较强但存在技术修复弹性。";
+function rsiReading(value) {
+  if (!Number.isFinite(value)) return { label: "动量待确认", detail: "RSI 读数待确认，需完整且有效的计算窗口。" };
+  if (value >= 75) return { label: "动量超买", detail: "超买风险，动量很强但追高回撤风险上升。" };
+  if (value >= 60) return { label: "动量偏强", detail: "偏多，RSI 处于强势区但尚未极端。" };
+  if (value > 45) return { label: "动量中性", detail: "中性，RSI 位于45至60之间。" };
+  if (value > 30) return { label: "动量偏弱", detail: "偏空，反弹动能仍不足。" };
+  return { label: "动量超卖", detail: "超卖修复，空头惯性较强但存在技术修复弹性。" };
 }
+
+const TREND_VERDICTS = {
+  bullish: "趋势偏多", strong_bullish: "趋势偏多", risk_hot: "趋势偏多", bullish_pullback: "多头回调",
+  bearish: "趋势偏空", strong_bearish: "趋势偏空", risk_cold: "趋势偏空", bearish_rebound: "空头反弹",
+  neutral: "趋势不明朗", unavailable: "趋势待确认",
+};
 
 function macdInterpretation(histValue,lineValue,signalValue,previousHistValue=null) {
   return describeReferenceMacd(histValue,lineValue,signalValue,previousHistValue);
@@ -521,23 +532,29 @@ function adxInterpretation(adxValue, plusDiValue, minusDiValue) {
   return `${strength}；${side}。`;
 }
 
-function volumeInterpretation(volumes) {
-  const clean = (volumes || []).map(Number).filter((value) => Number.isFinite(value) && value > 0);
-  if (clean.length < 8) return "成交量样本不足，暂不判断放量质量。";
-  const latest = clean.at(-1) || 0;
-  const recent3 = clean.slice(-3);
-  const recent5 = clean.slice(-5);
-  const baselineWindow = clean.slice(Math.max(0, clean.length - 25), Math.max(0, clean.length - 5));
-  const baselineSource = baselineWindow.length >= 5 ? baselineWindow : clean.slice(0, -1);
-  const baseline = baselineSource.reduce((sum, value) => sum + value, 0) / Math.max(baselineSource.length, 1);
+function volumeInterpretation(volumes, { chartCaption = false } = {}) {
+  // Preserve candle positions: dropping a zero would move an older spike
+  // into the last five and compare a different candle to the baseline.
+  const sample = (volumes || []).slice(-25);
+  if (sample.at(-1) === 0) return "本根成交量为零，暂不判断放量质量。";
+  if (!sample.every(value => Number.isFinite(value) && value >= 0)) return "成交量记录不完整，暂不判断放量质量。";
+  if (sample.length < 10) return "成交量样本不足，暂不判断放量质量。";
+  const latest = sample.at(-1);
+  const recent3 = sample.slice(-3);
+  const recent5 = sample.slice(-5);
+  const baselineSource = sample.slice(0, -5);
+  const baseline = baselineSource.reduce((sum, value) => sum + value, 0) / baselineSource.length;
+  if (baseline <= 0) return "基准期没有成交量，暂不比较放量幅度。";
+  // Only the volume bars are plotted. Keep availability notices above them.
+  if (chartCaption) return `成交量 · 最近 ${volumes.length} 根`;
   const recentAvg = recent3.reduce((sum, value) => sum + value, 0) / recent3.length;
   const recentMax = Math.max(...recent5);
-  const latestRatio = baseline > 0 ? latest / baseline : 0;
-  const recentRatio = baseline > 0 ? recentAvg / baseline : 0;
-  const maxRatio = baseline > 0 ? recentMax / baseline : 0;
+  const latestRatio = latest / baseline;
+  const recentRatio = recentAvg / baseline;
+  const maxRatio = recentMax / baseline;
 
   if (recentRatio >= 1.6 || latestRatio >= 1.8 || maxRatio >= 2.2) {
-    return "成交量明显放大，近几根量柱高于近期均量，当前价格波动具备真实成交支撑。";
+    return "近五根出现明显放量，需结合收盘位置判断价格是否同步推进。";
   }
   if (recentRatio >= 1.25 || latestRatio >= 1.35 || maxRatio >= 1.6) {
     return "成交量温和放大，量能已经抬升，但还不是极端爆量。";
@@ -596,7 +613,10 @@ function rawCalcAnalysis(candles, bundle = null) {
   const closes = candles.map((item) => toNumber(item.close));
   const highs = candles.map((item) => toNumber(item.high));
   const lows = candles.map((item) => toNumber(item.low));
-  const volumes = candles.map((item) => toNumber(item.volume));
+  const volumes = candles.map(({ volume }) => {
+    const value = finiteInputNumber(volume);
+    return value !== null && value >= 0 ? value : null;
+  });
   const core = bundle?.core_indicator_series || {};
   const secondary = bundle?.secondary_indicator_series || {};
   const validDmi = secondary._dmi_formula === DMI_FORMULA_VERSION
@@ -609,8 +629,9 @@ function rawCalcAnalysis(candles, bundle = null) {
     const vegas = ema(closes, 144);
     return {
       closes, volumes, trendSampleCount:closes.length,
-      ema12: sanitizeChartSeries(core.ema_12), ema30: sanitizeChartSeries(core.ema_30),
-      ema60: sanitizeChartSeries(core.ema_60), ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
+      ema12: useSeriesOrBuild(core.ema_12, () => ema(closes, 12), closes.length),
+      ema6: useSeriesOrBuild(core.ema_6, () => ema(closes, 6), closes.length),
+      ema24: useSeriesOrBuild(core.ema_24, () => ema(closes, 24), closes.length), ema52: useSeriesOrBuild(core.ema_52, () => ema(closes, 52), closes.length),
       // 合同（CONTRACTS 行 29/704）：周／日 MA50/200 为**日线 SMA**；4h 的 EMA
       // 是另一身份，"日SMA50 与 4h EMA50 不强行一致"。因此 SMA 只在日线周期
       // 直接采用本周期 core 序列；其它周期必须显式引用日线来源，不能拿当前周期
@@ -648,9 +669,9 @@ function rawCalcAnalysis(candles, bundle = null) {
     volumes,
     trendSampleCount:closes.length,
     ema12: useSeriesOrBuild(core.ema_12, () => ema(closes, 12), closes.length),
-    ema30: useSeriesOrBuild(core.ema_30, () => ema(closes, 30), closes.length),
-    ema60: useSeriesOrBuild(core.ema_60, () => ema(closes, 60), closes.length),
-    ema90: useSeriesOrBuild(core.ema_90, () => ema(closes, 90), closes.length),
+    ema6: useSeriesOrBuild(core.ema_6, () => ema(closes, 6), closes.length),
+    ema24: useSeriesOrBuild(core.ema_24, () => ema(closes, 24), closes.length),
+    ema52: useSeriesOrBuild(core.ema_52, () => ema(closes, 52), closes.length),
     ...smaIdentity(bundle.timeframe, core, bundle._daily_sma, closes),
     vegasFastLow: ema(closes, 144),
     vegasFastHigh: ema(closes, 169),
@@ -728,9 +749,9 @@ function sliceAnalysisForDisplay(analysis, limit) {
     closes: sliceSeries(analysis.closes, limit),
     volumes: sliceSeries(analysis.volumes, limit),
     ema12: sliceSeries(analysis.ema12, limit),
-    ema30: sliceSeries(analysis.ema30, limit),
-    ema60: sliceSeries(analysis.ema60, limit),
-    ema90: sliceSeries(analysis.ema90, limit),
+    ema6: sliceSeries(analysis.ema6, limit),
+    ema24: sliceSeries(analysis.ema24, limit),
+    ema52: sliceSeries(analysis.ema52, limit),
     vegasFastLow: sliceSeries(analysis.vegasFastLow, limit),
     vegasFastHigh: sliceSeries(analysis.vegasFastHigh, limit),
     vegasSlowLow: sliceSeries(analysis.vegasSlowLow, limit),
@@ -781,6 +802,7 @@ function normalizeOhlcCandles(candles) {
 }
 
 function heroTemplate() {
+  const spot = appState.instrument.priceKind === "last";
   return `
     <div class="analysis-overview">
     <section class="analysis-hero-grid">
@@ -792,6 +814,8 @@ function heroTemplate() {
             <p class="section-summary" id="analysis-summary"></p>
           </div>
           <div class="toolbar compact-toolbar">
+            ${appState.group === "stock" ? '<button type="button" class="secondary" data-equity-jump aria-controls="equity-flows" aria-expanded="false">原股资金</button>' : ""}
+            <button type="button" class="secondary" data-flow-jump aria-controls="analysis-order-flow">订单流研究</button>
             <button class="dropdown"
                     data-dropdown-id="analysis-timeframe"
                     data-dropdown-size="compact"
@@ -835,8 +859,8 @@ function heroTemplate() {
       <article class="card realtime-card">
         <div class="card-head-inline">
           <div>
-            <p class="eyebrow">MARK SNAPSHOT</p>
-            <h2>标记价格 ${knowledgeTooltip("Mark / Index / Deviation", "tone-bullish", "每 5 分钟检查报价更新，进入页面或切换品种立即读取。", { extra: "报价超过 15 秒未更新会标记为过期，显示最近一次历史报价。" })}</h2>
+            <p class="eyebrow" id="analysis-quote-source">${spot ? spotSource() : "MARK SNAPSHOT"}</p>
+            <h2><span id="analysis-quote-title">${spot ? "现货最新成交价" : "标记价格"}</span> ${spot ? "" : knowledgeTooltip("Mark / Index / Deviation", "tone-bullish", "页面可见时自动更新报价。", { extra: "只显示 15 秒内可核验的报价。" })}</h2>
           </div>
           <span class="chip chip-neutral" id="analysis-mark-freshness">报价快照</span>
         </div>
@@ -855,8 +879,11 @@ function heroTemplate() {
         </div>
       </article>
     </section>
-    <section id="analysis-statusbar"></section>
-    <section class="grid cols-3" id="analysis-signal-cards"></section>
+    <div class="analysis-readout-head">
+      <h3 id="analysis-readout-title">指标概览</h3>
+      <section id="analysis-statusbar" aria-live="polite"></section>
+    </div>
+    <section class="grid cols-3" id="analysis-signal-cards" aria-labelledby="analysis-readout-title"></section>
     </div>
     <section class="analysis-chart-grid">
       <article class="card analysis-chart-card analysis-chart-ema">
@@ -864,7 +891,7 @@ function heroTemplate() {
           <div><p class="eyebrow">TREND</p><h2>价格与 EMA</h2></div>
           <p class="section-summary" id="analysis-window-copy"></p>
         </div>
-        <div class="chart-wrap"><canvas id="analysis-price-chart" role="img" aria-label="BTC 价格与 EMA 趋势图"></canvas></div>
+        <div class="chart-wrap"><canvas id="analysis-price-chart" role="img" aria-label="价格与 EMA 趋势图"></canvas></div>
       </article>
       <article class="card analysis-chart-card analysis-chart-vegas">
         <div class="section-head">
@@ -902,9 +929,12 @@ function heroTemplate() {
         <div class="chart-wrap"><canvas id="analysis-macd-chart" role="img" aria-label="MACD 动量图"></canvas></div>
       </article>
     </section>
+    ${appState.group === "stock" ? '<div id="equity-flows" hidden></div>' : ""}
+    <div id="analysis-order-flow"></div>
   `;
 }
 
+let updateFlow = null;
 let isMounted = false;
 let markTimer = null;
 let abortController = null;
@@ -985,9 +1015,9 @@ export function classifyVolatilityPhase(secondarySeries) {
 export function classifyDirectionalBias(input = {}) {
   const {
     close,
-    ema30,
-    ema60,
-    ema90,
+    ema6,
+    ema24,
+    ema52,
     emaReady=true,
     rsi,
     macdHist,
@@ -1000,20 +1030,22 @@ export function classifyDirectionalBias(input = {}) {
     obvLatest,
     obvBaseline,
   } = input;
-  const usable = (emaReady && [ema30,ema60,ema90].every(Number.isFinite))
+  const validEma = emaReady && [ema6, ema24, ema52].every(value => Number.isFinite(value) && value > 0);
+  const validDmi = [adx, plusDi, minusDi].every(Number.isFinite);
+  const usable = validEma
     || Number.isFinite(rsi) || [macdHist,macdLine].every(Number.isFinite)
     || [vwap50,vwap100].every(Number.isFinite)
     || [obvLatest,obvBaseline].every(Number.isFinite)
-    || [adx,plusDi,minusDi].every(Number.isFinite);
+    || validDmi;
   if (!usable) return {key:"unavailable",label:"待确认",score:null,
     summary:"方向读数待确认，现有窗口不足以比较趋势与动量。",reasons:[]};
   const evidence = [];
   let score = 0;
 
-  if (emaReady && ema30 > ema60 && ema60 > ema90) {
+  if (validEma && ema6 > ema24 && ema24 > ema52) {
     score += 2;
     evidence.push({ side: "long", weight: 2, text: "均线结构向上" });
-  } else if (emaReady && ema30 < ema60 && ema60 < ema90) {
+  } else if (validEma && ema6 < ema24 && ema24 < ema52) {
     score -= 2;
     evidence.push({ side: "short", weight: 2, text: "均线结构向下" });
   }
@@ -1026,10 +1058,10 @@ export function classifyDirectionalBias(input = {}) {
       evidence.push({ side: "short", weight: 1.5, text: "价格受主要成交成本压制" });
     }
   }
-  if (adx >= 22 && plusDi > minusDi + 3) {
+  if (validDmi && adx >= 22 && plusDi > minusDi + 3) {
     score += 1.5;
     evidence.push({ side: "long", weight: 1.5, text: "买方趋势强度占优" });
-  } else if (adx >= 22 && minusDi > plusDi + 3) {
+  } else if (validDmi && adx >= 22 && minusDi > plusDi + 3) {
     score -= 1.5;
     evidence.push({ side: "short", weight: 1.5, text: "卖方趋势强度占优" });
   }
@@ -1115,11 +1147,17 @@ function renderAnalysisStatus(message, tone = "neutral", mode = null, secondaryS
   // functional UI, not a decorative banner.
   const el = document.getElementById("analysis-statusbar");
   if (!el) return;
-  const badge = renderModeBadge(mode, secondarySeries, directionalBias);
-  if (!badge) {
+  if (tone === "loading") {
+    // Keep a single indicator alive across the debounce, read and task receipt.
+    const pending = el.querySelector(".status-loading");
+    if (pending) {
+      if (pending.textContent !== message) pending.textContent = message;
+      return;
+    }
     el.innerHTML = statusBanner(message, tone);
     return;
   }
+  const badge = renderModeBadge(mode, secondarySeries, directionalBias);
   el.innerHTML = `${statusBanner(message, tone)}${badge}`;
 }
 
@@ -1134,7 +1172,9 @@ function renderModeBadge(mode, secondarySeries = null, directionalBias = activeD
 
   // --- Status line ---
   let statusLine;
-  if (proximity === "near_low" && directionalBias.key === "bullish") {
+  if (directionalBias.key === "unavailable") {
+    statusLine = "方向待确认";
+  } else if (proximity === "near_low" && directionalBias.key === "bullish") {
     statusLine = "区间下沿 · 偏多";
   } else if (proximity === "near_low" && directionalBias.key === "bearish") {
     statusLine = "区间下沿 · 偏空";
@@ -1187,7 +1227,7 @@ function renderModeBadge(mode, secondarySeries = null, directionalBias = activeD
           <span class="regime-eyebrow">市场状态 · RANGE</span>
           <span class="regime-title">${escapeHtml(statusLine)}</span>
         </div>
-        <a class="regime-action" href="/structure-page">
+        <a class="regime-action" href="${escapeHtml(appState.structureHref)}" data-page-link="${appState.group}-structure">
           <span>查看形态结构页</span>
           ${arrowIcon}
         </a>
@@ -1213,12 +1253,6 @@ function setReadPending(isBusy) {
   if (root) root.dataset.analysisFetchState = isBusy ? "reading" : "idle";
 }
 
-// 2026-08-15: when switching instrument/timeframe/viewWindow, the user
-// expects the chart positions to fade before the new data arrives. We
-// stage a skeleton placeholder inside each chart-wrap so the brief
-// period between switch-click and data-arrival reads as "switching",
-// not as "blank". The skeleton is re-added each call because Chart.js
-// replaces the canvas inner content on every render.
 const ANALYSIS_CHART_IDS = [
   "analysis-price-chart",
   "analysis-vegas-chart",
@@ -1228,53 +1262,104 @@ const ANALYSIS_CHART_IDS = [
   "analysis-macd-chart",
 ];
 
+// Cold reads and switches use the actual nine headings. Only these static
+// labels are safe to show before the new instrument and timeframe are verified.
+const SIGNAL_HEADINGS = {
+  "ema-trend": { key: "ema-trend", title: "EMA 6", label: "均线趋势" },
+  "adx": { key: "adx", title: "ADX", label: "趋势强度" },
+  "macd": { key: "macd", title: "MACD", label: "柱状动量" },
+  "rsi": { key: "rsi", title: "RSI 14", label: "相对强弱" },
+  "volatility": { key: "volatility", title: "BOLL / ATR", label: "波动率" },
+  "vwap": { key: "vwap", title: "VWAP", label: "成交成本" },
+  "obv": { key: "obv", title: "OBV", label: "量能" },
+  "kdj": { key: "kdj", title: "KDJ", label: "随机指标" },
+  "cci": { key: "cci", title: "CCI 20", label: "价格偏离" },
+};
+
 function analysisLoadingCards() {
-  return Array.from({ length: 6 }, (_, cardIndex) => `
+  return Object.values(SIGNAL_HEADINGS).map(({title, label}) => `
     <article class="signal-card analysis-skeleton-card" aria-hidden="true">
-      <span class="shimmer-bar loading-pulse" style="${skeletonPhaseStyle(cardIndex * 3)}"></span>
-      <span class="shimmer-bar loading-pulse" style="${skeletonPhaseStyle(cardIndex * 3 + 1)}"></span>
-      <span class="shimmer-bar loading-pulse" style="${skeletonPhaseStyle(cardIndex * 3 + 2)}"></span>
+      <div class="card-head-inline"><strong>${title}</strong><small class="signal-label">${label}</small></div>
+      <div class="analysis-value-slot"></div>
+      <div class="analysis-copy-slot"></div>
     </article>
   `).join("");
 }
 
-function beginAnalysisTransition(message = "正在准备目标标的与周期") {
-  workbench?.beginContext(analysisContextKey());
+function stopAnalysisWarmup() {
+  warmupController?.abort();
+  warmupController = null;
+}
+
+function warmAfterPaint(token) {
+  // One matrix per settled selection. An unchanged automatic read must not
+  // submit the same combinations every minute.
+  if (warmupController || !isRunActive(token) || document.hidden) return;
+  warmupController = new AbortController();
+  scheduleAnalysisMatrixWarmup({
+    instruments: appState.instruments,
+    selectedInstrumentId: appState.selectedInstrumentId,
+    selectedTimeframe: appState.selectedTimeframe,
+    signal: warmupController.signal,
+  });
+}
+
+function clearChartCaptions() {
+  for (const key of ["window", "vegas", "boll", "rsi", "volume", "macd"]) {
+    const copy = document.getElementById(`analysis-${key}-copy`);
+    if (!copy) continue;
+    // The caption element survives a scope change, including its native tooltip.
+    copy.removeAttribute("title");
+    copy.removeAttribute("aria-label");
+    copy.textContent = "";
+  }
+}
+
+function beginAnalysisTransition(message = "正在准备分析", reset = false) {
+  if (!reset) updateFlow?.(appState);
+  stopAnalysisWarmup();
+  // Clear both the previous quote and its freshness before the debounced
+  // read. A failed request must never leave another ticker's live badge.
+  if (markInstrumentId !== appState.selectedInstrumentId) {
+    cancelMarkRead();
+    displayLatestMark(null);
+  }
+  if (appState.instrument.priceKind === "last") {
+    const source = document.getElementById("analysis-quote-source");
+    if (source) source.textContent = spotSource();
+  }
+  workbench?.beginContext(analysisContextKey(), reset);
   if (workbench?.hasData()) { renderAnalysisStatus(message, "loading"); return; }
+  activeRangeClassification = null;
+  activeDirectionalBias = null;
   const root = document.getElementById("page-root");
   root?.classList.add("analysis-is-transitioning");
   destroyChartsForPage?.("analysis-");
   const summary = document.getElementById("analysis-summary");
-  if (summary) summary.innerHTML = '<span class="shimmer-bar loading-pulse"></span>';
-  const price = document.getElementById("analysis-mark-price");
-  if (price) {
-    price.textContent = "—";
-    price.classList.add("loading-pulse");
-  }
-  ["analysis-mark-updated", "analysis-mark-close", "analysis-mark-aux"].forEach((id) => {
+  if (summary) summary.textContent = "";
+  // Only the last closed bar and range depend on the chosen chart window.
+  for (const id of ["analysis-mark-close", "analysis-mark-aux"]) {
     const element = document.getElementById(id);
     if (element) element.textContent = "—";
-  });
-  const next = document.getElementById("analysis-mark-next");
-  if (next) next.textContent = "等待分析更新";
+  }
   const cards = document.getElementById("analysis-signal-cards");
-  if (cards) cards.innerHTML = analysisLoadingCards();
-  ["analysis-window-copy", "analysis-vegas-copy", "analysis-boll-copy", "analysis-rsi-copy", "analysis-volume-copy", "analysis-macd-copy"].forEach((id) => {
-    const element = document.getElementById(id);
-    if (element) element.innerHTML = '<span class="shimmer-bar loading-pulse"></span>';
-  });
+  if (cards && !cards.querySelector(".analysis-skeleton-card")) cards.innerHTML = analysisLoadingCards();
+  clearChartCaptions();
   ANALYSIS_CHART_IDS.forEach((id) => {
     const canvas = document.getElementById(id);
     const wrap = canvas?.closest(".chart-wrap") || document.querySelector(`[data-analysis-chart-id="${id}"]`);
     if (!wrap) return;
     wrap.dataset.analysisChartId = id;
-    wrap.innerHTML = chartSkeleton();
+    // A quiet plot grid keeps the space without suggesting a price path.
+    if (!wrap.querySelector(".chart-skeleton")) {
+      wrap.innerHTML = '<div class="chart-skeleton" aria-hidden="true"></div>';
+    }
   });
   renderAnalysisStatus(message, "loading");
 }
 
 const ANALYSIS_CHART_A11Y = {
-  "analysis-price-chart": "BTC 价格与 EMA 趋势图",
+  "analysis-price-chart": "价格与 EMA 趋势图",
   "analysis-vegas-chart": "Vegas 通道图",
   "analysis-boll-chart": "布林带波动率图",
   "analysis-rsi-chart": "RSI 动量图",
@@ -1293,7 +1378,6 @@ function restoreAnalysisCanvas(id) {
 
 function finishAnalysisTransition() {
   document.getElementById("page-root")?.classList.remove("analysis-is-transitioning");
-  document.getElementById("analysis-mark-price")?.classList.remove("loading-pulse");
 }
 
 function nextAnimationFrame() {
@@ -1308,50 +1392,79 @@ function nextAnimationFrame() {
 }
 
 async function renderChartBatch(defs, token = activeRenderToken) {
-  // PERF-R3: 每帧只建一个图表实例（此前 2 个/帧仍形成 ~1.2s 长任务里的大段
-  // 同步块）；帧间让出主线程，图表网格在几帧内铺完而不冻结输入。
-  for (let index = 0; index < defs.length; index += 1) {
+  // Let inexpensive charts share a frame. Stop after two draws or half
+  // a 60 Hz frame, whichever comes first. Unchanged charts need no frame.
+  let started = performance.now();
+  let draws = 0;
+  for (const [index, [key, , config]] of defs.entries()) {
     if (!isRunActive(token)) return;
-    for (const [key, , config] of defs.slice(index, index + 1)) {
-      const canvas = restoreAnalysisCanvas(`${key}-chart`);
-      if (!canvas?.isConnected) continue;
-      if (key === "analysis-macd" || key === "analysis-rsi") {
-        const hasData = (config.data?.datasets || []).some((dataset) =>
-          (dataset.data || []).some((value) => value !== null && value !== undefined && Number.isFinite(Number(value))));
-        const wrap = canvas.closest(".chart-wrap");
-        let notice = wrap?.querySelector(".analysis-chart-empty");
-        const message = key === "analysis-rsi" ? "RSI 暂无可用数据" : "MACD 暂无可用数据";
-        if (!hasData) {
-          if (!notice && wrap) {
-            notice = document.createElement("div");
-            notice.className = "analysis-chart-empty";
-            notice.setAttribute("role", "status");
-            notice.textContent = message;
-            wrap.appendChild(notice);
-          }
-          config.options = { ...config.options, scales: { x: { display: false }, y: { display: false } },
-            plugins: { ...config.options?.plugins, annotation: { annotations: {} }, legend: { display: false } } };
-          canvas.setAttribute("aria-label", message);
-        } else {
-          notice?.remove();
-          canvas.setAttribute("aria-label", ANALYSIS_CHART_A11Y[`${key}-chart`]);
-        }
-      }
-      const prepared = workbench ? workbench.chartConfig(key, config) : config;
-      if (prepared) renderChart(key, canvas, prepared);
+    const canvas = restoreAnalysisCanvas(`${key}-chart`);
+    if (!canvas?.isConnected) continue;
+    // A single valid point has no line segment. Preserve dataset positions
+    // for inspection and fill targets, including the first mature EMA.
+    for (const dataset of config.data.datasets) {
+      if (dataset.type !== "line" || dataset.renderAsCandles) continue;
+      const first = dataset.data.findIndex(Number.isFinite);
+      if (first >= 0 && first === dataset.data.findLastIndex(Number.isFinite)) dataset.pointRadius = 3;
     }
-    if (index + 1 < defs.length) await nextAnimationFrame();
+    // Filter only legend entries. Removing datasets would shift inspection
+    // targets and change which two lines a Vegas band fills between.
+    const plugins = (config.options ??= {}).plugins ??= {};
+    const labels = (plugins.legend ??= {}).labels ??= {};
+    const include = labels.filter;
+    labels.filter = (item, data) => {
+      const series = data.datasets[item.datasetIndex];
+      return (!include || include(item, data)) &&
+        (series?.renderAsCandles || series?.data.some(Number.isFinite));
+    };
+    if (key === "analysis-macd" || key === "analysis-rsi" || key === "analysis-vegas") {
+      const hasData = (config.data?.datasets || []).some((dataset) =>
+        (dataset.data || []).some((value) => value !== null && value !== undefined && Number.isFinite(Number(value))));
+      const wrap = canvas.closest(".chart-wrap");
+      let notice = wrap?.querySelector(".analysis-chart-empty");
+      const message = key === "analysis-vegas" ? "暂无可绘制的均线"
+        : key === "analysis-rsi" ? "RSI 暂无可用数据" : "MACD 暂无可用数据";
+      if (!hasData) {
+        if (!notice && wrap) {
+          notice = document.createElement("div");
+          notice.className = "analysis-chart-empty";
+          notice.setAttribute("role", "status");
+          notice.textContent = message;
+          wrap.appendChild(notice);
+        }
+        config.options = { ...config.options, scales: { x: { display: false }, y: { display: false } },
+          plugins: { ...config.options?.plugins, referenceLines: { annotations: [] }, legend: { display: false } } };
+        canvas.setAttribute("aria-label", message);
+      } else {
+        notice?.remove();
+        canvas.setAttribute("aria-label", ANALYSIS_CHART_A11Y[`${key}-chart`]);
+      }
+    }
+    const prepared = workbench ? workbench.chartConfig(key, config) : config;
+    if (!prepared) continue;
+    renderChart(key, canvas, prepared);
+    draws += 1;
+    if (draws >= 2 || performance.now() - started >= 8) {
+      if (index + 1 < defs.length) await nextAnimationFrame();
+      started = performance.now();
+      draws = 0;
+    }
   }
+}
+
+function analysisReady(bundle) {
+  return chartWindowReady(bundle, appState.selectedTimeframe)
+    && (!bundle.view_window || bundle.view_window === appState.selectedViewWindow)
+    && (bundle.decision_state ?? "ready") === "ready"
+    && (bundle.candle_contract_version !== "analysis-closed-decimal-v1" || Boolean(bundle.publication_id));
 }
 
 async function loadAll(force = false, token = activeRenderToken, {background = false, signal: outerSignal} = {}) {
   if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
-  void enhanceLatestMark(token, { preferLive: true });
-  let bundleMode = null;
-  let bundleSecondary = null;
+  if (!background && (force || !isMarkFresh(latestDisplayedMark))) {
+    void enhanceLatestMark(token, { preferLive: true });
+  }
   if (!background) { activeRangeClassification = null; activeDirectionalBias = null; }
-  // 2026-08-15: fade chart panels + paint skeletons before kicking off
-  if (!background) renderAnalysisStatus("正在读取缓存", "loading", bundleMode, bundleSecondary);
   setReadPending(true);
   analysisRequestPending = true;
   try {
@@ -1366,21 +1479,18 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
     );
     if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
 
+    checkReferenceInstrument(bundle, appState.selectedInstrumentId);
     const previousPublication = bundle?.publication_id;
-    const cached = analysisCache.get(`${appState.selectedInstrumentId}:${appState.selectedTimeframe}:${appState.selectedViewWindow}`);
-    if (background && !bundle.refresh_enqueued && !["missing","stale","refreshing","error"].includes(bundle.status)
-      && !["due", "expired", "missing"].includes(bundle.freshness_state)
+    const cached = analysisCache.get(analysisContextKey());
+    const needsRefresh = force || !analysisReady(bundle);
+    if (background && !needsRefresh && workbench?.hasData()
       && cached?.renderedKey === JSON.stringify(bundle)) {
+      warmAfterPaint(token);
       return {status: "ready", data: bundle, refreshed: false, error: null};
     }
-    const needsRefresh = force || bundle?.refresh_enqueued
-      || ["missing", "stale", "refreshing", "error"].includes(bundle?.status)
-      || ["due", "expired", "missing"].includes(bundle?.freshness_state);
-    if (needsRefresh && bundle?.candles?.length) {
-      await publishAnalysisBundle(bundle, token);
-      if (!isRunActive(token)) return { status: "aborted" };
-    }
     if (needsRefresh) {
+      // Do not put incomplete evidence or the previous chart on screen.
+      if (background || workbench?.hasData()) beginAnalysisTransition("正在更新分析", true);
       let taskKey = force ? null : bundle?.refresh_task_key;
       if (!taskKey) {
         const receipt = await api.precomputeHint({
@@ -1400,27 +1510,12 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
         taskKey = receipt?.queued_keys?.[0] || null;
       }
       if (!taskKey) throw new Error("分析刷新任务未创建");
-      renderAnalysisStatus(force ? "正在刷新当前分析快照" : "当前快照准备中", "loading");
-      if (workbench?.hasData()) renderAnalysisStatus("交易判断更新中", "loading");
-      setReadPending(true);
-      let displayedEvidence = JSON.stringify([bundle.candles, bundle.core_indicator_series, bundle.secondary_indicator_series]);
+      renderAnalysisStatus("正在更新分析", "loading");
       await waitForPrecomputeTask(taskKey, {
         signal: requestSignal,
         intervalMs: 1000,
+        waitForCompletion: true,
         maxAttempts: 90,
-        onProgress: async (_status, attempt) => {
-          if (attempt % 3 !== 0 || !isRunActive(token)) return;
-          const evidence = await api.getAnalysisBundle(
-            appState.selectedInstrumentId, appState.selectedTimeframe, appState.selectedViewWindow,
-            { force: true, signal: requestSignal },
-          );
-          if (!isRunActive(token) || !evidence.candles?.length) return;
-          const signature = JSON.stringify([evidence.candles, evidence.core_indicator_series, evidence.secondary_indicator_series]);
-          if (signature === displayedEvidence) return;
-          await publishAnalysisBundle(evidence, token);
-          displayedEvidence = signature;
-          renderAnalysisStatus("交易判断更新中", "loading");
-        },
       });
       if (!isRunActive(token)) return { status: "aborted" };
       invalidateCache("/analysis/bundle");
@@ -1430,7 +1525,8 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
         appState.selectedViewWindow,
         { force: true, signal: requestSignal },
       );
-      if (bundle.decision_state === "pending") {
+      if (!isRunActive(token) || requestSignal.aborted) return { status: "aborted" };
+      if (!analysisReady(bundle)) {
         throw new Error("交易判断任务结束，但完整分析快照尚未发布");
       }
       if (bundle.candle_contract_version === "analysis-closed-decimal-v1"
@@ -1439,7 +1535,9 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
       }
     }
 
-    return await publishAnalysisBundle(bundle, token);
+    const result = await publishAnalysisBundle(bundle, token);
+    if (!requestSignal.aborted && result.status === "ready") warmAfterPaint(token);
+    return result;
   } catch (error) {
     if (error?.name === "AbortError") {
       return { status: "aborted", data: null, refreshed: false, error: null };
@@ -1447,25 +1545,16 @@ async function loadAll(force = false, token = activeRenderToken, {background = f
     if (!isRunActive(token)) {
       return { status: "aborted", data: null, refreshed: false, error: null };
     }
+    if (workbench?.hasData()) beginAnalysisTransition("", true);
     workbench?.failed();
-    const errMsg = String(error?.message || error || "未知错误");
-    if (workbench?.hasData()) {
-      renderAnalysisStatus("刷新失败，保留最近有效分析快照", "warning");
-      finishAnalysisTransition();
-      return { status: "error", data: null, refreshed: false, error };
-    }
-    document.getElementById("analysis-summary").textContent = "分析暂不可读，系统将自动重读";
-      // Analysis availability must not erase an independently delivered quote.
-    document.getElementById("analysis-signal-cards").innerHTML = errorState(errMsg);
+    document.getElementById("analysis-summary").textContent = "";
+    document.getElementById("analysis-signal-cards").replaceChildren();
     for (const id of ANALYSIS_CHART_IDS) {
       const wrap = document.querySelector(`[data-analysis-chart-id="${id}"]`);
-      if (wrap) wrap.innerHTML = '<div class="empty-state">分析快照暂不可用，系统将自动重读。</div>';
+      if (wrap) wrap.innerHTML = '<div class="empty-state">暂时无法显示</div>';
     }
-    for (const key of ["window", "vegas", "boll", "rsi", "volume", "macd"]) {
-      const copy = document.getElementById(`analysis-${key}-copy`);
-      if (copy) copy.textContent = "";
-    }
-    renderAnalysisStatus("拉取失败：" + errMsg.substring(0, 40), "danger", bundleMode, bundleSecondary);
+    clearChartCaptions();
+    renderAnalysisStatus("", "neutral");
     finishAnalysisTransition();
     return { status: "error", data: null, refreshed: false, error };
   } finally {
@@ -1481,26 +1570,26 @@ export function readAnalysisEvidence(bundle, { includeCharts = false } = {}) {
   const close = a.closes.at(-1);
   const last = (values) => values?.at(-1) ?? null;
   const rows = [
-    { key: "trend", title: "均线趋势", text: trendInterpretation(close, last(a.ema30), last(a.ema60), last(a.ema90), a.trendSampleCount, last(a.sma50), last(a.sma200), a.smaBasis, a.smaComparisonClose, a.smaComparisonAt) },
+    { key: "trend", title: "均线趋势", text: trendInterpretation(close, last(a.ema6), last(a.ema24), last(a.ema52), a.trendSampleCount, last(a.sma50), last(a.sma200), a.smaBasis, a.smaComparisonClose, a.smaComparisonAt) },
     { key: "strength", title: "趋势强度", text: adxInterpretation(last(a.adxValues.adxValues), last(a.adxValues.plusDi), last(a.adxValues.minusDi)) },
-    { key: "rsi", title: "RSI 动量", text: rsiInterpretation(last(a.rsiValues)) },
+    { key: "rsi", title: "RSI 动量", text: rsiReading(last(a.rsiValues)).detail },
     { key: "macd", title: "MACD 动量", text: macdHasSignal(a.macdValues) ? macdInterpretation(last(a.macdValues.hist), last(a.macdValues.line), last(a.macdValues.signal), a.macdValues.hist.at(-2) ?? null) : "MACD 暂无可用数据" },
     { key: "volatility", title: "波动状态", text: volatilityLevel(bandwidthPercent(last(a.boll.width)), last(a.atrValues), close).text },
     { key: "volume", title: "量能确认", text: volumeInterpretation(a.volumes) },
   ];
   const line = (label, values, tone) => ({ label, values, tone, type: "line" });
-  const volumes = includeCharts ? candles.map((candle) => finiteInputNumber(candle.volume)) : [];
+  const volumes = includeCharts ? a.volumes : [];
   const volumeMean = includeCharts ? sma(volumes.map((value) => value ?? 0), 20)
     .map((value, index) => index < 19 || volumes.slice(index - 19, index + 1).some((item) => item === null) ? null : value) : [];
   const charts = includeCharts ? {
-    // 均线趋势图同时画 EMA30/60（4h 身份）与 SMA50/200（周/日引用口径）。
+    // 均线趋势图同时画本周期 EMA6/24/52与 SMA50/200（周/日引用口径）。
     // SMA 预热期返回 null，图形按断点处理，不用 0 或前值补造。
     // 只有日线周期（或显式引用日线来源）才画 SMA 曲线；非日线周期画一条
     // "本周期 SMA"就是错误身份——宁可少一条线，也不给假均线。
     // 只有**本周期就是日线**时才把 SMA 画进趋势图：日线 SMA 序列按日对齐，
     // 直接叠到周线/4h 图上会与横轴错位（那是画错而不是少画）。非日线周期只给
     // 读数与来源说明，图上不画。
-    trend: { series: [line("收盘", a.closes, "ink"), line("EMA30", a.ema30, "accent"), line("EMA60", a.ema60, "info"),
+    trend: { series: [line("收盘", a.closes, "ink"), line("EMA6", a.ema6, "ema-6"), line("EMA24", a.ema24, "ema-24"), line("EMA52", a.ema52, "ema-52"),
       ...(a.smaBasis === "daily"
         ? [line("SMA50", a.sma50, "bull"), line("SMA200", a.sma200, "bear")]
         : [])] },
@@ -1520,12 +1609,12 @@ function analysisContextKey() {
 }
 async function publishAnalysisBundle(bundle, token) {
   if (!isRunActive(token)) return { status: "aborted" };
+  checkReferenceInstrument(bundle, appState.selectedInstrumentId);
   const profile = getWindowProfile(appState.selectedTimeframe, appState.selectedViewWindow);
   const minCandles = minCandlesFor(appState.selectedTimeframe);
-  let bundleMode, bundleSecondary;
-    bundleMode = bundle?.mode ?? null;
+    const bundleMode = bundle?.mode ?? null;
     activeRangeClassification = bundle || null;
-    bundleSecondary = bundle?.secondary_indicator_series || null;
+
     if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
     const candlesPayload = { candles: bundle.candles || [] };
     let markPayload = bundle.mark || null;
@@ -1544,18 +1633,23 @@ async function publishAnalysisBundle(bundle, token) {
       if (analysisCache.size >= MAX_ANALYSIS_CACHE) analysisCache.delete(analysisCache.keys().next().value);
       analysisCache.set(cacheKey, { contentKey, analysis });
     }
+    const bundleSecondary = bundle.secondary_indicator_series?.bbands_width?.length === calcCandles.length
+      ? { bbands_width: analysis.boll.width } : null;
     const labels = buildLabels(candles, appState.selectedTimeframe);
     const close = analysis.closes.at(-1) || 0;
     const emaRegime = classifyEmaRegime({
       closes: analysis.closes,
-      ema30: analysis.ema30,
-      ema60: analysis.ema60,
-      ema90: analysis.ema90,
+      ema6: analysis.ema6,
+      ema24: analysis.ema24,
+      ema52: analysis.ema52,
       atrValues: analysis.atrValues,
       sampleCount:analysis.trendSampleCount,
     });
-    const trendText = trendInterpretation(close, analysis.ema30.at(-1), analysis.ema60.at(-1), analysis.ema90.at(-1), analysis.trendSampleCount);
-    const rsiText = rsiInterpretation(analysis.rsiValues.at(-1) ?? null);
+    const trendText = trendInterpretation(close, analysis.ema6.at(-1), analysis.ema24.at(-1), analysis.ema52.at(-1),
+      analysis.trendSampleCount, analysis.sma50?.at(-1), analysis.sma200?.at(-1),
+      analysis.smaBasis, analysis.smaComparisonClose, analysis.smaComparisonAt);
+    const rsi = rsiReading(analysis.rsiValues.at(-1));
+    const rsiText = rsi.detail;
     // 2026-11-16（审查 P1-1）：无判别力时不得把归零残差解释成「位于零轴」——
     // 那是把「无读数」说成了「读数为零」，同属伪造结论。摘要与图表同步降级。
     const macdText = macdHasSignal(analysis.macdValues)
@@ -1565,7 +1659,8 @@ async function publishAnalysisBundle(bundle, token) {
         analysis.macdValues.signal.at(-1) ?? null,
         analysis.macdValues.hist.at(-2) ?? null,
       )
-      : "MACD 暂无可用数据";
+      : null;
+    const macdDesc = macdText ?? "MACD 暂无可用数据";
     const adxValue = analysis.adxValues.adxValues.at(-1) ?? null;
     const plusDiValue = analysis.adxValues.plusDi.at(-1) ?? null;
     const minusDiValue = analysis.adxValues.minusDi.at(-1) ?? null;
@@ -1592,10 +1687,10 @@ async function publishAnalysisBundle(bundle, token) {
     const latestCandle = candles.at(-1);
     activeDirectionalBias = classifyDirectionalBias({
       close,
-      ema30: analysis.ema30.at(-1) || 0,
-      ema60: analysis.ema60.at(-1) || 0,
-      ema90: analysis.ema90.at(-1) || 0,
-      emaReady:analysis.trendSampleCount>=90,
+      ema6: analysis.ema6.at(-1),
+      ema24: analysis.ema24.at(-1),
+      ema52: analysis.ema52.at(-1),
+      emaReady:analysis.trendSampleCount>=52,
       rsi: analysis.rsiValues.at(-1) ?? null,
       macdHist: analysis.macdValues.hist.at(-1) ?? null,
       macdLine: analysis.macdValues.line.at(-1) ?? null,
@@ -1605,17 +1700,25 @@ async function publishAnalysisBundle(bundle, token) {
       vwap50: Number.isFinite(vwap50) ? vwap50 : null,
       vwap100: Number.isFinite(vwap100) ? vwap100 : null,
       obvLatest: analysis.obvValues.at(-1),
-      obvBaseline: sma(analysis.obvValues, 20).at(-1),
+      obvBaseline: analysis.obvBaseline,
     });
     if (bundle.decision_state === "pending") activeDirectionalBias = null;
 
-    document.getElementById("analysis-summary").textContent = `${trendText.replace("。", "")} ${rsiText}`;
-    document.getElementById("analysis-window-copy").textContent = emaRegime.summary;
+    const riskNote = emaRegime.state === "risk_hot" ? "追高风险上升。"
+      : emaRegime.state === "risk_cold" ? "追空风险上升。" : "";
+    document.getElementById("analysis-summary").textContent = bundle.decision_state === "pending"
+      ? "行情判断更新中。" : `${TREND_VERDICTS[emaRegime.state]}，${rsi.label}。${riskNote}`;
+    const rsiLevels = analysis.rsiValues.some(Number.isFinite) ? [30, 70] : [];
+    const windowCopy = document.getElementById("analysis-window-copy");
+    windowCopy.textContent = `收盘 ${formatNumber(close)} · 最近 ${candles.length} 根`;
+    windowCopy.title = emaRegime.summary;
     document.getElementById("analysis-vegas-copy").textContent = vegasText;
-    document.getElementById("analysis-boll-copy").textContent = volText;
-    document.getElementById("analysis-rsi-copy").textContent = rsiText;
-    document.getElementById("analysis-volume-copy").textContent = volumeInterpretation(analysis.volumes);
-    document.getElementById("analysis-macd-copy").textContent = macdText;
+    document.getElementById("analysis-boll-copy").textContent = `宽度 ${widthLabel} · ATR ${atrLabel} · 20 根带宽`;
+    document.getElementById("analysis-rsi-copy").textContent = rsiLevels.length
+      ? `RSI 14 · ${rsiLevels.join(" / ")} 参考线 · 最近 ${candles.length} 根` : "RSI 14";
+    document.getElementById("analysis-volume-copy").textContent =
+      volumeInterpretation(analysis.volumes, { chartCaption: true });
+    document.getElementById("analysis-macd-copy").textContent = `12 / 26 / 9 · 柱 DIF − DEA · 最近 ${candles.length} 根`;
 
     displayLatestMark(markPayload, { fromBundle: true });
     document.getElementById("analysis-mark-close").textContent = formatNumber(close);
@@ -1627,19 +1730,77 @@ async function publishAnalysisBundle(bundle, token) {
     // of a 14-digit raw integer.
     const indicatorNumber=(value,digits=2)=>Number.isFinite(value) ? formatNumber(value,digits) : "待确认";
     const cards = [
-      { key: "ema-trend", eyebrow: "TREND", title: "趋势信号", value: formatNumber(analysis.ema30.at(-1)), unit: "价格 · USDT", label: "EMA 30", desc: trendText, tone: signalTone(trendText), toneLabel: signalLabel(trendText) },
-      { key: "adx", eyebrow: "TREND", title: "趋势强度", value: [adxValue,plusDiValue,minusDiValue].map(v=>Number.isFinite(v)?formatNumber(v,1):"待确认").join(" / "), unit: "0–100 读数", label: "ADX / +DI / -DI", desc: adxText, tone: signalTone(adxText), toneLabel: ![adxValue,plusDiValue,minusDiValue].every(Number.isFinite) ? "待确认" : adxValue<20 ? "趋势弱" : adxValue<25 ? "强度过渡" : "趋势强" },
-      { key: "macd", eyebrow: "MOMENTUM", title: "MACD 柱状值", value: indicatorNumber(analysis.macdValues.hist.at(-1)), unit: "价差 · USDT", label: "MACD", desc: macdText, tone: signalTone(macdText), toneLabel: signalLabel(macdText) },
-      { key: "rsi", eyebrow: "MOMENTUM", title: "动量信号", value: indicatorNumber(analysis.rsiValues.at(-1)), unit: "0–100 水平分", label: "RSI", desc: rsiText, tone: signalTone(rsiText), toneLabel: signalLabel(rsiText) },
-      { key: "volatility", eyebrow: "VOLATILITY", title: "波动信号", value: `${widthLabel} / ${atrLabel}`, unit: "宽度 % / ATR USDT", label: "BOLL 宽度 / ATR", desc: volText, tone: "neutral", toneLabel: volReading.label },
-      { key: "vwap", eyebrow: "VOLUME", title: "VWAP 成本", value: `${indicatorNumber(vwap50)} / ${indicatorNumber(vwap100)}`, unit: "价格 · USDT", label: "VWAP 50 / 100", desc: vwapText, tone: signalTone(vwapText), toneLabel: signalLabel(vwapText) },
-      { key: "obv", eyebrow: "VOLUME", title: "OBV 量能", value: Number.isFinite(analysis.obvValues.at(-1)) ? formatMagnitude(analysis.obvValues.at(-1)) : "—", unit: "累计收盘方向量", label: "OBV", desc: obvText, tone: "neutral", toneLabel: obvText === "—" ? "—" : obvText.includes("分歧") ? "量价分歧" : obvText.includes("同步") ? "量价同向" : "量能变化" },
-      { key: "kdj", eyebrow: "MOMENTUM", title: "KDJ 动能", value: `${indicatorNumber(kValue, 1)} / ${indicatorNumber(dValue, 1)} / ${indicatorNumber(jValue, 1)}`, unit: "0–100 水平分", label: "K / D / J", desc: kdjText, tone: signalTone(kdjText), toneLabel: signalLabel(kdjText) },
-      { key: "cci", eyebrow: "MOMENTUM", title: "CCI 偏离", value: Number.isFinite(cciValue) ? indicatorNumber(cciValue, 1) : "—", unit: "偏离读数 · 无固定上下限", label: "CCI 20", desc: cciText, tone: "neutral", toneLabel: !Number.isFinite(cciValue) ? "—" : cciValue > 0 ? "正向偏离" : cciValue < 0 ? "负向偏离" : "均值位置" },
+      {
+        ...SIGNAL_HEADINGS["ema-trend"], unit: "价格 · USDT",
+        value: indicatorNumber(analysis.ema6.at(-1)), desc: trendText,
+        tone: emaRegime.tone, toneLabel: emaRegime.label,
+        viz: analysisSpark("ema", "EMA 6", analysis.ema6, candles),
+      },
+      {
+        ...SIGNAL_HEADINGS["adx"], unit: "ADX / +DI / -DI · 0–100",
+        value: [adxValue, plusDiValue, minusDiValue].map(v => indicatorNumber(v, 1)).join(" / "),
+        desc: adxText, tone: signalTone(adxText),
+        toneLabel: ![adxValue, plusDiValue, minusDiValue].every(Number.isFinite) ? "待确认"
+          : adxValue < 20 ? "趋势弱" : adxValue < 25 ? "强度过渡" : "趋势强",
+        viz: analysisAdxViz(adxValue, plusDiValue, minusDiValue),
+      },
+      {
+        ...SIGNAL_HEADINGS["macd"], unit: "价差 · USDT",
+        value: macdText ? indicatorNumber(analysis.macdValues.hist.at(-1)) : "待确认", desc: macdDesc,
+        tone: signalTone(macdDesc), toneLabel: signalLabel(macdDesc),
+        viz: macdText ? analysisSpark("macd", "MACD 柱", analysis.macdValues.hist, candles, { zeroLine: true, bars: true }) : "",
+      },
+      {
+        ...SIGNAL_HEADINGS["rsi"], unit: "0–100 水平分",
+        value: indicatorNumber(analysis.rsiValues.at(-1)), desc: rsiText,
+        tone: signalTone(rsiText), toneLabel: signalLabel(rsiText),
+        viz: analysisSpark("rsi", "RSI 14", analysis.rsiValues, candles),
+      },
+      {
+        ...SIGNAL_HEADINGS["volatility"], unit: "带宽 % / ATR USDT",
+        value: `${widthLabel} / ${atrLabel}`, desc: volText, tone: "neutral", toneLabel: volReading.label,
+        viz: analysisSpark("width", "布林带宽", analysis.boll.width, candles, { percent: true }),
+      },
+      {
+        ...SIGNAL_HEADINGS["vwap"], unit: "VWAP 50 / 100 · USDT",
+        value: `${indicatorNumber(vwap50)} / ${indicatorNumber(vwap100)}`, desc: vwapText,
+        tone: signalTone(vwapText), toneLabel: signalLabel(vwapText),
+        viz: analysisSpark("vwap", "VWAP 50", analysis.vwapValues.vwap50, candles),
+      },
+      {
+        ...SIGNAL_HEADINGS["obv"], unit: "累计收盘方向量",
+        value: Number.isFinite(analysis.obvValues.at(-1)) ? formatMagnitude(analysis.obvValues.at(-1))
+          : analysis.trendSampleCount < 2 ? "待确认" : "—",
+        desc: obvText, tone: "neutral",
+        toneLabel: obvText === "—" ? "" : obvText.includes("分歧") ? "量价分歧" : obvText.includes("同步") ? "量价同向" : "量能变化",
+        viz: analysisSpark("obv", "OBV", analysis.obvValues, candles),
+      },
+      {
+        ...SIGNAL_HEADINGS["kdj"], unit: "K、D 0–100，J 可越界",
+        value: [kValue, dValue, jValue].map(v => indicatorNumber(v, 1)).join(" / "), desc: kdjText,
+        tone: signalTone(kdjText), toneLabel: signalLabel(kdjText),
+        viz: analysisSpark("kdj", "K 值", analysis.kdjValues.k, candles),
+      },
+      {
+        ...SIGNAL_HEADINGS["cci"], unit: "偏离读数 · 无固定上下限",
+        value: Number.isFinite(cciValue) ? indicatorNumber(cciValue, 1) : "—", desc: cciText,
+        tone: "neutral", toneLabel: !Number.isFinite(cciValue) ? "" : cciValue > 0 ? "正向偏离" : cciValue < 0 ? "负向偏离" : "均值位置",
+        viz: analysisSpark("cci", "CCI 20", analysis.cciValues, candles, { zeroLine: true }),
+      },
     ];
+    // Keep the order of partially available values. An entirely missing
+    // group needs just one placeholder unless the three DI rows are shown.
+    for (const card of cards) {
+      if (/[0-9]/.test(card.value)) continue;
+      card.unit = "";
+      if (card.key !== "adx" && card.value.includes("待确认")) {
+        card.value = "待确认";
+        if (card.toneLabel === card.value) card.toneLabel = "";
+      }
+    }
     updateAnalysisCards(cards);
 
-    const instrument = appState.instruments.find((item) => item.id === appState.selectedInstrumentId);
+    const instrument = appState.instrument;
     updatePageContext({ status: "" });
     workbench?.update({ analysis, cards, bundle,
       phase: classifyVolatilityPhase(bundleSecondary), direction: activeDirectionalBias,
@@ -1647,6 +1808,22 @@ async function publishAnalysisBundle(bundle, token) {
       context: { instrument: instrument?.code || appState.selectedInstrumentId, timeframe: appState.selectedTimeframe },
     });
     if (!isRunActive(token)) return { status: "aborted", data: null, refreshed: false, error: null };
+    if (!renderChart) {
+      try {
+        await ensurePlotting(token);
+      } catch (error) {
+        if (!isRunActive(token)) return { status: "aborted" };
+        for (const id of ANALYSIS_CHART_IDS) {
+          const wrap = document.querySelector(`[data-analysis-chart-id="${id}"]`);
+          if (wrap) wrap.innerHTML = '<div class="empty-state">绘图模块暂不可用</div>';
+        }
+        renderAnalysisStatus("已显示指标读数，绘图模块加载失败，可刷新重试", "warning");
+        finishAnalysisTransition();
+        return { status: "error", data: null, refreshed: false, error };
+      }
+    }
+    if (!isRunActive(token)) return { status: "aborted" };
+    workbench?.observeCharts(observeChartsForPage);
     await renderChartBatch([
       ["analysis-price", document.getElementById("analysis-price-chart"), {
         type: "line",
@@ -1656,9 +1833,9 @@ async function publishAnalysisBundle(bundle, token) {
           datasets: [
             lineDataset("收盘价", analysis.closes, getSeriesColor("收盘价"), { borderWidth: 2.4 }),
             // Short EMA = bright + thin; Long EMA = deep + thick (stable anchor).
-            lineDataset("EMA30", analysis.ema30, getSeriesColor("EMA30"), { borderWidth: 1.6 }),
-            lineDataset("EMA60", analysis.ema60, getSeriesColor("EMA60"), { borderWidth: 2.0 }),
-            lineDataset("EMA90", analysis.ema90, getSeriesColor("EMA90"), { borderWidth: 2.6 }),
+            lineDataset("EMA6", analysis.ema6, getSeriesColor("EMA6"), { borderWidth: 1.6 }),
+            lineDataset("EMA24", analysis.ema24, getSeriesColor("EMA24"), { borderWidth: 2.0 }),
+            lineDataset("EMA52", analysis.ema52, getSeriesColor("EMA52"), { borderWidth: 2.6 }),
             lineDataset("VWAP50", analysis.vwapValues.vwap50, getSeriesColor("VWAP50"), { borderDash: [2, 4], borderWidth: 1.5 }),
             lineDataset("VWAP100", analysis.vwapValues.vwap100, getSeriesColor("VWAP100"), { borderDash: [10, 5], borderWidth: 2.4 }),
           ],
@@ -1672,15 +1849,15 @@ async function publishAnalysisBundle(bundle, token) {
           datasets: [
             // EMA12 判定线：淡红、加粗、55% 不透明度；与主研究页一致。
             lineDataset("EMA12", analysis.ema12, getSeriesColor("EMA12_signal"), { borderWidth: 3.2, opacity: .55 }),
-            lineDataset("快轨", analysis.vegasFastLow, getSeriesColor("Vegas_Fast"), { borderWidth: 2.6 }),
-            lineDataset("快轨", analysis.vegasFastHigh, getSeriesColor("Vegas_Fast"), { fill: "-1", backgroundColor: "rgba(110,155,148,0.12)", borderWidth: 2.6 }),
-            lineDataset("慢轨", analysis.vegasSlowLow, getSeriesColor("Vegas_Slow"), { borderDash: [8, 5], borderWidth: 2.6 }),
-            lineDataset("慢轨", analysis.vegasSlowHigh, getSeriesColor("Vegas_Slow"), { fill: "-1", backgroundColor: "rgba(93,78,126,0.10)", borderDash: [8, 5], borderWidth: 2.6 }),
+            lineDataset("快轨 EMA144", analysis.vegasFastLow, getSeriesColor("Vegas_Fast"), { borderWidth: 2.6 }),
+            lineDataset("快轨 EMA169", analysis.vegasFastHigh, getSeriesColor("Vegas_Fast"), { fill: "-1", backgroundColor: "rgba(110,155,148,0.12)", borderWidth: 2.6 }),
+            lineDataset("慢轨 EMA576", analysis.vegasSlowLow, getSeriesColor("Vegas_Slow"), { borderDash: [8, 5], borderWidth: 2.6 }),
+            lineDataset("慢轨 EMA676", analysis.vegasSlowHigh, getSeriesColor("Vegas_Slow"), { fill: "-1", backgroundColor: "rgba(93,78,126,0.10)", borderDash: [8, 5], borderWidth: 2.6 }),
           ],
         },
         options: {
           plugins: {
-            legend: { labels: { filter: (item) => ["EMA12", "快轨", "慢轨"].includes(item.text) } },
+            legend: { labels: { filter: (item) => ["EMA12", "快轨 EMA144", "快轨 EMA169", "慢轨 EMA576", "慢轨 EMA676"].includes(item.text) } },
           },
         },
       }],
@@ -1759,11 +1936,8 @@ async function publishAnalysisBundle(bundle, token) {
         },
         options: {
           plugins: {
-            annotation: {
-              annotations: {
-                rsi70: { type: "line", yMin: 70, yMax: 70, borderColor: "#94a3b8", borderWidth: 1, borderDash: [4, 4] },
-                rsi30: { type: "line", yMin: 30, yMax: 30, borderColor: "#94a3b8", borderWidth: 1, borderDash: [4, 4] },
-              },
+            referenceLines: {
+              annotations: rsiLevels.map(y => ({ type: "horizontalLine", y, dash: [4, 4] })),
             },
           },
         },
@@ -1801,7 +1975,7 @@ async function publishAnalysisBundle(bundle, token) {
     // for an empty message, leaving just the mode badge in the statusbar.
     const degradedSamples = allCandles.length < minCandles;
     renderAnalysisStatus(
-      degradedSamples ? "样本较少，已使用可用 K 线进行降级分析" : "",
+      degradedSamples ? "样本较少，仅显示已满足周期要求的读数" : "",
       degradedSamples ? "warning" : "success",
       bundleMode,
       bundleSecondary,
@@ -1812,8 +1986,6 @@ async function publishAnalysisBundle(bundle, token) {
     if (ANALYSIS_CHART_IDS.every(id => window.Chart?.getChart(document.getElementById(id)))) {
       analysisCache.get(cacheKey).renderedKey = JSON.stringify(bundle);
     }
-    revealContentOnce(document.getElementById("analysis-signal-cards"), { signal: pageController?.signal });
-    revealContentOnce(document.querySelector(".analysis-chart-grid"), { signal: pageController?.signal });
     return {
       status: bundle.status || "ready",
       data: { candles: candlesPayload.candles || [], mark: markPayload, bundle },
@@ -1829,26 +2001,50 @@ async function publishAnalysisBundle(bundle, token) {
 const MARK_STALE_AFTER_MS = 15 * 1000;
 const MARK_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const MARK_READBACK_ATTEMPTS = 12;
-// A bundle's `mark` may itself be old (cached analysis snapshot taken minutes
-// or days earlier). Showing that number on first paint — even for 200ms —
-// tells the user the wrong price. We refuse to render a bundle-derived mark
-// older than this and wait for the live /market-prices/marks/latest fetch
-// to fill the card instead.
-const BUNDLE_MARK_STALE_AFTER_MS = 30 * 1000;
-
+const SPOT_WAIT_MS = 3000;
+const SPOT_READBACK_MS = 30_000;
 function isMarkFresh(markPayload) {
-  const ageMs = Date.now() - new Date(markPayload?.ts_event || "").getTime();
-  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < MARK_STALE_AFTER_MS;
+  const ageMs = Date.now() - Date.parse(markPayload?.ts_event || "");
+  return finiteInputNumber(markPayload?.mark_price) > 0 && !["stale", "unsupported", "unavailable"].includes(markPayload.state) && !markPayload.error_code
+    && Number.isFinite(ageMs) && ageMs >= 0 && ageMs < MARK_STALE_AFTER_MS;
 }
 
-function applyMarkFreshness(markPayload, { preferLive = false } = {}) {
+function cancelMarkRead() {
+  markController?.abort();
+  markController = null;
+  window.clearTimeout(markExpiryTimer);
+  markExpiryTimer = null;
+  markActivity = "";
+}
+
+function applyMarkFreshness(markPayload) {
+  window.clearTimeout(markExpiryTimer);
+  markExpiryTimer = null;
   const freshnessEl = document.getElementById("analysis-mark-freshness");
   if (!freshnessEl) return;
   const fresh = isMarkFresh(markPayload);
-  freshnessEl.textContent = fresh ? "实时" : "报价过期";
-  freshnessEl.className = fresh ? "chip chip-neutral" : "chip chip-warning";
+  const value = document.getElementById("analysis-mark-price");
+  if (value) value.textContent = fresh ? formatNumber(markPayload.mark_price) : "—";
+  const updated = document.getElementById("analysis-mark-updated");
+  if (updated) updated.textContent = fresh ? formatDateTime(markPayload.ts_event) : "等待最新报价";
+  freshnessEl.textContent = fresh ? "实时" : "尚无报价";
+  freshnessEl.className = "chip chip-neutral";
   const next = document.getElementById("analysis-mark-next");
-  if (next) next.textContent = fresh ? "每 5 分钟检查更新" : "历史报价 · 每 5 分钟重试";
+  if (next) next.textContent = markActivity || (fresh ? "自动更新" : "稍后自动重试");
+  // A successful live quote gets one refresh when it expires. The slower
+  // five-minute timer recovers from failures without a hot retry loop.
+  if (fresh && !markPaused && !document.hidden) {
+    const remaining = Date.parse(markPayload.ts_event) + MARK_STALE_AFTER_MS - Date.now();
+    markExpiryTimer = window.setTimeout(() => {
+      if (!isMounted || latestDisplayedMark !== markPayload) return;
+      applyMarkFreshness(markPayload);
+      if (!isMarkFresh(markPayload)) void refreshMarkOnly();
+    }, Math.max(1, remaining));
+  }
+}
+
+function spotSource() {
+  return `OKX 现货 · ${appState.selectedInstrumentId.toUpperCase()}`;
 }
 
 function displayLatestMark(payload, options = {}) {
@@ -1856,81 +2052,73 @@ function displayLatestMark(payload, options = {}) {
     markInstrumentId = appState.selectedInstrumentId;
     latestDisplayedMark = null;
   }
-  const fromBundle = options.fromBundle === true;
-  const price = finiteInputNumber(payload?.mark_price);
+  const spot = appState.instrument.priceKind === "last";
+  const title = document.getElementById("analysis-quote-title");
+  if (title) title.textContent = spot ? "现货最新成交价" : "标记价格";
+  // A legacy analysis bundle mark is never a verified spot last quote.
+  if ((spot && options.fromBundle) || (payload?.instrument_id && payload.instrument_id !== appState.selectedInstrumentId)) payload = null;
   const timestamp = Date.parse(payload?.ts_event || "");
-  const ageMs = Number.isFinite(timestamp) ? Date.now() - timestamp : Infinity;
-  const bundleTooStale = fromBundle && ageMs > BUNDLE_MARK_STALE_AFTER_MS;
-  if (!bundleTooStale
-      && price !== null && price > 0 && Number.isFinite(timestamp)
-      && timestamp <= Date.now() + 1000
+  if (isMarkFresh(payload)
       && (!latestDisplayedMark || timestamp >= Date.parse(latestDisplayedMark.ts_event))) {
     latestDisplayedMark = payload;
   }
   const markPayload = latestDisplayedMark;
-  const value = document.getElementById("analysis-mark-price");
-  if (value) value.textContent = markPayload ? formatNumber(markPayload.mark_price) : "—";
-  const updated = document.getElementById("analysis-mark-updated");
-  if (updated) updated.textContent = markPayload ? formatDateTime(markPayload.ts_event) : "等待最新报价";
-  applyMarkFreshness(markPayload, options);
+  applyMarkFreshness(markPayload);
 }
 
 async function enhanceLatestMark(token = activeRenderToken, { preferLive = false } = {}) {
-  if (!isRunActive(token)) return null;
-  markController?.abort();
+  if (!isRunActive(token) || markController || document.hidden || markPaused) return null;
   const controller = new AbortController();
   markController = controller;
   const instrumentId = appState.selectedInstrumentId;
-  // 2026-11-22 性能审查结论：这里原先有一句无条件的 ``displayLatestMark(null)``，
-  // 怀疑它每次刷新都把价格刷成「—」。实测证伪并已删除该行：
-  //
-  // - ``displayLatestMark(null)`` 里 ``price`` 为 null 时不满足写入条件，
-  //   ``latestDisplayedMark`` 保持原值，同标的刷新本来就不会闪空；
-  // - 换标的的清空由 ``displayLatestMark`` 自己在
-  //   ``markInstrumentId !== appState.selectedInstrumentId`` 时完成。
-  //
-  // 所以那一行既不清屏、也不参与任何状态判断，只是读了一次 DOM。删掉它不改变
-  // 行为，也避免下一个人再把它误读成"这里会闪空"。
+  const spot = appState.instrument.priceKind === "last";
+  // Same-symbol window changes and background analysis reads replace the
+  // render token. Neither owns this instrument's independent quote request.
+  const active = () => isMounted && markController === controller && !controller.signal.aborted
+    && appState.selectedInstrumentId === instrumentId;
+  markActivity = "正在获取最新报价";
+  applyMarkFreshness(latestDisplayedMark);
   try {
-    const readQuote = () => api.getLatestMark(instrumentId, {
-      preferLive, persistLive: false, force: true,
-      signal: controller.signal, timeoutMs: 8000,
-    });
-    let markPayload = await readQuote();
-    if (!isRunActive(token) || controller.signal.aborted || markController !== controller
-        || appState.selectedInstrumentId !== instrumentId) return null;
-    displayLatestMark(markPayload, { preferLive });
-    if (preferLive && !isMarkFresh(markPayload)) {
-      const next = document.getElementById("analysis-mark-next");
-      if (next) next.textContent = "正在获取最新报价";
-    }
-    // The endpoint returns LKG immediately and fetches asynchronously. Read
-    // its completed result within this cycle, rather than displaying a quote
-    // that is always one five-minute interval behind. Each wait is abortable
-    // and bounded; the regular refresh timer remains five minutes.
-    for (let attempt = 0; preferLive && !isMarkFresh(markPayload) && attempt < MARK_READBACK_ATTEMPTS; attempt += 1) {
-      if (!isRunActive(token) || controller.signal.aborted) return null;
-      await new Promise((resolve) => {
-        const cancel = () => { window.clearTimeout(timer); resolve(); };
-        const timer = window.setTimeout(() => {
-          controller.signal.removeEventListener("abort", cancel);
-          resolve();
-        }, 1000);
-        controller.signal.addEventListener("abort", cancel, { once: true });
-        if (controller.signal.aborted) cancel();
+    const readQuote = async (waitMs) => {
+      if (spot) {
+        const quote = await api.getLatestQuote(instrumentId, {
+          preferLive: preferLive && !waitMs, waitMs, signal: controller.signal,
+        });
+        if (quote?.instrument_id !== instrumentId || quote.price_kind !== "last") {
+          return { state: "unavailable" };
+        }
+        return { ...quote, mark_price: quote.price };
+      }
+      return api.getLatestMark(instrumentId, {
+        preferLive, persistLive: false, force: true,
+        signal: controller.signal, timeoutMs: 8000,
       });
-      if (!isRunActive(token) || controller.signal.aborted) return null;
-      markPayload = await readQuote();
+    };
+    let waitMs;
+    let budget = spot ? SPOT_READBACK_MS : MARK_READBACK_ATTEMPTS * 1000;
+    while (active()) {
+      const markPayload = await readQuote(waitMs);
+      if (!active()) return null;
+      // The spot API reports whether there is actual work to follow. Older
+      // servers and derivative marks still use bounded one-second rereads.
+      const tracked = spot && typeof markPayload?.refresh_pending === "boolean";
+      if (!tracked) budget = Math.min(budget, MARK_READBACK_ATTEMPTS * 1000);
+      const pending = preferLive && !markPayload?.error_code
+        && !["unsupported", "unavailable"].includes(markPayload?.state)
+        && (tracked ? markPayload.refresh_pending : !isMarkFresh(markPayload));
+      markActivity = pending && budget > 0 ? "正在获取最新报价"
+        : markPayload?.error_code ? "稍后自动重试" : "";
+      displayLatestMark(markPayload, { preferLive });
+      if (!pending || budget <= 0) return markPayload;
+      waitMs = tracked ? Math.min(budget, SPOT_WAIT_MS) : undefined;
+      budget -= waitMs || 1000;
+      if (!tracked) await waitForAbortableDelay(1000, controller.signal);
     }
-    if (!isRunActive(token) || controller.signal.aborted || markController !== controller
-        || appState.selectedInstrumentId !== instrumentId) return null;
-    displayLatestMark(markPayload, { preferLive });
-    return markPayload;
+    return null;
   } catch (error) {
-    if (!controller.signal.aborted && isRunActive(token) && markController === controller) {
+    if (active()) {
+      markActivity = "稍后自动重试";
       applyMarkFreshness(latestDisplayedMark);
-      const next = document.getElementById("analysis-mark-next");
-      if (next) next.textContent = "报价更新失败，5 分钟后重试";
       console.warn("analysis:latest-mark:enhance-failed", error);
     }
     return null;
@@ -1942,7 +2130,7 @@ async function enhanceLatestMark(token = activeRenderToken, { preferLive = false
 async function refreshMarkOnly() {
   const token = activeRenderToken;
   if (document.hidden || markController || !isRunActive(token)) return;
-  invalidateCache("/market-prices/marks/latest");
+  if (appState.instrument.priceKind !== "last") invalidateCache("/market-prices/marks/latest");
   return enhanceLatestMark(token, { preferLive: true });
 }
 
@@ -1954,9 +2142,9 @@ function syncToolbarState() {
   });
 }
 
-// 2026-08-11: debounce helper — rapid clicks/dropdown changes only trigger
-// ONE final loadAll() after 300ms of quiet, preventing request chain
-// blocking that leaves loading state stuck.
+// Coalesce a burst of taps without delaying an isolated switch by 300 ms.
+// The render token and abort signal also protect switches outside this window.
+const SWITCH_DELAY_MS = 80;
 function debouncedLoadAll() {
   if (analysisDebounceTimer) {
     clearTimeout(analysisDebounceTimer);
@@ -1966,21 +2154,22 @@ function debouncedLoadAll() {
   lastAnalysisKey = key;
   abortController?.abort();
   const token = ++activeRenderToken;
-  beginAnalysisTransition("正在切换标的与周期");
+  beginAnalysisTransition("正在更新分析");
   analysisDebounceTimer = window.setTimeout(() => {
     analysisDebounceTimer = null;
     if (lastAnalysisKey !== key) return;
     loadAll(false, token).catch((error) => {
       if (isRunActive(token)) console.error("analysis:switch-load:error", error);
     });
-  }, 300);
+  }, SWITCH_DELAY_MS);
 }
 
 function bindEventHandlers() {
-  document.querySelectorAll("[data-instrument-id]").forEach((button) => {
+  document.querySelectorAll(".instrument-pill[data-instrument-id]").forEach((button) => {
     button.addEventListener("click", async () => {
+      if (!appState.instruments.some(({ id }) => id === button.dataset.instrumentId)) return;
       appState.selectedInstrumentId = button.dataset.instrumentId;
-      persistState();
+      persistReferenceSelection(appState);
       syncToolbarState();
       debouncedLoadAll();
     }, { signal: pageController.signal });
@@ -1989,12 +2178,12 @@ function bindEventHandlers() {
   const timeframeRoot = document.querySelector('.dropdown[data-dropdown-id="analysis-timeframe"]');
   if (timeframeRoot) {
     timeframeDropdown = mountDropdown(timeframeRoot, {
-      items: ["1h", "4h", "1d", "1w", "1M"].map((t) => ({ value: t, label: t })),
+      items: REFERENCE_TIMEFRAMES.map((t) => ({ value: t, label: t })),
       value: appState.selectedTimeframe,
       placeholder: "选择周期",
       onChange: async (v) => {
         appState.selectedTimeframe = v;
-        persistState();
+        persistReferenceSelection(appState);
         debouncedLoadAll();
       },
     });
@@ -2011,7 +2200,7 @@ function bindEventHandlers() {
       placeholder: "选择窗口",
       onChange: async (v) => {
         appState.selectedViewWindow = v;
-        persistState();
+        persistReferenceSelection(appState);
         debouncedLoadAll();
       },
     });
@@ -2024,9 +2213,93 @@ async function refreshAnalysis() {
   if (analysisRequestPending || analysisDebounceTimer || !isMounted) return;
   abortController?.abort();
   const token = ++activeRenderToken;
-  beginAnalysisTransition("正在刷新当前分析快照");
+  beginAnalysisTransition("正在更新分析");
   return loadAll(true, token);
 }
+
+const vizEscape = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const vizDate = value => String(value || "").slice(0, 16).replace("T", " ");
+
+function analysisAdxViz(adx, plus, minus) {
+  const items = [["ADX", adx], ["+DI", plus], ["-DI", minus]];
+  const values = items.map(([, value]) => finiteInputNumber(value));
+  const rows = items.map(([label], index) => {
+    const value = values[index];
+    if (value === null) {
+      return `<div class="viz-bar-row" data-viz-key="${label}"><span>${label}</span><span class="viz-track is-missing" aria-hidden="true"></span><b>—</b></div>`;
+    }
+    const width = Math.min(100, Math.max(0, value));
+    return `<div class="viz-bar-row" data-viz-key="${label}"><span>${label}</span><span class="viz-track" aria-hidden="true"><i data-viz-value="${vizEscape(value)}" data-zero="${value === 0}" style="width:${width}%"></i></span></div>`;
+  }).join("");
+  const read = value => value === null ? "待确认" : formatNumber(value, 1);
+  return `<div class="signal-viz signal-viz--adx" data-viz-kind="adx" data-viz-values="${vizEscape(values.map(value => value === null ? "" : value).join(","))}" role="img" aria-label="ADX ${read(values[0])}，+DI ${read(values[1])}，-DI ${read(values[2])}，同一 0–100 刻度">${rows}</div>`;
+}
+
+function analysisSpark(kind, label, values, candles, { zeroLine = false, bars = false, percent = false } = {}) {
+  // Align by candle slot, including missing bars. Never stretch a short tail
+  // to impersonate a full window or infer a series from a scalar.
+  if (!Array.isArray(values) || values.length !== candles.length) return "";
+  const slice = values.slice(-24).map(v => percent ? bandwidthPercent(v) : finiteInputNumber(v));
+  const dates = candles.slice(-24).map(candle => candle.ts_open);
+  const present = slice.map((value, index) => ({ value, index, date: dates[index] || "" }))
+    .filter(point => point.value !== null);
+  if (!present.length) return "";
+  const W = 160, H = 32, padX = 3, padY = 3;
+  const finiteValues = present.map(point => point.value);
+  const min = Math.min(...finiteValues), max = Math.max(...finiteValues);
+  const maxAbs = Math.max(1e-12, ...finiteValues.map(value => Math.abs(value)));
+  const x = index => slice.length <= 1 ? W / 2 : padX + index / (slice.length - 1) * (W - 2 * padX);
+  const y = value => zeroLine
+    ? H / 2 - value / maxAbs * (H / 2 - padY)
+    : max === min ? H / 2 : padY + (max - value) / (max - min) * (H - 2 * padY);
+  const reading = value => kind === "obv" ? formatMagnitude(value)
+    : formatNumber(value, kind === "cci" || kind === "kdj" ? 1 : 2) + (percent ? "%" : "");
+  const last = present.at(-1);
+  const aria = `${label}，最近 ${slice.length} 根，${present.length} 个有效点，最新 ${vizDate(last.date)} UTC 值 ${reading(last.value)}`;
+  let path = "", markers = "", area = "";
+  let segment = "", left = 0;
+  for (const point of present) {
+    const { value, index, date } = point;
+    const px = x(index).toFixed(1), py = y(value).toFixed(1);
+    const title = `<title>${vizEscape(vizDate(date))} UTC · ${label} ${vizEscape(reading(value))}</title>`;
+    if (bars) {
+      const height = value === 0 ? 1 : Math.max(0.75, Math.abs(H / 2 - y(value)));
+      const top = H / 2 - (value > 0 ? height : value === 0 ? 0.5 : 0);
+      const sign = value > 0 ? "positive" : value < 0 ? "negative" : "flat";
+      // A neutral tick denotes an observed zero. A missing slot has no rect.
+      markers += `<rect class="viz-${sign}" x="${px - 2}" y="${top.toFixed(2)}" width="4" height="${height.toFixed(2)}" rx="0.7">${title}</rect>`;
+      continue;
+    }
+    const continues = slice[index - 1] != null;
+    const ends = slice[index + 1] == null;
+    if (!continues) left = px;
+    segment += `${continues ? "L" : "M"}${px} ${py} `;
+    if (ends) {
+      if (continues) {
+        path += segment;
+        area += `${segment}L${px} ${H} L${left} ${H} Z `;
+      }
+      segment = "";
+    }
+    if ((!continues && ends) || point === last) {
+      markers += `<circle cx="${px}" cy="${py}" r="0.25">${title}</circle>`;
+    }
+  }
+  const line = path ? `<path class="viz-line" d="${path.trim()}"/>` : "";
+  const shade = area && !zeroLine ? `<defs><linearGradient id="spark-${kind}" x2="0" y2="1">
+    <stop stop-color="currentColor" stop-opacity=".18"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+    </linearGradient></defs><path d="${area}" fill="url(#spark-${kind})"/>` : "";
+  const zero = zeroLine ? `<line class="viz-zero" x1="${padX}" x2="${W - padX}" y1="${H / 2}" y2="${H / 2}"/>` : "";
+  return `<div class="signal-viz signal-viz--${kind}" data-viz-kind="${kind}" data-viz-points="${present.length}" data-viz-latest="${vizEscape(String(last.value))}" role="img" title="${vizEscape(aria)}" aria-label="${vizEscape(aria)}">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${zero}${shade}${line}${markers}</svg>
+    ${["kdj","vwap","width"].includes(kind) ? `<small>${label}</small>` : ""}
+  </div>`;
+}
+
+// Comparing innerHTML with SVG source is unreliable after the browser normalizes
+// self-closing elements. Preserve unchanged plots through same-scope refreshes.
+const renderedCardPlots = new WeakMap();
 
 function updateAnalysisCards(cards) {
   const container = document.getElementById("analysis-signal-cards");
@@ -2037,54 +2310,78 @@ function updateAnalysisCards(cards) {
     if (!card) {
       card = document.createElement("article"); card.className = "card signal-card";
       card.dataset.workbenchId = id;
-      // UI3-SEM-001: .signal-unit annotates the hero value's 量纲 (price
-      // level / bounded score / cumulative quantity) — missing unit means
-      // the card template lost its semantic tag.
-      card.innerHTML = '<p class="eyebrow"></p><div class="card-head-inline"><strong></strong><span data-signal-tone></span></div><p class="signal-value"><span class="signal-number"></span><span class="signal-unit"></span></p><small class="signal-label"></small><p class="signal-copy"></p>';
+      card.innerHTML = `<div class="card-head-inline">
+          <strong></strong><small class="signal-label"></small><span data-signal-tone></span>
+        </div>
+        <div class="signal-reading">
+          <p class="signal-value"><span class="signal-number"></span><span class="signal-unit"></span></p>
+          <div class="signal-viz-slot" data-signal-viz></div>
+        </div>
+        <p class="signal-copy"></p>`;
       container.append(card);
     }
-    for (const [selector, value] of [[".eyebrow", item.eyebrow], ["strong", item.title], [".signal-number", item.value], [".signal-unit", item.unit || ""], [".signal-label", item.label], [".signal-copy", item.desc]]) {
-      const element = card.querySelector(selector); if (element.textContent !== value) element.textContent = value;
+    // Keep the complete interpretation for the workbench. Avoid repeating
+    // a verdict already visible in this card's heading.
+    const prefix = item.toneLabel || "";
+    const desc = prefix && (item.desc.startsWith(prefix + "，") || item.desc.startsWith(prefix + "："))
+      ? item.desc.slice(prefix.length + 1) : item.desc;
+    const number = card.querySelector(".signal-number");
+    if (number.textContent !== item.value) {
+      number.innerHTML = item.value.split(" / ").map(vizEscape)
+        .join(' <span class="signal-divider">/</span> ');
+    }
+    for (const [selector, value] of [["strong", item.title],
+      [".signal-unit", item.unit || ""], [".signal-label", item.label], [".signal-copy", desc]]) {
+      const element = card.querySelector(selector);
+      if (element.textContent !== value) element.textContent = value;
+    }
+    const viz = card.querySelector("[data-signal-viz]");
+    const vizHtml = item.viz || "";
+    if (renderedCardPlots.get(viz) !== vizHtml) {
+      viz.innerHTML = vizHtml;
+      renderedCardPlots.set(viz, vizHtml);
     }
     const tone = card.querySelector("[data-signal-tone]");
-    const html = impactChip(item.tone, "", item.toneLabel);
+    const html = prefix ? impactChip(item.tone, "", prefix).trim() : "";
     if (tone.innerHTML !== html) tone.innerHTML = html;
+    card.dataset.tone = item.tone;
   }
 }
 
 export async function renderAnalysis({ commands } = {}) {
   await ensureDeps();
-  Object.assign(appState, referenceScopeFromUrl(window.location.search, appState.instruments || [], ["1h", "4h", "1d", "1w", "1M"]));
+  appState = referenceState(document.body.dataset.page, window.location.search);
   const token = ++activeRenderToken;
 
   if (!isMounted) {
     setRoot(heroTemplate());
     pageController = new AbortController();
+    updateFlow = flowReference(document.getElementById("analysis-order-flow"), pageController.signal);
     workbench = mountAnalysisWorkbench({ root: document.getElementById("page-root"), signal: pageController.signal,
-      commands, refresh: refreshAnalysis, busy: () => analysisRequestPending || Boolean(analysisDebounceTimer), observeCharts: observeChartsForPage });
+      commands, refresh: refreshAnalysis, busy: () => analysisRequestPending || Boolean(analysisDebounceTimer) });
     for (const [copy, key] of [['window', 'ema-trend'], ['vegas', 'vegas'], ['boll', 'volatility'], ['rsi', 'rsi'], ['volume', 'volume'], ['macd', 'macd']]) {
       const head = document.getElementById(`analysis-${copy}-copy`)?.closest('.section-head');
       if (head) head.dataset.workbenchId = `analysis:${key}`;
     }
     bindEventHandlers();
     markTimer = window.setInterval(refreshMarkOnly, MARK_REFRESH_INTERVAL_MS);
-    document.addEventListener("visibilitychange", refreshMarkOnly);
+    markPaused = false;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopAnalysisWarmup();
+        cancelMarkRead();
+      } else {
+        void refreshMarkOnly();
+      }
+    }, { signal: pageController.signal });
     isMounted = true;
   } else {
     syncToolbarState();
   }
 
-  beginAnalysisTransition("正在读取当前分析快照");
+  beginAnalysisTransition("正在准备分析");
   const loadPromise = loadAll(false, token).catch((error) => {
     if (isRunActive(token)) console.error("analysis:initial-load:error", error);
-  });
-  warmupController?.abort();
-  warmupController = new AbortController();
-  scheduleAnalysisMatrixWarmup({
-    instruments: appState.instruments,
-    selectedInstrumentId: appState.selectedInstrumentId,
-    selectedTimeframe: appState.selectedTimeframe,
-    signal: warmupController.signal,
   });
 
   automaticRead?.stop();
@@ -2095,9 +2392,10 @@ export async function renderAnalysis({ commands } = {}) {
   return {
     async unmount() {
       activeRenderToken += 1;
-      markController?.abort(); markController = null;
+      cancelMarkRead();
       latestDisplayedMark = null; markInstrumentId = null;
       pageController?.abort(); pageController = null;
+      updateFlow = null;
       workbench?.destroy(); workbench = null;
       timeframeDropdown?.destroy(); timeframeDropdown = null;
       windowDropdown?.destroy(); windowDropdown = null;
@@ -2105,20 +2403,24 @@ export async function renderAnalysis({ commands } = {}) {
       if (analysisDebounceTimer) { window.clearTimeout(analysisDebounceTimer); analysisDebounceTimer = null; }
       abortController?.abort();
       abortController = null;
-      warmupController?.abort();
-      warmupController = null;
+      stopAnalysisWarmup();
       if (markTimer) {
         window.clearInterval(markTimer);
         markTimer = null;
       }
       destroyChartsForPage?.("analysis-");
-      document.removeEventListener("visibilitychange", refreshMarkOnly);
       activeRangeClassification = null;
       activeDirectionalBias = null;
       isMounted = false;
     },
-    async pause() { automaticRead?.pause(); },
+    async pause() {
+      markPaused = true;
+      cancelMarkRead();
+      stopAnalysisWarmup();
+      automaticRead?.pause();
+    },
     async resume() {
+      markPaused = false;
       automaticRead?.resume();
       await refreshMarkOnly();
     },

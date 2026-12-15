@@ -1,4 +1,4 @@
-import { referenceUrls, collectReferences } from "./reference_evidence.js?v=workspace-daily-sma-20261121";
+import { referenceUrls, collectReferences, hasPublishedChart } from "./reference_evidence.js?v=workspace-gate-20261213";
 /**
  * 交易工作区入口（W2-C / P05.3：冷态、LKG、后台刷新、取消与快速切换）。
  *
@@ -9,8 +9,7 @@ import { referenceUrls, collectReferences } from "./reference_evidence.js?v=work
  * 取数接线（C71 发布读模型）：
  * - 渲染输入是 trading-workspace-contract-v1 的 payload，只读真实
  *   WORKSPACE_API_PATH（已发布快照只读 GET）。正式页禁止回退 fixture：
- *   能力未就绪/API 失败时抛缺口错误，由 gate 保留 LKG 并标注 stale，
- *   纯冷缺失渲染缺口与恢复动作（轮询后台刷新任务回执）。
+ *   失败时只保留内部记录。用户界面等待新发布，自动处理刷新任务回执。
  * - DEFAULT_CONTRACT_URL 仅保留为离线合同形状参考（静态测试/文档），
  *   生产取数路径不再调用。
  * - 后台任务回执（availability=refreshing + job_id）由 view 层渲染为
@@ -18,7 +17,7 @@ import { referenceUrls, collectReferences } from "./reference_evidence.js?v=work
  *
  * 生命周期（G-U04 / G-P03）：
  * - renderPage 立即渲染稳定四区骨架（loading phase），mount() 发起取数；
- * - 切换标的/级别保留上一份成功载荷可见并标注旧，新数据到达后自动替换；
+ * - 切换时保留导航。仅当所选范围的新发布通过检查才展示行情；
  * - 每次取数持有单调递增 token，晚到的响应/失败一律丢弃（旧响应覆盖新选择 0 次）；
  * - 后台按固定节奏只读重读（自动暂停于隐藏页），destroy() 一次回收：
  *   中断请求、停轮询、移除监听器与命令、取消合帧渲染。
@@ -29,24 +28,33 @@ import { referenceUrls, collectReferences } from "./reference_evidence.js?v=work
  * 使 SPA 路由的 popstate 守卫把查询参数变化识别为同页操作。
  */
 
+import { createJudgmentHistory } from "./judgment_history.js";
+import { createPlanHistory } from "./plan_history.js";
 import { setRoot, updatePageContext } from "../../core/dom.js";
 import { declarePageDataState } from "../../core/shellHealth.js";
+import { scheduleExpiry } from "../../ui/expiry.js";
 import { mountAutomaticRead } from "../../ui/automaticRead.js";
-import { mountPriceChart } from "./chart.js?v=workspace-daily-sma-20261121";
-import { mountEvidenceCharts } from "./evidence_charts.js?v=workspace-daily-sma-20261121";
+import { createTaskRereader, waitForPollRemainder } from "../../core/precompute.js";
+import { mountPriceChart } from "./chart.js?v=workspace-gate-20261213";
+import { mountEvidenceCharts } from "./evidence_charts.js?v=workspace-gate-20261213";
 import {
   DEFAULT_VIEW,
   WORKSPACE_VIEWS,
   availabilityLabel,
   formatUtc,
   parseWorkspaceUrlState,
+  renderChartPanel,
+  renderContextGroups,
+  renderEmptyConditions,
+  renderReadings,
   renderWorkspaceShell,
+  renderVixReading,
   resolveWorkspacePhase,
   resolveWorkspaceSelection,
   selectionFromUrlState,
   serializeWorkspaceUrlState,
   withOverlayPlans,
-} from "./view.js?v=workspace-daily-sma-20261121";
+} from "./view.js?v=workspace-gate-20261213";
 import {
   budgetVersionOf,
   buildPlanPayload,
@@ -54,14 +62,16 @@ import {
   describePlanError,
   describePlanEligibility,
   initialPlanDraft,
+  matchesPlanScope,
   planIdempotencyKey,
+  planSnapshotId,
   planReasonText,
   validateBudgetTotal,
   validatePlanDraft,
 } from "./plan_controls.js";
 
 /** 页面局部样式（模板未挂 link 时由本模块自注入；集成时可移入模板）。 */
-export const WORKSPACE_STYLE_HREF = "/static/pages/trading_workspace/workspace.css?v=workspace-daily-sma-20261121";
+export const WORKSPACE_STYLE_HREF = "/static/pages/trading_workspace/workspace.css?v=workspace-ready-20261214";
 
 /** 合同 fixture 的默认取数地址（见文件头「取数接线」）。 */
 export const DEFAULT_CONTRACT_URL = "/static/fixtures/trading_workspace/contract_v1_normal.json";
@@ -70,7 +80,7 @@ const STYLE_LINK_KEY = "trading_workspace/workspace.css";
 
 /** 后台只读重读节拍：发布快照按 K 线收盘变化，5 分钟足够且不挤占首屏。 */
 export const WORKSPACE_REFRESH_INTERVAL_MS = 300000;
-/** 刷新任务轮询上限（次数，由 automaticRead retryMs 节拍驱动，不自建 timer）。 */
+/** 单个任务轮询上限，任务轮询使用可取消等待。 */
 export const WORKSPACE_REFRESH_POLL_MAX = 20;
 /** 刷新任务轮询节拍：后台任务通常秒级完成，3s 起步指数退避（上限 12s）。 */
 export const WORKSPACE_REFRESH_RETRY_MS = 3000;
@@ -109,12 +119,13 @@ export const JUDGMENTS_QUERY_LIMIT = 20;
  * `opportunity_id` 是路径段，必须 encode：机会 id 里带冒号与竖线，不编码会被
  * 当成路径/协议分隔，请求会打到错误的路由上。
  */
-export function buildJudgmentsApiUrl({ opportunityId, instrumentId, horizon, limit } = {}) {
+export function buildJudgmentsApiUrl({ opportunityId, instrumentId, horizon, limit, snapshotId } = {}) {
   if (!opportunityId || !instrumentId) return "";
   const params = new URLSearchParams();
   params.set("instrument_id", String(instrumentId));
   if (horizon) params.set("horizon", String(horizon));
   params.set("limit", String(limit || JUDGMENTS_QUERY_LIMIT));
+  if (snapshotId) params.set("snapshot_id", String(snapshotId));
   return `${JUDGMENTS_API_ROOT}/${encodeURIComponent(String(opportunityId))}/judgments?${params.toString()}`;
 }
 
@@ -166,7 +177,7 @@ export function workspaceIdentityMismatch(payload, { market, horizon, instrument
  * 三个不变量：
  *   1. begin() 递增单调 token 并 abort 上一个在途请求（快速切换不排队）；
  *   2. succeed()/fail() 只在 ticket 仍是最新时生效——迟到的响应与失败都被丢弃；
- *   3. fail() **绝不**清空 payload：失败只记录原因，旧结果保持可读（LKG）。
+ *   3. fail() **绝不**清空 payload：失败只记录原因，旧发布留在内部。
  */
 export function createWorkspaceRequestGate() {
   let token = 0;
@@ -292,7 +303,8 @@ export async function loadContractPayload({ url, signal, apiUrl } = {}) {
   const target = apiUrl || url || WORKSPACE_API_PATH;
   let response;
   try {
-    response = await fetch(target, { signal, cache: "no-store" });
+    const deadline = AbortSignal.timeout(15000);
+    response = await fetch(target, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline, cache: "no-store" });
   } catch (error) {
     if (error && error.name === "AbortError") throw error;
     const failure = new Error("contract fetch failed");
@@ -324,7 +336,7 @@ export async function loadContractPayload({ url, signal, apiUrl } = {}) {
 /**
  * 只读真实 API（C71：正式页能力缺失/API 失败禁止回退 fixture）。
  * 返回 { payload, degraded: false }；失败直接抛出，由调用方按 LKG/缺口渲染：
- * 有 LKG 保留旧结果并标注 stale，纯冷缺失显示缺口与恢复动作。
+ * 诊断保留在接口与门控状态中，后台重读成功后才恢复可见结果。
  */
 export const WORKSPACE_VERSIONS_PATH = "/api/v1/trading-workspace/versions";
 
@@ -343,7 +355,7 @@ export async function loadWorkspaceCapabilities({ market, instrument, signal } =
   const query = params.toString() ? `?${params.toString()}` : "";
   try {
     const response = await fetch(`${WORKSPACE_VERSIONS_PATH}${query}`, {
-      signal,
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
       cache: "no-store",
     });
     if (!response || !response.ok) return null;
@@ -364,13 +376,84 @@ export async function loadWorkspaceCapabilities({ market, instrument, signal } =
 function capabilityReady(capabilities, market, horizon) {
   if (!capabilities) return false;
   const branch = capabilities[market];
-  if (!branch || branch[horizon] !== true) return false;
+  if (!branch || branch[horizon] !== true || branch.local_periods?.[horizon]?.path === "published") return false;
   return true;
 }
 
-const pendingLkgJobs = new Map();
 const referenceCache = new Map();
 const referenceTaskAttempts = new Map();
+
+// Each source owns its GET and bounded job loop. Do not wait for unrelated
+// bundles or repeat a workspace read to pick up a new indicator publication.
+async function followReference(kind, apiUrl, scope, references, signal, changed) {
+  let failed = false;
+  let higherFailed = false;
+  if (!references[kind]) references[kind] = { state: "missing" };
+  references[kind].pending = true;
+  const publish = () => {
+    const ref = references[kind];
+    if (failed) ref.state = ["ready", "stale"].includes(ref.state) ? "stale" : "failed";
+    const higher = ref.bundle?.higher_timeframe;
+    if (higherFailed && higher?.status === "pending") {
+      ref.bundle = { ...ref.bundle, higher_timeframe: {
+        ...higher, status: "unavailable", refresh_task_key: null,
+      } };
+    }
+    changed?.(kind, references);
+  };
+  const read = async () => {
+    if (signal?.aborted) return;
+    const [result] = await Promise.allSettled([loadContractPayload({ apiUrl, signal })]);
+    if (signal?.aborted) return;
+    const ref = collectReferences({ [kind]: result }, { ...scope, previous: references })[kind];
+    ref.pending = Boolean(ref.taskKey);
+    references[kind] = ref;
+    publish();
+  };
+  await read();
+  if (signal?.aborted) return;
+  const higherKey = references[kind]?.higherTaskKey;
+  const pending = new Map();
+  for (const ref of [references[kind], { taskKey: higherKey }]) {
+    if (ref?.taskKey) pending.set(ref.taskKey, ref);
+  }
+  const reread = createTaskRereader(read);
+  // A slow higher timeframe must not delay the current chart. Both keys
+  // still share a single ordered stream of structure bundle reads.
+  await Promise.allSettled([...pending.values()].map(async (ref) => {
+    const { taskKey } = ref;
+    const attemptKey = `${kind}|${ref.taskKey}`;
+    const interval = 1500;
+    while (!signal?.aborted) {
+      if (referenceTaskAttempts.size >= 64) referenceTaskAttempts.clear();
+      const count = (referenceTaskAttempts.get(attemptKey) || 0) + 1;
+      referenceTaskAttempts.set(attemptKey, count);
+      const started = performance.now();
+      const [result] = await Promise.allSettled([loadContractPayload({
+        apiUrl: `/api/v1/precompute/tasks/${encodeURIComponent(taskKey)}?wait_ms=${interval}`,
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+      })]);
+      if (signal?.aborted) return;
+      const status = result.value?.status;
+      if (["running", "queued"].includes(status) && count < WORKSPACE_REFRESH_POLL_MAX) {
+        await waitForPollRemainder(started, interval, signal);
+        continue;
+      }
+      referenceTaskAttempts.delete(attemptKey);
+      if (["completed", "success"].includes(status)) return reread();
+      if (taskKey === higherKey) higherFailed = true;
+      else failed = true;
+      publish();
+      return;
+    }
+  }));
+  // A completed task can still return the rejected version. A task key alone
+  // is not evidence that another read is running.
+  if (!signal?.aborted && references[kind].pending) {
+    references[kind].pending = false;
+    publish();
+  }
+}
 
 export async function loadWorkspacePayload({
   pathname,
@@ -379,94 +462,52 @@ export async function loadWorkspacePayload({
   product,
   signal,
   capabilities,
+  onReference,
 } = {}) {
   const market = String(pathname || "").includes("traditional") ? "traditional" : "crypto";
   // 能力未就绪时不发机会请求：直接抛缺口错误，由调用方渲染缺口与恢复动作。
   // C71：不得降级到 fixture 示例。
   if (!capabilityReady(capabilities, market, horizon)) {
     const branch = capabilities ? capabilities[market] : null;
-    const reason = (branch && branch.reason) || "workspace_capability_unavailable";
+    const reason = branch?.local_periods?.[horizon]?.reason || branch?.reason || "workspace_capability_unavailable";
     const failure = new Error("workspace capability unavailable");
     failure.code = reason;
     throw failure;
   }
   const apiUrl = buildWorkspaceApiUrl({ pathname, horizon, instrument, product });
-  const pendingJob = pendingLkgJobs.get(apiUrl);
-  if (pendingJob) {
-    const job = await loadContractPayload({
-      apiUrl: `/api/v1/trading-workspace/opportunities/refresh/${encodeURIComponent(pendingJob)}`,
-      signal,
-    });
-    if (["queued", "running"].includes(job.status)) {
-      const pending = new Error("workspace refresh pending");
-      pending.code = "refresh_pending";
-      throw pending;
-    }
-    pendingLkgJobs.delete(apiUrl);
-    if (job.status !== "success" || !job.snapshot_id) {
-      const failed = new Error("workspace refresh failed");
-      failed.code = job.error_code || "refresh_failed";
-      throw failed;
-    }
-  }
   const contextUrl = apiUrl.replace("/opportunities?", "/context?");
   const urls = referenceUrls(instrument, horizon);
-  const [main, context, analysis, structure, dailySma] = await Promise.allSettled([
-    loadContractPayload({ apiUrl, signal }),
-    loadContractPayload({ apiUrl: contextUrl, signal }),
-    loadContractPayload({ apiUrl: urls.analysis, signal }),
-    loadContractPayload({ apiUrl: urls.structure, signal }),
-    // 非日线周期额外取一份**日线** bundle，只用于引用 SMA50/200（合同要求
-    // 周／日 MA50/200 为日线 SMA）。日线周期自身不需要额外请求。
-    urls.dailySma
-      ? loadContractPayload({ apiUrl: urls.dailySma, signal })
-      : Promise.resolve(null),
+  const referenceKey = JSON.stringify([market, instrument, horizon, product || ""]);
+  const previous = referenceCache.get(referenceKey);
+  const references = collectReferences({}, { instrument, horizon, previous });
+  if (previous?.dailySma?.bundle) {
+    references.dailySma = { ...previous.dailySma, taskKey: null, state: "stale" };
+  }
+  const main = loadContractPayload({ apiUrl, signal });
+  const loaded = { payload: null, degraded: false, reason: null };
+  let context;
+  const pending = Promise.allSettled([
+    ...Object.entries(urls).filter(([, url]) => url).map(([kind, url]) =>
+      followReference(kind, url, { instrument, horizon }, references, signal, onReference)),
+    loadContractPayload({ apiUrl: contextUrl, signal }).then(
+      value => { context = { context: value }; },
+      () => { context = { context_error: true }; },
+    ).then(() => {
+      if (loaded.payload && !signal?.aborted) {
+        Object.assign(loaded.payload, context);
+        onReference?.("context", references);
+      }
+    }),
   ]);
-  if (main.status === "rejected") throw main.reason;
+  const payload = await main;
+  // Headless callers without a subscriber receive a settled snapshot.
+  if (!onReference) await pending;
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  const payload = main.value;
-  const referenceKey = `${market}|${instrument}|${horizon}|${product || ""}`;
-  const references = collectReferences({ analysis, structure, dailySma }, {
-    instrument, horizon, previous: referenceCache.get(referenceKey),
-  });
-  const tasks = await Promise.allSettled(Object.entries(references).map(async ([kind, ref]) => {
-    if (!ref.taskKey) return;
-    const job = await loadContractPayload({ apiUrl: `/api/v1/precompute/tasks/${encodeURIComponent(ref.taskKey)}`, signal });
-    // 尝试计数按 (kind, taskKey) 记，**不含** selection 前缀：taskKey 本身已经
-    // 编码了 instrument/timeframe/limit/version，是稳定的任务身份。此前键里还带
-    // referenceKey（含 market|instrument|horizon|product），同一任务在不同选择路径
-    // 下会被算成不同计数，上限永远达不到（2026-11-20 实测：90s 内 10 次请求，
-    // 间隔稳定在 ~12s，从未收敛）。
-    const attemptKey = `${kind}|${ref.taskKey}`;
-    const attempts = (referenceTaskAttempts.get(attemptKey) || 0) + 1;
-    if (["error", "failed", "missing"].includes(job.status)) {
-      references[kind].state = ref.bundle && (kind === "analysis" || ref.bundle.snapshot) ? "stale" : "failed";
-      referenceTaskAttempts.delete(attemptKey);
-    } else if (["completed", "success"].includes(job.status)) {
-      referenceTaskAttempts.delete(attemptKey);
-    } else if (attempts > WORKSPACE_REFRESH_POLL_MAX) {
-      // 轮询上限是**终态**：不再 set reference_pending，避免 automaticRead 被
-      // 无限重试钉在 retryMs 节拍上（每次重试都会整体重渲染，主图跟着重建）。
-      // 任务仍未完成时按已有旧结果展示，并如实标 stale。
-      references[kind].state = ref.bundle && (kind === "analysis" || ref.bundle.snapshot) ? "stale" : "failed";
-      referenceTaskAttempts.delete(attemptKey);
-    } else {
-      referenceTaskAttempts.set(attemptKey, attempts);
-      payload.reference_pending = true;
-    }
-  }));
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  if (tasks.some((task) => task.status === "rejected")) payload.reference_poll_failed = true;
-  payload.references = references;
+  Object.assign(payload, context, { references });
   if (referenceCache.size >= 16) referenceCache.clear();
   referenceCache.set(referenceKey, references);
-  if (payload.refresh_job && ["queued", "running"].includes(payload.refresh_job.status)) {
-    if (pendingLkgJobs.size >= 16) pendingLkgJobs.clear();
-    pendingLkgJobs.set(apiUrl, payload.refresh_job.job_id);
-  }
-  if (context.status === "fulfilled") payload.context = context.value;
-  else payload.context_error = true;
-  return { payload, degraded: false, reason: null };
+  loaded.payload = payload;
+  return loaded;
 }
 
 // 2026-11-21（Codex 复核 / ACCEPTANCE「返回后继续刚才的判断」）：
@@ -522,7 +563,9 @@ function applyUrlState(urlState, { replace = true } = {}) {
   if (targetHref === `${window.location.pathname}${window.location.search}${window.location.hash}`) {
     return;
   }
-  buildHistoryState(targetHref, replace);
+  const state = { ...window.history.state, pageId: document.body.dataset.page, href: targetHref };
+  if (replace) window.history.replaceState(state, "", targetHref);
+  else window.history.pushState(state, "", targetHref);
 }
 
 function horizonLabelOf(horizon) {
@@ -556,34 +599,194 @@ function selectorForButton(button) {
 /** 相位到顶栏状态词的映射（只描述数据阶段，不描述市场方向）。 */
 const PHASE_STATUS_TEXT = {
   loading: "数据准备中",
-  refreshing: "读取中（保留上次结果）",
-  stale: "刷新未完成（保留上次结果）",
-  error: "数据源暂不可用",
+  refreshing: "正在更新",
+  stale: "暂无行情",
+  error: "暂无行情",
 };
 
-/**
- * 会话级 LKG：离页再回来（或宿主中断重开）时用上一份已验证载荷预热，
- * 页面立即有可读内容，随后后台刷新替换。只活在当前 document 生命周期内：
- * 整页刷新后模块重载即清空（冷启动仍然走骨架，不假装有缓存）。
- */
-let sessionLastGood = null;
+// Never seed visible content from a previous mount. The backend owns recovery.
+export function publicationReady(payload, now = Date.now()) {
+  const f = payload?.freshness;
+  if (payload?.availability !== "ready" || f?.state !== "fresh" ||
+      typeof payload.snapshot_id !== "string" || !payload.snapshot_id || payload.snapshot_id.startsWith("missing:") ||
+      payload.refreshing || payload.refresh_job || payload.is_stale) return false;
+  if (payload.gaps?.some(code => ["candle_stale", "candle_provisional_only", "no_closed_candles"].includes(code))) return false;
+  const view = payload.published_view || payload.published_views?.find(item => item.snapshot_id === payload.snapshot_id);
+  if (!view || view.snapshot_id !== payload.snapshot_id || view.system_availability !== "ready") return false;
+  const deadline = publicationDeadline(f);
+  return deadline === null || now <= deadline;
+}
 
-// R2 轮询计数：ticket.token 到已抛 refresh_pending 次数的映射（超上限 gate.fail）。
-// 票据失效（切选择/abort）时条目随 ticket 一起失效，不泄漏。
+function publicationDeadline(f) {
+  if (f?.max_age_seconds == null) return null;
+  const closed = Date.parse(f.last_bar_close);
+  const maxAge = Number(f.max_age_seconds);
+  return Number.isFinite(closed) && Number.isFinite(maxAge) && maxAge > 0
+    ? closed + maxAge * 1000 : NaN;
+}
+
 const pollAttempts = new Map();
+
+// Follow the receipt, not the whole page. Reloading versions, context and all
+// reference bundles on each tick cancels work that may already be completing.
+async function followPublication(loaded, scope, signal) {
+  const previous = loaded.payload;
+  const receipt = previous.refresh_job ? {
+    ...previous, job_id: previous.refresh_job.job_id, view_key: previous.refresh_view_key,
+    job_phase: previous.refresh_job.phase, job_progress: previous.refresh_job.progress,
+  } : previous;
+  if (workspaceIdentityMismatch(receipt, scope) || !receipt.job_id || !receipt.view_key) {
+    throw workspaceFailure("identity_mismatch");
+  }
+  const attemptKey = `refresh|${receipt.job_id}`;
+  const apiUrl = `/api/v1/trading-workspace/opportunities/refresh/${encodeURIComponent(receipt.job_id)}`;
+  const status = document.querySelector('.tws-root[data-ws-phase="loading"] [data-region="readings"] .tws-caption');
+  const showProgress = (phase, progress) => {
+    if (!status?.isConnected || signal.aborted) return;
+    const message = phase === "queued" ? "正在准备行情" : "正在更新行情";
+    const percent = Number.isInteger(progress) && progress > 0 && progress < 100 ? ` · ${progress}%` : "";
+    status.textContent = message + percent;
+  };
+  showProgress(receipt.job_phase, receipt.job_progress);
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const attempts = (pollAttempts.get(attemptKey) || 0) + 1;
+      if (attempts > WORKSPACE_REFRESH_POLL_MAX) throw workspaceFailure("refresh_timeout");
+      pollAttempts.set(attemptKey, attempts);
+      const started = performance.now();
+      const interval = Math.min(WORKSPACE_REFRESH_RETRY_MS, 500 * attempts);
+      let job;
+      try {
+        job = await loadContractPayload({
+          apiUrl: `${apiUrl}?wait_ms=${Math.min(interval, 1500)}`,
+          signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error.code !== "network" && !(error.status >= 500)) throw error;
+        await waitForPollRemainder(started, interval, signal);
+        continue;
+      }
+      if (job.job_id !== receipt.job_id || job.view_key !== receipt.view_key || (receipt.dedupe_key && job.dedupe_key !== receipt.dedupe_key)) {
+        throw workspaceFailure("identity_mismatch");
+      }
+      if (["queued", "running"].includes(job.status)) {
+        showProgress(job.phase || job.status, job.progress);
+        await waitForPollRemainder(started, interval, signal);
+        continue;
+      }
+      if (job.status !== "success" || !job.snapshot_id || job.snapshot_id.startsWith("missing:")) {
+        throw workspaceFailure(job.error_code || "refresh_failed");
+      }
+      const fresh = await loadContractPayload({
+        apiUrl: `${buildWorkspaceApiUrl(scope)}&t=${Date.now()}`, signal,
+      });
+      signal.throwIfAborted();
+      if (fresh.snapshot_id !== job.snapshot_id || fresh.snapshot_id === previous.snapshot_id ||
+          fresh.availability === "refreshing" ||
+          fresh.instrument_id !== scope.instrument || fresh.market !== scope.market || fresh.horizon !== scope.horizon) {
+        throw workspaceFailure("identity_mismatch");
+      }
+      const { context, context_error, references } = receipt;
+      loaded.payload = { ...fresh, context, context_error, references };
+      return;
+    }
+  } finally {
+    pollAttempts.delete(attemptKey);
+  }
+}
+
+function workspaceFailure(code) {
+  return Object.assign(new Error("Workspace publication unavailable"), { code });
+}
 
 export async function renderPage({ commands } = {}) {
   ensureWorkspaceStyles();
 
   let destroyed = false;
   const gate = createWorkspaceRequestGate();
-  // 会话级 LKG 预热：离页重开立即有可读旧结果，随后后台刷新替换（G-S03）。
-  // 降级标志随 LKG 一起恢复：父级示例数据不能在重开时被冒充成真实行情。
-  gate.seed(sessionLastGood);
-  let degraded = Boolean(sessionLastGood && sessionLastGood.degraded);
-  let degradeReason = sessionLastGood ? sessionLastGood.degradeReason || null : null;
+  let instrumentOptions = null;
+  let displayAllowed = false;
+  let waitingForRecovery = false;
+  let cancelPublicationExpiry = null;
+  let vix = { state: "loading", row: null };
+  let vixController = null;
+  let cancelVixExpiry = null;
+
+  function updateVixReading() {
+    cancelVixExpiry?.();
+    const reading = document.querySelector("[data-ws-vix-reading]");
+    if (!reading || destroyed) return;
+    reading.innerHTML = renderVixReading(vix);
+    cancelVixExpiry = scheduleExpiry(vix.quote?.valid_until, updateVixReading);
+  }
+
+  async function refreshVix() {
+    if (vixController) return;
+    const controller = new AbortController();
+    vixController = controller;
+    try {
+      const read = (apiUrl) => loadContractPayload({ apiUrl, signal: controller.signal });
+      const [live, archive] = await Promise.allSettled([
+        read("/api/v1/indicators/vix/quote"),
+        read("/api/v1/indicators/observations?indicator_key=vix&source_ref=fred%3AVIXCLS&limit=1"),
+      ]);
+      if (controller.signal.aborted) return;
+      const received = live.status === "fulfilled" && live.value?.observed_at;
+      const hasArchive = archive.status === "fulfilled" && Array.isArray(archive.value);
+      vix = {
+        quote: received ? live.value : vix.quote,
+        quoteFailed: !received,
+        state: hasArchive ? "ready" : "failed",
+        row: hasArchive ? archive.value[0] || null : vix.row,
+      };
+    } finally {
+      if (vixController === controller) vixController = null;
+    }
+    if (destroyed || controller.signal.aborted) return;
+    updateVixReading();
+  }
+  let degraded = false;
+  let degradeReason = null;
   let focusSelector = null;
   let automaticRead = null;
+  let referenceWatch = null;
+
+  // Update only dependent panels. The structure preview and expanded chart
+  // may both be using analysis candles until paired structure data arrives.
+  function updateReference(ticket, kind, references) {
+    const { payload, payloadMeta } = gate.state;
+    if (!displayAllowed || !gate.isCurrent(ticket) || payload?.references !== references) return;
+    const root = document.querySelector(".tws-root");
+    if (!root) return;
+    const selection = resolveWorkspaceSelection(payload, { ...payloadMeta.urlState, choiceKey });
+    if (kind === "context") {
+      const band = root.querySelector('[data-region="evidence"]');
+      band?.querySelector(".tws-evidence-grid")?.remove();
+      band?.insertAdjacentHTML("afterbegin", renderContextGroups(selection));
+      return;
+    }
+    const section = kind === "dailySma" ? "analysis" : kind;
+    const fallbackChanged = kind === "analysis" && !hasPublishedChart(selection.references.structure);
+    const template = document.createElement("template");
+    template.innerHTML = renderReadings(selection, fallbackChanged ? null : section);
+    for (const name of fallbackChanged ? ["analysis", "structure"] : [section]) {
+      const selector = `[data-ws-reference="${name}"]`;
+      const old = root.querySelector(selector);
+      const next = template.content.querySelector(selector);
+      if (!old || !next || old.isEqualNode(next)) continue;
+      old.replaceWith(next);
+      // Only technical mini charts own keyboard and pointer readouts.
+      if (name === "analysis") {
+        evidenceHandle?.destroy();
+        evidenceHandle = mountEvidenceCharts(root);
+      }
+    }
+    const empty = root.querySelector("[data-ws-condition-state]");
+    if (empty) empty.outerHTML = renderEmptyConditions(payload, selection);
+    if (kind === "structure" || fallbackChanged) chartHandle?.refresh(selection.references);
+  }
   let disposeCommand = null;
 
   // -------------------------------------------------------------------
@@ -617,6 +820,7 @@ export async function renderPage({ commands } = {}) {
   // （G-U02：不同标的的追踪事实绝不能互相冒充）。
   // -------------------------------------------------------------------
   const judgmentUi = {
+    collapsed: false,
     stage: "idle",
     payload: null,
     error: null,
@@ -633,11 +837,15 @@ export async function renderPage({ commands } = {}) {
       : null;
     const opportunityId = row && row.opportunity ? row.opportunity.opportunity_id : null;
     if (!opportunityId || !instrumentId) return null;
+    // Keep the opportunity's full revision chain, but only show it against
+    // the publication currently displayed in the workspace.
+    const publication = planSnapshotId(selection);
     return {
+      publication,
       opportunityId: String(opportunityId),
       instrumentId: String(instrumentId),
       horizon: selection.horizon || null,
-      key: [selection.market || "", selection.horizon || "", instrumentId, String(opportunityId)].join("|"),
+      key: [selection.market || "", selection.horizon || "", instrumentId, String(opportunityId), publication].join("|"),
     };
   };
 
@@ -701,18 +909,31 @@ export async function renderPage({ commands } = {}) {
   // 主图交互句柄（P045：十字读值/缩放/平移/复位）。每次 render 重建，先销毁旧的，
   // 保证监听器不累积（G-U04：监听器成对、离页不留 handler）。
   let chartHandle = null;
+  let chartScope = null;
   let evidenceHandle = null;
   // 用户手动保存/读回的计划：按 plan_id 叠加到载荷计划列表（只用于渲染）。
   let savedPlans = [];
+  // 独立保存预留摘要。旧版本不能进入主计划索引或为新草案补价位。
+  let reservations = [];
+  let reservationWarning = "";
+  let restoredOpportunity = "";
+  // A local choice only changes which row of the displayed publication we inspect.
+  // No workspace reload, URL mutation or cross-instrument preference.
+  let choiceKey = null;
+  const displayedState = (state, fallback) => ({
+    ...(state.payloadMeta?.urlState || fallback), choiceKey,
+  });
   // 预算声明输入的展开状态（默认收起：多数用户先声明一次就够）。
   let budgetFormOpen = false;
   let budgetDraft = "";
-  // 本会话已成功读回的 plan_id（按 机会|快照 归位）：页面重载后用它做一次
-  // 只读回填。计划详情端点是 GET，回填不产生任何写入。
-  const restoreAttempted = new Set();
+  let restoredScope = "";
+  let plansListInFlight = null;
 
   const resetPlanUi = () => {
     planUi.stage = "idle";
+    planUi.saved = null;
+    budgetFormOpen = false;
+    budgetDraft = "";
     planUi.draft = null;
     planUi.errors = [];
     planUi.preview = null;
@@ -751,14 +972,14 @@ export async function renderPage({ commands } = {}) {
     try {
       response = await fetch(target, init);
     } catch (error) {
-      if (error && error.name === "AbortError") throw error;
+      if (signal?.aborted) return { ok: false, code: "aborted" };
       return { ok: false, status: null, payload: null, code: "network" };
     }
     let payload = null;
     try {
       payload = await response.json();
     } catch (error) {
-      if (error && error.name === "AbortError") throw error;
+      if (signal?.aborted) return { ok: false, code: "aborted" };
       payload = null;
     }
     if (!response.ok) {
@@ -774,6 +995,8 @@ export async function renderPage({ commands } = {}) {
 
   /** 计划动作期间的统一守卫：销毁/被新动作取代时不再改状态。 */
   const beginPlanOperation = () => {
+    // 保存/预留/释放的读回优先于更早发出的列表和明细。
+    plansListInFlight?.abort();
     if (planAbort) planAbort.abort();
     planAbort = new AbortController();
     return planAbort.signal;
@@ -799,7 +1022,7 @@ export async function renderPage({ commands } = {}) {
   };
 
   /** 按 URL 选择取计划 scope（不依赖已发布机会：重载后也能列出已有计划）。 */
-  const planScopeFor = (pathname, urlState) => {
+  const planScopeFor = (urlState) => {
     if (!urlState || !urlState.instrument || !urlState.horizon) return null;
     return {
       instrumentId: urlState.instrument,
@@ -807,6 +1030,8 @@ export async function renderPage({ commands } = {}) {
       market: urlState.market || null,
     };
   };
+
+  const scopeKey = (scope) => scope ? [scope.market, scope.horizon, scope.instrumentId].join("|") : "";
 
   const planSignature = (context) =>
     context
@@ -816,17 +1041,19 @@ export async function renderPage({ commands } = {}) {
   /** 读回计划（保存后必做：只信读回值，不信本地草案）。 */
   const readBackPlan = async (planId, signal) => {
     const result = await planRequest(`/${encodeURIComponent(planId)}`, { signal });
-    if (!result.ok) {
+    if (!result.ok || result.payload?.plan_id !== planId) {
       return { ok: false, error: describePlanError(result) };
     }
     return { ok: true, plan: result.payload };
   };
 
-  /** 叠加已读回计划到载荷（按 plan_id 去重，新的在前）。 */
+  /** 每个机会只保留最新读回版本，防止读取失败时重新启用旧版动作。 */
   const rememberSavedPlan = (plan) => {
     if (!plan || typeof plan !== "object" || !plan.plan_id) return;
-    savedPlans = [plan, ...savedPlans.filter((item) => item && item.plan_id !== plan.plan_id)];
-    if (savedPlans.length > 6) savedPlans = savedPlans.slice(0, 6);
+    reservations = reservations.filter((item) => item.plan_id !== plan.plan_id);
+    if (plan.status === "reserved") reservations.unshift(plan);
+    savedPlans = [plan, ...savedPlans.filter((item) =>
+      item.plan_id !== plan.plan_id && item.opportunity_id !== plan.opportunity_id)];
   };
 
   // -------------------------------------------------------------------
@@ -835,25 +1062,25 @@ export async function renderPage({ commands } = {}) {
   // 2026-11-19：后端已提供 GET /plans（按 instrument/horizon 列该 scope 的计划）。
   // 此前只能把**本会话**见过的 plan_id 存进 sessionStorage，重载后按 id 逐个回填，
   // 换标签页或换设备就看不到已有计划。现在改为：
-  //   1) 按当前 scope 读列表（一次请求，不受会话限制）；
-  //   2) 用摘要里的 plan_id 逐个 GET /plans/{id} 拿完整冻结条件（摘要不含价位）；
-  //   3) 叠加到载荷计划列表后由 view.js 只读渲染。
+  //   1) 按当前机会过滤列表，避免其他机会的近期记录挤占首页；
+  //   2) 主计划只取最新明细，独立保留旧版预留摘要，释放前再核对明细；
+  //   3) 截断时单独查询仍预留的版本，避免逐条拉取历史详情。
   //
   // 四条边界：列表 200 + 空数组 = 该 scope 确实没有计划（不是错误，不重试、
   // 不显示 spinner）；total > plans.length 时说明还有更早计划未列出；读单个计划
   // 失败只丢弃该条，不编造；任何失败都不影响主流程。
   // -------------------------------------------------------------------
-  const PLANS_API_ROOT = "/api/v1/trading-workspace/plans";
-  let plansListInFlight = false;
 
   /** 按 scope 拉计划摘要列表；失败返回 null（调用方据此保持现状，不清空）。 */
-  async function listPlansForScope({ instrumentId, horizon, market }, signal) {
+  async function listPlansForScope({ instrumentId, horizon, market, opportunityId }, signal, reservedOnly = false) {
     if (!instrumentId || !horizon) return null;
     const params = new URLSearchParams({
       instrument_id: String(instrumentId),
       horizon: String(horizon),
-      limit: "20",
+      opportunity_id: opportunityId,
+      limit: reservedOnly ? "100" : "20",
     });
+    if (reservedOnly) params.set("status", "reserved");
     if (market) params.set("market", String(market));
     try {
       const response = await fetch(`${PLANS_API_ROOT}?${params.toString()}`, {
@@ -871,39 +1098,38 @@ export async function renderPage({ commands } = {}) {
     }
   }
 
-  /**
-   * 按当前 scope 列出计划并只读回填。
-   *
-   * 摘要不含价位/目标（那是单计划 GET 的内容），所以对每条摘要再 GET 一次拿完整
-   * 冻结条件；单条失败只跳过该条。整轮只跑一次（plansListInFlight 防重入）。
-   */
+  /** 只有最新明细可以回填主计划，不能让读取失败的版本回退到旧记录。 */
   const restoreSavedPlans = async (signal) => {
-    if (plansListInFlight) return;
-    const scope = planScopeFor(window.location.pathname, readUrlState());
-    if (!scope) return;
-    plansListInFlight = true;
     try {
+      const selection = selectionForPlan();
+      const scope = planContextFor(selection);
+      if (!scope?.opportunityId || scope.opportunityId !== restoredOpportunity || scopeKey(scope) !== restoredScope) return;
       const listed = await listPlansForScope(scope, signal);
       if (destroyed || signal.aborted) return;
       if (!listed) return; // 读失败保持现状，不清空已展示的计划
-      const moreCount = Math.max(0, listed.total - listed.plans.length);
-      planUi.morePlans = moreCount;
-      for (const summary of listed.plans) {
-        if (destroyed || signal.aborted) break;
-        const planId = summary && summary.plan_id ? String(summary.plan_id) : "";
-        if (!planId || restoreAttempted.has(planId)) continue;
-        restoreAttempted.add(planId);
-        const result = await readBackPlan(planId, signal);
-        if (destroyed || signal.aborted) break;
-        if (!result.ok) continue;
-        rememberSavedPlan(result.plan);
-      }
-      if (!destroyed && savedPlans.length) {
-        planUi.budgetVersion = planUi.budgetVersion || budgetVersionOf(savedPlans[0]);
-        render();
-      }
+      const summary = listed.plans[0];
+      const morePlans = Math.max(0, listed.total - listed.plans.length);
+      const [detail, held] = await Promise.all([
+        summary?.plan_id ? readBackPlan(summary.plan_id, signal) : null,
+        morePlans ? listPlansForScope(scope, signal, true) : listed,
+      ]);
+      if (destroyed || signal.aborted || scope.opportunityId !== restoredOpportunity || scopeKey(scope) !== restoredScope) return;
+      const latest = detail?.plan;
+      const verified = matchesPlanScope(latest, selection)
+        && summary.opportunity_id === latest.opportunity_id
+        && summary.snapshot_id === latest.snapshot_id;
+      const changed = summary || savedPlans.length || reservations.length || reservationWarning;
+      savedPlans = verified ? [latest] : [];
+      reservations = (held?.plans || []).filter((item) =>
+        matchesPlanScope(item, selection) && item.snapshot_id && item.status === "reserved"
+        && item.plan_id !== summary?.plan_id);
+      if (verified && latest.status === "reserved") reservations.unshift(latest);
+      reservationWarning = !held ? "旧版预留读取失败，请重新读取。"
+        : held.total > held.plans.length ? `另有 ${held.total - held.plans.length} 条预留未显示，释放后请重新读取。`
+        : summary && !verified ? "最新计划未能核实，请重新读取。" : "";
+      if (changed) render();
     } finally {
-      plansListInFlight = false;
+      if (plansListInFlight?.signal === signal) plansListInFlight = null;
     }
   };
 
@@ -915,7 +1141,8 @@ export async function renderPage({ commands } = {}) {
     // 选择变了：草案、预览、已读回计划都不再属于当前机会，重置。
     if (signature !== planSelectionKey) {
       planSelectionKey = signature;
-      if (planUi.stage !== "saving") resetPlanUi();
+      planAbort?.abort();
+      resetPlanUi();
       planUi.draft = context && describePlanEligibility(selection).eligible
         ? initialPlanDraft(selection)
         : null;
@@ -923,9 +1150,13 @@ export async function renderPage({ commands } = {}) {
     const activePlan = selection.plan && typeof selection.plan === "object" ? selection.plan : null;
     // 已读回计划只在"属于当前机会"时接管右栏（旧快照计划仍展示，但由
     // view.js 的"绑定快照"行说明它不是当前快照）。
-    if (activePlan && activePlan.plan_id && planUi.saved?.plan_id !== activePlan.plan_id) {
+    if (matchesPlanScope(activePlan, selection) && savedPlans.includes(activePlan)) {
       planUi.saved = activePlan;
+      planUi.budgetVersion = planUi.budgetVersion || budgetVersionOf(activePlan);
       if (planUi.stage === "idle") planUi.stage = "saved";
+    } else {
+      planUi.saved = null;
+      if (planUi.stage === "saved") planUi.stage = "idle";
     }
     // J1：信号记录只属于"读取它时的那个机会"。选择一变，旧记录立即作废
     // （连正在进行的请求一起中断），绝不让上一标的的追踪事实留在页面上
@@ -941,8 +1172,11 @@ export async function renderPage({ commands } = {}) {
     }
     return {
       ...selection,
-      planUi: { ...planUi, budgetFormOpen, budgetDraft },
+      planUi: { ...planUi, budgetFormOpen, budgetDraft, reservationWarning,
+        otherReservations: reservations.filter((item) =>
+          item.plan_id !== activePlan?.plan_id && matchesPlanScope(item, selection)) },
       judgmentUi: {
+        collapsed: judgmentUi.collapsed,
         stage: judgmentUi.stage,
         payload: judgmentUi.payload,
         error: judgmentUi.error,
@@ -953,11 +1187,47 @@ export async function renderPage({ commands } = {}) {
     };
   };
 
+  // The archive is independent of the current setup. All detail and review
+  // requests use identities read back from the saved plan, not today's head.
+  const reviewUrl = plan => buildJudgmentsApiUrl({
+    instrumentId: plan.instrument_id, opportunityId: plan.opportunity_id,
+    horizon: plan.horizon, snapshotId: plan.snapshot_id, limit: 1,
+  });
+  const judgmentsArchive = createJudgmentHistory({ read: judgmentRequest, reviewUrl });
+  const history = createPlanHistory({
+    plansUrl: PLANS_API_ROOT,
+    read: judgmentRequest,
+    reviewUrl,
+    canAct: scope => {
+      const current = readUrlState();
+      return current.market === scope.market && current.instrument === scope.instrument_id &&
+        current.horizon === scope.horizon && !["saving", "reserving", "releasing"].includes(planUi.stage);
+    },
+    release: (plan, signal) => planRequest(`/${encodeURIComponent(plan.plan_id)}/release`,
+      { method: "POST", body: {}, signal }),
+    onReleased: plan => {
+      plansListInFlight?.abort();
+      reservations = reservations.filter(item => item.plan_id !== plan.plan_id);
+      if (savedPlans.some(item => item.plan_id === plan.plan_id)) rememberSavedPlan(plan);
+      planUi.budget = null;
+      render();
+      if (restoredOpportunity) {
+        plansListInFlight = new AbortController();
+        void restoreSavedPlans(plansListInFlight.signal).catch(() => {});
+      }
+    },
+  });
+
   const render = () => {
     if (destroyed) return null;
-    const state = gate.state;
+    // Never feed an old publication to folded charts, plans or evidence, even
+    // when a late reference or history callback requests another render.
+    const current = gate.state;
+    const state = displayAllowed && publicationReady(current.payload) ? current : {
+      ...current, payload: null, payloadMeta: null, hasPayload: false,
+    };
     const urlState = readUrlState();
-    const phase = resolveWorkspacePhase({
+    const phase = waitingForRecovery ? "error" : resolveWorkspacePhase({
       hasPayload: state.hasPayload,
       refreshing: state.inflight,
       refreshFailed: !state.inflight && Boolean(state.failure),
@@ -966,11 +1236,11 @@ export async function renderPage({ commands } = {}) {
       quiet: state.quietRead,
     });
 
-    // 已展示的载荷用它**自己请求时**的 URL 状态解析（payloadMeta.urlState），
-    // 不用此刻 URL 重解释旧数据：面板的 horizon/instrument/快照身份始终
-    // 自洽（G-U02）。用户此刻的新选择只出现在横幅与 pending 标记里。
-    const shownUrlState =
-      state.payloadMeta && state.payloadMeta.urlState ? state.payloadMeta.urlState : urlState;
+    // Use the publication's own identity only after validation.
+    const shownUrlState = {
+      ...(state.payloadMeta && state.payloadMeta.urlState ? state.payloadMeta.urlState : urlState),
+      choiceKey,
+    };
     const baseSelection = state.hasPayload
       ? resolveWorkspaceSelection(state.payload, shownUrlState)
       : selectionFromUrlState(urlState);
@@ -995,8 +1265,21 @@ export async function renderPage({ commands } = {}) {
       : baseSelection;
     const selection = withPlanUi(selectionWithPlans);
 
+    const previousConditions = document.querySelector("[data-ws-condition-fold]");
+    const restoreConditionsFocus = previousConditions && previousConditions.querySelector("summary") === document.activeElement;
+    const scope = JSON.stringify([selection.market, selection.instrument?.instrument_id, selection.product, selection.horizon]);
+    const previousChart = document.querySelector("[data-ws-chart-fold]");
+    // The loading shell has no published instrument or resolved product. Keep
+    // an early expand only for the request that supplied this first snapshot.
+    const pendingScope = "pending|" + workspaceSelectionKey(shownUrlState);
+    const keepChartOpen = previousChart?.open && (chartScope === scope || chartScope === pendingScope);
+    const restoreChartFocus = previousChart?.querySelector("summary") === document.activeElement;
+    chartScope = state.hasPayload ? scope : pendingScope;
+    const entering = phase === "ready" && document.querySelector('.tws-root:not([data-ws-phase="ready"])');
     const root = setRoot(
       renderWorkspaceShell(state.payload, selection, {
+        instrumentOptions,
+        vix,
         phase,
         degraded,
         degradeReason,
@@ -1010,42 +1293,75 @@ export async function renderPage({ commands } = {}) {
       }),
       { layout: "workspace" },
     );
+    if (entering) root.querySelector(".tws-root")?.setAttribute("data-ws-enter", "");
+    const archive = root.querySelector("[data-ws-history]");
+    const judgmentsPanel = root.querySelector("[data-ws-judgment-history]");
+    const outsideScope = urlState.market !== selection.market || urlState.horizon !== selection.horizon ||
+      Boolean(urlState.instrument && urlState.instrument !== selection.instrument?.instrument_id);
+    if (archive) archive.hidden = outsideScope;
+    if (judgmentsPanel) judgmentsPanel.hidden = outsideScope;
+    history.mount(outsideScope ? null : archive, selection);
+    judgmentsArchive.mount(outsideScope ? null : judgmentsPanel, selection);
+    const conditions = root.querySelector("[data-ws-condition-fold]");
+    if (conditions && focusSelector?.startsWith("[data-ws-opportunity=")) {
+      conditions.open = true;
+    } else if (previousConditions && conditions && previousConditions.dataset.wsConditionFold === conditions.dataset.wsConditionFold) {
+      conditions.open = previousConditions.open;
+      if (restoreConditionsFocus) conditions.querySelector("summary").focus({ preventScroll: true });
+    }
 
-    // 主图交互（P045）：每次重渲染先销毁上一个句柄，再按当前 DOM 重新挂载。
-    // 这样切级别/标的/刷新都不会累积监听器，离页由 teardown 统一清理。
+    // 首屏只绘制研判配图。打开价格明细时，使用本次显示的快照装配逐根读值图。
     if (chartHandle) {
       chartHandle.destroy();
       chartHandle = null;
     }
-    chartHandle = mountPriceChart(root);
+    const chartFold = root.querySelector("[data-ws-chart-fold]");
+    if (chartFold) {
+      const chartBody = chartFold.querySelector("[data-ws-chart-body]");
+      let interaction = null;
+      const mountChartBody = (html) => {
+        interaction?.destroy();
+        chartBody.innerHTML = html;
+        interaction = mountPriceChart(chartBody);
+      };
+      const syncChart = () => {
+        if (!state.hasPayload) return;
+        if (chartFold.open && !interaction) {
+          mountChartBody(renderChartPanel(state.payload, selection));
+        } else if (!chartFold.open && interaction) {
+          interaction.destroy();
+          interaction = null;
+          chartBody.replaceChildren();
+        }
+      };
+      chartFold.open = Boolean(keepChartOpen);
+      chartFold.addEventListener("toggle", syncChart);
+      syncChart();
+      if (restoreChartFocus) chartFold.querySelector("summary").focus({ preventScroll: true });
+      chartHandle = {
+        refresh(references) {
+          // Late references replace the original projection even if collapsed.
+          selection.references = references;
+          if (!chartFold.open) return;
+          const html = renderChartPanel(state.payload, selection);
+          // Empty and ready use different markup. Never retain the old
+          // canvas (or its listeners) when the new window cannot be drawn.
+          if (!interaction?.refresh?.(html)) mountChartBody(html);
+        },
+        destroy() {
+          chartFold.removeEventListener("toggle", syncChart);
+          interaction?.destroy();
+        },
+      };
+    }
     evidenceHandle?.destroy();
     evidenceHandle = mountEvidenceCharts(root);
-    let status;
-    if (phase === "ready") {
-      // 2026-11-19（ACCEPTANCE §1）：顶栏状态不得与数据实际新鲜度矛盾。
-      // 此前只读 publishedView.system_availability（那是「发布自身是否可用」），
-      // 于是归档最后一根 K 线已滞后 21 天、载荷里 freshness.state=stale 且带
-      // candle_stale 缺口时，顶栏仍写「已就绪」——正是被明确禁止的「数据过期却
-      // 显示正常」。这里让归档新鲜度优先于发布可用性：数据旧了就如实说旧。
-      const freshness = gate.state.payload ? gate.state.payload.freshness : null;
-      const archiveStale = Boolean(freshness && freshness.state === "stale");
-      status = degraded
-        ? "示例数据（接口未就绪）"
-        : archiveStale
-          ? "行情已过期"
-          : selection.publishedView
-            ? availabilityLabel(selection.publishedView.system_availability)
-            : "未发布";
-    } else {
-      status = PHASE_STATUS_TEXT[phase] || "数据准备中";
-    }
+    const status = phase === "ready" ? availabilityLabel(selection.publishedView?.system_availability || "ready")
+      : PHASE_STATUS_TEXT[phase] || "数据准备中";
     updatePageContext({
       instrument: selection.instrument ? selection.instrument.instrument_id : "",
       timeframe: horizonLabelOf(selection.horizon),
       status,
-      // LKG 相位显示的是旧快照：这里给出它自己的事实时刻，不冒充当前时间。
-      // 顶栏是窄条，必须用人读的 UTC 文案；直接把 ``as_of`` 原样塞进去会
-      // 露出 ``2026-11-18T12:38:13.519514Z`` 这种带微秒的机器串（E1 实测）。
       updatedAt: (() => {
         if (!state.hasPayload || !selection.publishedView) return "";
         return formatUtc(selection.publishedView.as_of) || "";
@@ -1056,127 +1372,125 @@ export async function renderPage({ commands } = {}) {
     return root;
   };
 
+  function showOpportunity(resolved, quiet = false) {
+    const nextScope = scopeKey(planScopeFor(readUrlState()));
+    const nextOpportunity = resolved.activeRow?.opportunity?.opportunity_id || "";
+    const opportunityChanged = nextOpportunity !== restoredOpportunity;
+    if (opportunityChanged) {
+      plansListInFlight?.abort();
+      planAbort?.abort();
+      reservations = [];
+      reservationWarning = "";
+      savedPlans = [];
+      restoredOpportunity = nextOpportunity;
+    }
+    render();
+    if (nextScope && (nextScope !== restoredScope || opportunityChanged || !quiet) &&
+        !["saving", "reserving", "releasing"].includes(planUi.stage)) {
+      plansListInFlight?.abort();
+      plansListInFlight = new AbortController();
+      restoredScope = nextScope;
+      void restoreSavedPlans(plansListInFlight.signal).catch(() => {});
+    }
+  }
+
+  function chooseOpportunity(button) {
+    const state = gate.state;
+    const urlState = readUrlState();
+    if (!state.hasPayload || !restoredScope || scopeKey(planScopeFor(urlState)) !== restoredScope ||
+        ["saving", "reserving", "releasing"].includes(planUi.stage)) return;
+    const selection = resolveWorkspaceSelection(state.payload, displayedState(state, urlState));
+    const row = selection.choices.find(item => item.opportunity.opportunity_id === button.dataset.wsOpportunity);
+    if (!row || row === selection.activeRow) return;
+    choiceKey = row.choiceKey;
+    focusSelector = selectorForButton(button);
+    showOpportunity(resolveWorkspaceSelection(state.payload, displayedState(state, urlState)));
+  }
+
   /**
    * 读取一次工作区。返回 true=成功（含可见降级），false=失败。
    * 失败只记录原因，不清空已到达的载荷（LKG 保留）。
    */
   const load = async ({ signal: outerSignal, quiet = false } = {}) => {
     if (destroyed) return false;
+    referenceWatch?.abort();
     const urlState = readUrlState();
+    if (restoredScope && restoredScope !== scopeKey(planScopeFor(urlState))) {
+      choiceKey = null;
+      plansListInFlight?.abort();
+      planAbort?.abort();
+      restoredScope = "";
+      restoredOpportunity = "";
+      reservations = [];
+      reservationWarning = "";
+      savedPlans = [];
+      planSelectionKey = "";
+      resetPlanUi();
+    }
+    if (!quiet) {
+      displayAllowed = false;
+      waitingForRecovery = false;
+      cancelPublicationExpiry?.();
+    }
     const ticket = gate.begin({
       key: workspaceSelectionKey(urlState),
       urlState,
       // 后台节拍重读：已展示内容保持不变，界面不声称"正在刷新"。
-      quiet: Boolean(quiet) && gate.state.hasPayload,
+      quiet: Boolean(quiet) && gate.state.hasPayload && displayAllowed,
     });
     if (!ticket) return false;
-    // 进入即渲染：冷态四区骨架 / 热态旧载荷 + 「正在读取新数据」。
-    render();
+    if (!quiet || (!displayAllowed && !waitingForRecovery)) render();
     const signal = outerSignal ? AbortSignal.any([ticket.signal, outerSignal]) : ticket.signal;
     try {
       // 先探测能力：未就绪的视图直接降级，不发失败请求（避免 console 错误）。
       // 必须带 market：否则 /traditional 会用 crypto 的默认标的探测。
+      const needsVix = urlState.market === "traditional" && urlState.instrument === "xqqq-usdt";
+      if (needsVix) void refreshVix();
+      else {
+        cancelVixExpiry?.();
+        vixController?.abort();
+        vixController = null;
+      }
       const capabilities = await loadWorkspaceCapabilities({
         market: urlState.market,
         instrument: urlState.instrument,
         signal,
       });
       if (!gate.isCurrent(ticket)) return false;
+      const effectiveId = urlState.instrument || capabilities?.default_instrument_id;
+      const ids = capabilities?.instruments?.[urlState.market];
+      if (Array.isArray(ids) && ids.length) {
+        const changed = !instrumentOptions || ids.join("|") !== instrumentOptions.join("|");
+        instrumentOptions = ids;
+        if (changed) render();
+      }
       // 未指定标的时用实例声明的该市场默认标的（不在前端写死）。
-      const effectiveInstrument =
-        urlState.instrument ||
-        (capabilities && capabilities.default_instrument_id) ||
-        null;
+      const effectiveInstrument = effectiveId || null;
+      referenceWatch = new AbortController();
       const loaded = await loadWorkspacePayload({
         pathname: window.location.pathname,
         horizon: urlState.horizon,
         instrument: effectiveInstrument,
         product: urlState.product,
-        signal,
+        signal: AbortSignal.any([signal, referenceWatch.signal]),
+        onReference: (kind, references) => updateReference(ticket, kind, references),
         capabilities,
-        // C71：失败直接抛出，由 gate.fail 记录原因并保留 LKG；
+        // C71：失败直接抛出，由 gate.fail 记录原因；
         // 不得用示例合同顶替可核验结果，也不得用旧示例冒充真实行情。
       });
       if (!gate.isCurrent(ticket)) return false;
-      // R2：刷新回执不是 LKG——不得 succeed，不得写入 sessionLastGood。
-      // 查公开任务端点终态（R2 错接修复：读 tw_refresh_job，不读内存服务）：
-      // success 则重读 GET 拿新发布（bypass 页面缓存）；failed 则业务原因 fail；
-      // queued/running 则抛 refresh_pending 交 automaticRead 按 retryMs 重试。
-      // 同一 ticket 超过上限则 gate.fail 终局。离页 abort 由 signal 传播取消。
-      if (
-        loaded.payload &&
-        loaded.payload.availability === "refreshing" &&
-        loaded.payload.job_id
-      ) {
-        // 计数按**任务身份**记，不按 ticket.token：每次 automaticRead 重试都会
-        // begin() 新票据（token 递增），拿 token 当键等于每轮归零，上限永远达不到
-        // ——2026-11-20 实测：刷新回执场景 75s 内 8 次请求、间隔稳定 ~12s 不收敛，
-        // 而每轮重试都会整体重渲染并重建主图。
-        const attemptKey = `refresh|${loaded.payload.job_id}`;
-        const attempts = (pollAttempts.get(attemptKey) || 0) + 1;
-        pollAttempts.set(attemptKey, attempts);
-        if (attempts > WORKSPACE_REFRESH_POLL_MAX) {
-          pollAttempts.delete(attemptKey);
-          gate.fail(ticket, "refresh_timeout");
+      const refreshJob = loaded.payload.refresh_job;
+      if (loaded.payload.availability === "refreshing" ||
+          (refreshJob && ["queued", "running"].includes(refreshJob.status))) {
+        if (displayAllowed || waitingForRecovery) {
+          displayAllowed = false;
+          waitingForRecovery = false;
           render();
-          return false;
         }
-        render();
-        let job = null;
-        try {
-          const response = await fetch(
-            `/api/v1/trading-workspace/opportunities/refresh/${encodeURIComponent(loaded.payload.job_id)}`,
-            { signal, cache: "no-store" }
-          );
-          if (response && response.ok) job = await response.json();
-        } catch (error) {
-          if (error && error.name === "AbortError") throw error;
-          // 任务查询失败不判终局：抛 pending 等下一轮重试。
-        }
+        await followPublication(loaded, {
+          ...urlState, pathname: window.location.pathname, instrument: effectiveInstrument,
+        }, AbortSignal.any([signal, referenceWatch.signal]));
         if (!gate.isCurrent(ticket)) return false;
-        if (job && job.status === "success" && job.snapshot_id) {
-          pollAttempts.delete(attemptKey);
-          // 成功立即绕过页面缓存重读并核新 snapshot（R2）。
-          // 必须用 effectiveInstrument（可能是后端按市场给的默认标的）：
-          // 用 urlState.instrument 会在未指定标的时传 null，后端回落到默认值，
-          // 与请求身份不一致 对应 下面的 identity_mismatch 把成功结果当成失败。
-          const fresh = await loadContractPayload({
-            apiUrl:
-              buildWorkspaceApiUrl({
-                pathname: window.location.pathname,
-                horizon: urlState.horizon,
-                instrument: effectiveInstrument,
-                product: urlState.product,
-              }) + `&t=${Date.now()}`,
-            signal,
-          });
-          if (!gate.isCurrent(ticket)) return false;
-          if (fresh && fresh.snapshot_id) {
-            fresh.context = loaded.payload.context;
-            fresh.context_error = loaded.payload.context_error;
-            fresh.references = loaded.payload.references;
-            fresh.reference_pending = loaded.payload.reference_pending;
-            loaded.payload = fresh;
-            loaded.degraded = false;
-            loaded.reason = null;
-          } else {
-            const pending = new Error("workspace refresh pending");
-            pending.code = "refresh_pending";
-            pending.jobId = loaded.payload.job_id;
-            throw pending;
-          }
-        } else if (job && (job.status === "failed" || job.status === "error")) {
-          pollAttempts.delete(attemptKey);
-          gate.fail(ticket, job.error_code || "refresh_failed");
-          render();
-          return false;
-        } else {
-          render();
-          const pending = new Error("workspace refresh pending");
-          pending.code = "refresh_pending";
-          pending.jobId = loaded.payload.job_id;
-          throw pending;
-        }
       }
       const mismatch = workspaceIdentityMismatch(loaded.payload, {
         market: urlState.market,
@@ -1185,38 +1499,25 @@ export async function renderPage({ commands } = {}) {
         // 与请求里的 null 被判为不一致，成功载荷被丢弃。
         instrument: effectiveInstrument,
       });
-      if (mismatch) {
-        gate.fail(ticket, "identity_mismatch");
-        render();
-        return false;
-      }
+      if (mismatch) throw workspaceFailure("identity_mismatch");
+      if (!publicationReady(loaded.payload)) throw workspaceFailure("publication_unavailable");
       if (!gate.succeed(ticket, loaded.payload)) return false;
+      displayAllowed = true;
+      waitingForRecovery = false;
+      cancelPublicationExpiry?.();
+      const deadline = publicationDeadline(loaded.payload.freshness);
+      cancelPublicationExpiry = deadline === null ? null : scheduleExpiry(new Date(deadline).toISOString(), () => {
+        if (destroyed || gate.state.payload !== loaded.payload) return;
+        displayAllowed = false;
+        render();
+        automaticRead?.readNow();
+      });
       degraded = loaded.degraded;
       degradeReason = loaded.reason;
-      // 2026-11-19（ACCEPTANCE §1）：把数据新鲜度同步给页脚，避免顶栏说
-      // 「行情已过期」而底栏说「数据正常」。载荷带 freshness.state 时以它为准；
-      // 归一化口径见 core/shellHealth.js 的 normalizePageDataState —— 工作区用
-      // fresh/stale/unknown 词汇，页脚只有 ok/degraded/stale 三态，直接透传会让
-      // "fresh" 落进清除分支，页面就绪而页脚报「数据状态未知」（2026-11-20 实测）。
-      // unknown 不等于正常，也不清空既有声明：交给请求结果判定。
-      declarePageDataState(
-        degraded
-          ? "degraded"
-          : loaded.payload && loaded.payload.freshness
-            ? loaded.payload.freshness.state
-            : "ok",
-      );
-      // 载荷与它自己的选择一起落到会话 LKG：后续渲染与离页重开都不需要
-      // 「此刻 URL 是什么」就能保持身份自洽（G-U02）。
-      const resolved = resolveWorkspaceSelection(loaded.payload, urlState);
-      sessionLastGood = {
-        payload: loaded.payload,
-        key: ticket.key,
-        // 与 begin() 的 meta 同形状（{ urlState }），预热后渲染口径完全一致。
-        meta: { urlState },
-        degraded: loaded.degraded,
-        degradeReason: loaded.reason,
-      };
+      declarePageDataState(null);
+      declarePageDataState("fresh");
+      const resolved = resolveWorkspaceSelection(loaded.payload, { ...urlState, choiceKey });
+      if (choiceKey !== resolved.activeRow?.choiceKey) choiceKey = null;
       // 首次拿到数据后把默认选择写回 URL（replace，不制造历史项），刷新即可恢复。
       applyUrlState(
         {
@@ -1227,25 +1528,12 @@ export async function renderPage({ commands } = {}) {
         { replace: true },
       );
       if (destroyed) return false;
-      render();
-      const refreshJob = loaded.payload.refresh_job;
-      // 只有**主发布**未完成才让 automaticRead 快进重试：它决定机会与关键位是否
-      // 已换代。附属证据（技术指标 / 结构 bundle）的预热任务不影响主载荷可用性，
-      // 缺数据时证据区已如实显示「更新中 · 上次分析」并用 stale 呈现。
-      // 此前把 reference_pending 也算进来，于是一个长期 queued 的预计算任务会把
-      // 整页钉在 retryMs 节拍上：实测每 ~12s 整体重渲染一次，主图被反复销毁重建，
-      // 首次点击缩放与十字光标随之丢失。附属证据交给常规 5 分钟节拍追平即可。
-      if (refreshJob && ["queued", "running"].includes(refreshJob.status)) {
-        const pending = new Error("workspace refresh pending");
-        pending.code = "refresh_pending";
-        pending.jobId = refreshJob?.job_id || null;
-        throw pending;
-      }
+      // 只有已确认的标的与周期可恢复计划。首次冷读收到回执时，等真实载荷再恢复。
+      showOpportunity(resolved, quiet);
       return true;
     } catch (error) {
       if (destroyed) return false;
-      const aborted =
-        signal.aborted || (error && (error.name === "AbortError" || error.name === "TimeoutError"));
+      const aborted = signal.aborted;
       if (aborted) {
         // 外signal 取消（隐藏页暂停/宿主中断）不是失败：只结束本次取数，
         // 并复位 inflight，否则后台节拍会被 isBusy() 永久抑制。
@@ -1255,24 +1543,17 @@ export async function renderPage({ commands } = {}) {
       }
       // 迟到的失败同样不得改写当前状态（用户已经切到别的选择）。
       if (!gate.isCurrent(ticket)) return false;
-      // R2：refresh_pending 不是失败——交出本次取数交 automaticRead 按 retryMs
-      // 重试，不记 fail（否则 gate.failure 会把刷新回执渲染成错误）。
-      //
-      // 必须先把本次票据 cancel 掉：refresh_pending 不是终态，但本次请求已经结束。
-      // 若留着 inflight=true，automaticRead 的 isBusy() 会永久为真，之后每一拍都
-      // 直接被跳过 —— 页面就永远停在「数据准备中」（2026-11-18 实测的卡死根因）。
-      // cancel() 只复位 inflight、不写 failure，正好符合「本次未完成、稍后重试」。
-      if (error && error.code === "refresh_pending") {
-        gate.cancel(ticket);
-        render();
-        throw error;
-      }
+      displayAllowed = false;
+      waitingForRecovery = true;
+      cancelPublicationExpiry?.();
+      referenceWatch?.abort();
       // 真实失败：页脚必须降级。本页取数走原生 fetch（需要读非 2xx 的
       // detail.code），不经过 core/api.js 的 dataQualityTracker，所以这里显式
       // 声明是页脚唯一的失败证据；否则同一会话早先成功过就永远显示「数据正常」。
       declarePageDataState("degraded");
       gate.fail(ticket, error && error.code ? error.code : "unknown");
       render();
+      if (!quiet) automaticRead?.readNow();
       return false;
     }
   };
@@ -1306,8 +1587,7 @@ export async function renderPage({ commands } = {}) {
   const selectionForPlan = () => {
     const state = gate.state;
     if (!state.hasPayload) return null;
-    const shownUrlState =
-      state.payloadMeta && state.payloadMeta.urlState ? state.payloadMeta.urlState : readUrlState();
+    const shownUrlState = displayedState(state, readUrlState());
     const base = resolveWorkspaceSelection(state.payload, shownUrlState);
     if (!savedPlans.length) return withPlanUi(base);
     const overlay = withOverlayPlans(
@@ -1359,6 +1639,22 @@ export async function renderPage({ commands } = {}) {
         judgmentUi.payload = null;
         judgmentUi.error = { code: described.code, text: described.text };
         judgmentUi.stage = described.empty ? "empty" : "error";
+        render();
+        return;
+      }
+      const echo = result.payload;
+      if (echo && ((echo.opportunity_id != null && echo.opportunity_id !== context.opportunityId) ||
+          (echo.instrument_id != null && echo.instrument_id !== context.instrumentId) ||
+          (echo.horizon != null && echo.horizon !== context.horizon))) {
+        judgmentUi.error = { code: "identity_mismatch", text: "信号记录与当前机会不匹配，请重新读取。" };
+        judgmentUi.stage = "error";
+        render();
+        return;
+      }
+      const latest = echo?.judgments?.[0];
+      if (context.publication && latest?.snapshot_id && latest.snapshot_id !== context.publication) {
+        judgmentUi.error = { code: "publication_mismatch", text: "判断与当前发布版本不同。请刷新工作区，或从历史判断与追踪选择对应版本。" };
+        judgmentUi.stage = "error";
         render();
         return;
       }
@@ -1458,9 +1754,13 @@ export async function renderPage({ commands } = {}) {
       ? await readBackPlan(planId, signal)
       : { ok: false, error: describePlanError({ code: "plan_not_found" }) };
     if (!isLivePlanOperation(signal)) return;
-    if (!readBack.ok) {
+    if (!readBack.ok || readBack.plan.instrument_id !== context.instrumentId ||
+        readBack.plan.opportunity_id !== context.opportunityId ||
+        (readBack.plan.snapshot_id && readBack.plan.snapshot_id !== context.snapshotId) ||
+        (readBack.plan.horizon && readBack.plan.horizon !== context.horizon) ||
+        (readBack.plan.market && readBack.plan.market !== context.market)) {
       planUi.stage = "preview";
-      planUi.notice = readBack.error.text;
+      planUi.notice = readBack.error?.text || "计划身份与提交内容不符，请重新读取。";
       planUi.noticeTone = "danger";
       render();
       return;
@@ -1475,18 +1775,42 @@ export async function renderPage({ commands } = {}) {
     planUi.noticeTone = "info";
     planUi.stage = "saved";
     rememberSavedPlan(readBack.plan);
+    void history.refresh();
     render();
   };
 
-  const runPlanReserve = async () => {
-    if (destroyed || !planUi.saved || !planUi.saved.plan_id) return;
+  // 写入回执不代替读回。无法确认新状态时停止沿用旧按钮，避免重复操作。
+  const readAfterBudgetAction = async (plan, payload, signal, historical = false) => {
+    const next = payload.plan_id && payload.plan_id !== plan.plan_id
+      ? null : await readBackPlan(plan.plan_id, signal);
+    if (!isLivePlanOperation(signal)) return false;
+    reservations = reservations.filter((item) => item.plan_id !== plan.plan_id);
+    const expected = plan.status === "reserved" ? "released" : "reserved";
+    if (!next?.ok || !matchesPlanScope(next.plan, selectionForPlan()) ||
+        next.plan.snapshot_id !== plan.snapshot_id || next.plan.status !== expected) {
+      savedPlans = savedPlans.filter((item) => item.plan_id !== plan.plan_id);
+      planUi.saved = null;
+      planUi.notice = "预算操作已返回，但计划状态未能核实，请重新读取。";
+      planUi.noticeTone = "danger";
+      planUi.stage = "idle";
+      render();
+      return false;
+    }
+    if (!historical) rememberSavedPlan(next.plan);
+    void history.refresh();
+    if (payload.budget_after) planUi.budget = payload.budget_after;
+    planUi.budgetVersion = budgetVersionOf(payload) || planUi.budgetVersion;
+    return true;
+  };
+
+  const runPlanReserve = async (plan) => {
     const signal = beginPlanOperation();
     planUi.stage = "reserving";
     planUi.notice = "正在预留研究预算…";
     planUi.noticeTone = "info";
     render();
     const result = await planRequest(
-      `/${encodeURIComponent(String(planUi.saved.plan_id))}/reserve`,
+      `/${encodeURIComponent(String(plan.plan_id))}/reserve`,
       { method: "POST", body: planUi.budgetVersion ? { expected_budget_version: planUi.budgetVersion } : {}, signal },
     );
     if (!isLivePlanOperation(signal)) return;
@@ -1494,8 +1818,13 @@ export async function renderPage({ commands } = {}) {
       const described = describePlanError(result);
       const extra = described.extra && typeof described.extra === "object" ? described.extra : {};
       let text = described.text;
-      if (described.code === "plan_budget_exhausted" && extra.available_risk) {
-        text = `${described.text} 当前可用风险额 ${extra.available_risk}，本次请求 ${extra.requested_risk || ""}。`;
+      if (described.code === "plan_budget_exhausted" && extra.available_risk != null && extra.available_margin != null) {
+        text = `${described.text} 当前可用风险额 ${extra.available_risk}，本次请求 ${extra.requested_risk}。可用保证金 ${extra.available_margin}，本次请求 ${extra.requested_margin}。`;
+        if (extra.blocked_reasons?.includes("existing_reservations_exceed_budget")) {
+          text += "已有预留超过当前声明，请先核对占用。仍可按原额释放。";
+        }
+      } else if (["plan_current_validity_unverified", "plan_opportunity_terminal", "plan_scope_mismatch", "plan_opportunity_not_published"].includes(described.code)) {
+        text = `${described.text} 草稿已保留，未新增预留。`;
       }
       planUi.notice = text;
       planUi.noticeTone = "danger";
@@ -1505,31 +1834,37 @@ export async function renderPage({ commands } = {}) {
       return;
     }
     const payload = result.payload || {};
-    if (payload.budget_after) planUi.budget = payload.budget_after;
-    planUi.budgetVersion = budgetVersionOf(payload) || planUi.budgetVersion;
-    const next = await readBackPlan(String(payload.plan_id || planUi.saved.plan_id), signal);
-    if (!isLivePlanOperation(signal)) return;
-    if (next.ok) {
-      planUi.saved = next.plan;
-      rememberSavedPlan(next.plan);
-    }
+    if (!await readAfterBudgetAction(plan, payload, signal)) return;
     planUi.notice = payload.replayed
       ? "该计划此前已预留：已按原预留事实重放，未重复占用预算。"
-      : "已预留研究预算，预算占用见下方 budget_after。";
+      : "已预留研究预算，可核对下方预算明细。";
     planUi.noticeTone = "info";
     planUi.stage = "saved";
     render();
   };
 
-  const runPlanRelease = async () => {
-    if (destroyed || !planUi.saved || !planUi.saved.plan_id) return;
+  const runPlanRelease = async (plan, historical = false) => {
     const signal = beginPlanOperation();
     planUi.stage = "releasing";
     planUi.notice = "正在释放预留…";
     planUi.noticeTone = "info";
     render();
+    if (historical) {
+      // 旧版只有摘要。释放前重新核对状态与绑定快照，不改当前主计划。
+      const detail = await readBackPlan(plan.plan_id, signal);
+      if (!isLivePlanOperation(signal)) return;
+      if (!matchesPlanScope(detail.plan, selectionForPlan()) ||
+          detail.plan.snapshot_id !== plan.snapshot_id || detail.plan.status !== "reserved") {
+        reservations = reservations.filter((item) => item.plan_id !== plan.plan_id);
+        planUi.stage = "idle";
+        planUi.notice = "旧版预留状态未能核实，未提交释放。请重新读取。";
+        planUi.noticeTone = "danger";
+        render();
+        return;
+      }
+    }
     const result = await planRequest(
-      `/${encodeURIComponent(String(planUi.saved.plan_id))}/release`,
+      `/${encodeURIComponent(String(plan.plan_id))}/release`,
       { method: "POST", body: {}, signal },
     );
     if (!isLivePlanOperation(signal)) return;
@@ -1542,17 +1877,10 @@ export async function renderPage({ commands } = {}) {
       return;
     }
     const payload = result.payload || {};
-    if (payload.budget_after) planUi.budget = payload.budget_after;
-    planUi.budgetVersion = budgetVersionOf(payload) || planUi.budgetVersion;
-    const next = await readBackPlan(String(payload.plan_id || planUi.saved.plan_id), signal);
-    if (!isLivePlanOperation(signal)) return;
-    if (next.ok) {
-      planUi.saved = next.plan;
-      rememberSavedPlan(next.plan);
-    }
+    if (!await readAfterBudgetAction(plan, payload, signal, historical)) return;
     planUi.notice = payload.replayed
       ? "该计划此前已释放：已重放原释放事实，未重复退还。"
-      : "已释放预留，预算已按原预留额精确退回（见 budget_after）。";
+      : "已释放预留，预算已按原预留额退回。";
     planUi.noticeTone = "info";
     planUi.stage = "saved";
     render();
@@ -1601,21 +1929,41 @@ export async function renderPage({ commands } = {}) {
     budgetFormOpen = false;
     budgetDraft = "";
     planUi.errors = [];
-    planUi.notice = "研究预算已声明：现在可以预留。总额变化不会改写已发生的预留事实。";
-    planUi.noticeTone = "info";
+    const deficit = [planUi.budget?.available_risk, planUi.budget?.available_margin]
+      .some(value => /^-.*[1-9]/.test(String(value)));
+    planUi.notice = deficit
+      ? "已有预留超过当前声明，请先核对占用。仍可按原额释放。"
+      : "研究预算已更新，已有预留和释放记录保持不变。";
+    planUi.noticeTone = deficit ? "danger" : "info";
     planUi.stage = planUi.saved ? "saved" : "preview";
     render();
   };
 
-  const runPlanAction = (action) => {
+  const runPlanAction = (action, previousId) => {
+    if (history.isWriting()) return;
+    const current = selectionForPlan();
+    const context = planContextFor(current);
+    if (!context || context.opportunityId !== restoredOpportunity || scopeKey(context) !== restoredScope ||
+        scopeKey(planScopeFor(readUrlState())) !== restoredScope ||
+        ["saving", "reserving", "releasing"].includes(planUi.stage)) return;
+    const plan = planUi.saved;
+    if (action === "release-previous") {
+      const previous = current.planUi.otherReservations.find((item) => item.plan_id === previousId);
+      if (previous?.status === "reserved" && previous.snapshot_id) void runPlanRelease(previous, true);
+      return;
+    }
+    if (action === "release") {
+      if (matchesPlanScope(plan, current) && plan.status === "reserved") void runPlanRelease(plan);
+      return;
+    }
+    if (!describePlanEligibility(current).eligible) return;
     if (action === "preview") {
       runPlanPreview();
     } else if (action === "save") {
       void runPlanSave();
     } else if (action === "reserve") {
-      void runPlanReserve();
-    } else if (action === "release") {
-      void runPlanRelease();
+      if (matchesPlanScope(plan, current) && plan.status === "draft" &&
+          plan.snapshot_id === context.snapshotId) void runPlanReserve(plan);
     } else if (action === "budget") {
       budgetFormOpen = true;
       render();
@@ -1658,6 +2006,17 @@ export async function renderPage({ commands } = {}) {
     const target = event.target;
     if (!(target instanceof Element)) return;
     // J1 信号记录：先处理，它是页面局部只读操作，不触发工作区重读。
+    const toggle = target.closest("[data-ws-judgment-toggle]");
+    if (toggle) {
+      const body = document.getElementById(toggle.getAttribute("aria-controls"));
+      if (body) {
+        judgmentUi.collapsed = !body.hidden;
+        body.hidden = judgmentUi.collapsed;
+        toggle.setAttribute("aria-expanded", String(!body.hidden));
+        toggle.textContent = body.hidden ? "展开" : "收起";
+      }
+      return;
+    }
     const judgmentAction = target.closest("[data-ws-judgment-action]");
     if (judgmentAction) {
       if (judgmentAction.getAttribute("data-ws-judgment-action") === "load") {
@@ -1668,14 +2027,14 @@ export async function renderPage({ commands } = {}) {
     // U2 计划动作优先：它们是页面局部操作，不触发重新取数。
     const planAction = target.closest("[data-ws-plan-action]");
     if (planAction) {
-      runPlanAction(planAction.getAttribute("data-ws-plan-action"));
+      runPlanAction(planAction.getAttribute("data-ws-plan-action"), planAction.dataset.wsPreviousId);
       return;
     }
     const button = target.closest(
       "[data-ws-horizon], [data-ws-instrument], [data-ws-opportunity], [data-ws-retry]",
     );
     if (!button) return;
-    focusSelector = selectorForButton(button);
+    if (!button.hasAttribute("data-ws-opportunity")) focusSelector = selectorForButton(button);
     if (button.hasAttribute("data-ws-retry")) {
       void load();
       return;
@@ -1685,28 +2044,14 @@ export async function renderPage({ commands } = {}) {
       urlState.instrument = button.getAttribute("data-ws-instrument");
       urlState.product = button.getAttribute("data-ws-product") || urlState.product;
     } else if (button.hasAttribute("data-ws-opportunity")) {
-      const opportunityId = button.getAttribute("data-ws-opportunity");
-      const current = gate.state.payload;
-      const row = (current ? resolveWorkspaceSelection(current, readUrlState()).opportunityRows : []).find(
-        (item) => item.opportunity && item.opportunity.opportunity_id === opportunityId,
-      );
-      if (row) {
-        urlState.horizon = row.opportunity.primary_horizon || urlState.horizon;
-        if (row.instrumentId) {
-          // 执行产品身份以登记为准（G-D01）：计划只带执行标的，产品沿用该标的身份。
-          urlState.instrument = row.instrumentId;
-          const matched = (current.instruments || []).find(
-            (item) => item.instrument_id === row.instrumentId,
-          );
-          if (matched) urlState.product = matched.product;
-        }
-      }
+      chooseOpportunity(button);
+      return;
     } else if (button.hasAttribute("data-ws-horizon")) {
       urlState.horizon = button.getAttribute("data-ws-horizon");
     }
     // 级别回落说明只在解析阶段产生一次，重选后按新状态重新解析。
     applyUrlState(urlState, { replace: false });
-    // 不在这里同步重渲染：load() 立即渲染旧载荷 + 刷新标注，避免一次
+    // 不在这里同步重渲染：load() 立即切换到新选择的骨架，避免一次
     // 「新选择 × 旧载荷」的错误配对闪屏（G-U02）。
     void load();
   };
@@ -1719,6 +2064,9 @@ export async function renderPage({ commands } = {}) {
 
   const teardown = () => {
     if (destroyed) return;
+    referenceWatch?.abort();
+    cancelVixExpiry?.();
+    vixController?.abort();
     destroyed = true;
     // 0) 清除本页对页脚数据状态的声明：陈旧与否属于本页的载荷，离页后
     // 不应继续影响其他页面的页脚。
@@ -1731,8 +2079,12 @@ export async function renderPage({ commands } = {}) {
     // 1) 中断在途请求并丢弃迟到响应（gate.abort 递增 token）。
     evidenceHandle?.destroy();
     evidenceHandle = null;
+    judgmentsArchive.destroy();
+    history.destroy();
+    cancelPublicationExpiry?.();
     gate.destroy();
     // 1b) 中断计划动作的在途请求（保存/预留/释放）：离页后不得再改状态。
+    plansListInFlight?.abort();
     if (planAbort) {
       planAbort.abort();
       planAbort = null;
@@ -1774,27 +2126,13 @@ export async function renderPage({ commands } = {}) {
   }) || null;
 
   return {
+    // The stable shell and teardown exist before data arrives. Let navigation
+    // unmount this controller immediately while load() follows its own gate.
+    backgroundMount: true,
     mount: async () => {
-      // 2026-11-18：首次 mount 的 refresh_pending 不能上抛成致命页。
-      // 冷缺失时后端返回刷新任务回执，load() 会抛 refresh_pending 交重试；
-      // 但 mount 里这个异常会一路冒到 main.js 的 renderFatalPageError，
-      // 让「数据正在准备」变成整页「页面渲染失败」。首次 mount 只要求
-      // 「已渲染出四区骨架」：pending 记作本轮未完成，由下面的跟进逻辑推进。
-      let pending = false;
-      try {
-        await load();
-      } catch (error) {
-        if (!error || error.code !== "refresh_pending") throw error;
-        pending = true;
-      }
-      if (destroyed) return;
-      // 首屏必须主动跟进已排队的刷新任务：冷启动的发布任务通常几十秒完成，
-      // 若只靠 5 分钟后台节拍，用户会在这段时间一直看到「数据准备中」。
-      // 这里在页面可见时按 retryMs 节拍快进，直到拿到首个载荷或任务终态失败；
-      // 拿不到就交回后台节拍，不快进无限重试。
-      // 后台只读重读：发布快照按 K 线收盘更新，5 分钟节拍；隐藏页自动暂停。
-      // R2：刷新任务回执抛 refresh_pending，automaticRead 按 retryMs 重试
-      // （页面不自建 timer，G-U04）。
+      // Install before the first await so restoring a hidden tab resumes a
+      // cancelled cold publication immediately, even during initial mount.
+      // Both cold and replacement jobs are followed in place.
       automaticRead = mountAutomaticRead(
         // 后台节拍与首屏快进读都走静默路径：已展示内容不该因为一次后台重读
         // 而插入/撤掉横幅并重排（见 resolveWorkspacePhase 的 quiet 说明）。
@@ -1807,21 +2145,7 @@ export async function renderPage({ commands } = {}) {
           onError: () => {},
         },
       );
-      // 2026-11-18（E1 冷启动实测）：上面的「按 retryMs 快进」此前只有注释没有实现。
-      // mountAutomaticRead 首次调度用的是 intervalMs（5 分钟），于是冷缺失（首屏
-      // 拿到刷新任务回执、任务已排队）的页面会整整 5 分钟停在「数据准备中」——
-      // 实测 60s 仍未离开 loading，而后台发布任务 13ms 就已完成。
-      // 首屏已知有待跟进的任务（pending）时立刻按 retryMs 节拍起跑：
-      // readNow() 归零本次调度（schedule(0)），之后失败按 retryMs 指数退避到
-      // maxRetryMs，成功则回到 intervalMs 的后台节拍。
-      if (pending) automaticRead.readNow();
-      // 重载回填：按 scope 查计划列表再逐个只读 GET。失败静默（不编造计划），
-      // 用独立 controller 以便离页时中断；不参与 automaticRead 的节拍。
-      // 2026-11-19：不再依赖本会话 sessionStorage 缓存，换标签页也能看到已有计划。
-      if (savedPlans.length === 0) {
-        const restoreSignal = beginPlanOperation();
-        void restoreSavedPlans(restoreSignal).catch(() => {});
-      }
+      await load();
     },
     unmount: async () => {
       teardown();
@@ -1829,6 +2153,7 @@ export async function renderPage({ commands } = {}) {
     /** 与 unmount 等价的显式销毁入口（离页/宿主回收时调用）。 */
     destroy: teardown,
     pause: async () => {
+      referenceWatch?.abort();
       automaticRead?.pause();
     },
     resume: async () => {

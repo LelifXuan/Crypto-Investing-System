@@ -1,3 +1,4 @@
+import { researchProfile } from "./model.js";
 import { drawDivergenceAnchors } from "./divergence_chart.js";
 import { drawParticipationAnchors } from "./participation_chart.js";
 import { createPriceAxis, layoutPriceLabels } from "./chart_scale.js";
@@ -42,14 +43,13 @@ export function drawResearchChart(canvas, chart, { divergence = null, participat
   const ink = color("--text-secondary", "#5f5968"), border = color("--border", "#d5dae2");
   const priceInk = color("--ink", "#252331");
   const points = chart.points, legacy = chart.technical?.systems?.formula_version === "ema-vegas-confirmation-v1";
-  const primary = legacy ? [30,60,120] : [30,60,90];
+  const primary = researchProfile(chart.technical?.systems)?.periods || [];
   const periods = vegas ? [...primary,...(legacy ? [] : [12]),144,169,576,676] : primary;
   const palette = {
     12: color("--research-ema-12", "#e99696"),
-    30: color("--research-ema-30", "#d9534f"),
-    60: color("--research-ema-60", "#d3aa18"),
-    90: color("--research-ema-90", "#3979d6"),
-    120: color("--research-ema-90", "#3979d6"),
+    [primary[0]]: color("--research-ema-fast", "#d9534f"),
+    [primary[1]]: color("--research-ema-mid", "#d3aa18"),
+    [primary[2]]: color("--research-ema-slow", "#3979d6"),
     144: "#977a9f", 169: "#977a9f", 576: "#708397", 676: "#708397",
   };
   const left = 10, right = width < 700 ? 108 : 184, top = 20, bottom = height - 100;

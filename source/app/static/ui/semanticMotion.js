@@ -1,5 +1,13 @@
-const VALUE_CLASS = "is-semantic-value-change";
-const STATE_CLASS = "is-semantic-state-change";
+const valuePulse = {
+  className: "is-semantic-value-change",
+  animationName: "semanticValueChange",
+  active: new WeakMap(),
+};
+const statePulse = {
+  className: "is-semantic-state-change",
+  animationName: "semanticStateChange",
+  active: new WeakMap(),
+};
 
 function normalized(value) {
   if (value === null || value === undefined) return "";
@@ -11,10 +19,10 @@ function reducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
 
-function pulse(element, className, signal, duration = 180) {
+function pulse(element, { className, animationName, active }, signal) {
   if (!element) return false;
   if (signal?.aborted) return false;
-  element.classList.remove(className);
+  active.get(element)?.();
   if (reducedMotion()) {
     element.dataset.semanticChanged = "true";
     queueMicrotask(() => delete element.dataset.semanticChanged);
@@ -22,27 +30,32 @@ function pulse(element, className, signal, duration = 180) {
   }
   void element.offsetWidth;
   element.classList.add(className);
-  const onAbort = () => {
-    window.clearTimeout(timer);
-    cleanup();
-  };
+  const animation = element.getAnimations().find((item) => item.animationName === animationName);
   const cleanup = () => {
+    // A cancelled animation can settle after its replacement has started.
+    if (active.get(element) !== cleanup) return;
+    active.delete(element);
     element.classList.remove(className);
-    signal?.removeEventListener("abort", onAbort);
+    signal?.removeEventListener("abort", cleanup);
   };
-  const timer = window.setTimeout(cleanup, duration);
-  signal?.addEventListener("abort", onAbort, { once: true });
+  active.set(element, cleanup);
+  if (animation) {
+    signal?.addEventListener("abort", cleanup, { once: true });
+    animation.finished.then(cleanup, cleanup);
+  } else {
+    cleanup();
+  }
   return true;
 }
 
 export function animateValueChange(element, previous, next, { signal } = {}) {
   if (normalized(previous) === normalized(next)) return false;
-  return pulse(element, VALUE_CLASS, signal);
+  return pulse(element, valuePulse, signal);
 }
 
 export function animateStateChange(element, previous, next, { signal } = {}) {
   if (normalized(previous) === normalized(next)) return false;
-  return pulse(element, STATE_CLASS, signal);
+  return pulse(element, statePulse, signal);
 }
 
 export function clearRelated(root = document) {

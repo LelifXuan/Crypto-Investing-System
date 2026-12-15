@@ -1,6 +1,6 @@
 // Finite primary-system context. Different speeds are observed states, never
 // missing evidence. Technical features share a price family, not extra votes.
-import { priceView, systemsLabel } from "./model.js";
+import { priceView, researchProfile, systemsLabel } from "./model.js";
 
 export const PRIMARY_CONTEXT_VERSION = "research-primary-context-v1";
 const side = (value) => ({ bullish_alignment: "up", bearish_alignment: "down", mixed: "mixed" })[value] || "unknown";
@@ -18,7 +18,7 @@ const trendCases = {
 };
 
 export function classifyPrimarySystems(system) {
-  const current = system?.formula_version === "ema-vegas-arrangement-v3"
+  const current = researchProfile(system)?.arrangement
     && system.confirmation_basis === "period_complete_arrangement" && system.history_contiguous === true;
   const ema = current && system.ema_maturity === "ready" ? side(system.ema_direction) : "unknown";
   const vegas = current && system.vegas_maturity === "ready" ? side(system.vegas_direction) : "unknown";
@@ -30,9 +30,9 @@ export function classifyPrimarySystems(system) {
 }
 
 export function primarySystemsLabel(view) {
-  if (view?.trend_systems?.formula_version !== "ema-vegas-arrangement-v3") return systemsLabel(view);
+  if (!researchProfile(view?.trend_systems)?.arrangement) return systemsLabel(view);
   const c = classifyPrimarySystems(view.trend_systems);
-  return `EMA30/60/90 ${name(c.ema)} · VEGAS（EMA12判定）${c.vegas === "mixed" ? "通道纠缠 / 过渡" : name(c.vegas)}${c.filter === "no_short" ? " · 不看空" : c.filter === "no_long" ? " · 不看多" : " · 延续与反转分别核验"}`;
+  return `EMA${researchProfile(view.trend_systems).periods.join("/")} ${name(c.ema)} · VEGAS（EMA12判定）${c.vegas === "mixed" ? "通道纠缠 / 过渡" : name(c.vegas)}${c.filter === "no_short" ? " · 不看空" : c.filter === "no_long" ? " · 不看多" : " · 延续与反转分别核验"}`;
 }
 
 function technicalContext(groups, direction) {

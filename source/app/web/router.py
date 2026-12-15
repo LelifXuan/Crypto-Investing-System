@@ -32,6 +32,10 @@ PAGE_TITLES = {
     "monitoring-overview": "监控总览",
     "market-structure": "形态结构",
     "market-analysis": "技术指标",
+    "stock-analysis": "美股 · 技术指标",
+    "stock-structure": "美股 · 形态结构",
+    "traditional-analysis": "指数与黄金 · 技术指标",
+    "traditional-structure": "指数与黄金 · 形态结构",
     "knowledge-base": "知识百科",
     "ashare-etf": "A股ETF",
     "btc-derivatives": "BTC 衍生品市场",
@@ -70,6 +74,17 @@ def render_page(request: Request, title: str, page_id: str):
     )
 
 
+def _legacy_reference_page(request: Request, kind: str):
+    # Previous workspaces linked both OKX products to the Crypto reference
+    # URLs. Preserve instrument, timeframe and inspection state on old links.
+    instrument = request.query_params.get("instrument")
+    if instrument in {"xqqq-usdt", "xaut-usdt"}:
+        path = "indicators" if kind == "analysis" else "structure"
+        return RedirectResponse(url=f"/traditional/{path}?{request.url.query}", status_code=307)
+    page_id = f"market-{kind}"
+    return render_page(request, PAGE_TITLES[page_id], page_id)
+
+
 @web_router.get("/macro-calendar-page")
 async def macro_calendar_page(request: Request):
     # P10 退役：宏观日历并入 /context 时间线。旧链接显式重定向，不渲染旧页。
@@ -102,12 +117,32 @@ async def dashboard_page(request: Request):
 
 @web_router.get("/structure-page")
 async def structure_page(request: Request):
-    return render_page(request, PAGE_TITLES["market-structure"], "market-structure")
+    return _legacy_reference_page(request, "structure")
 
 
 @web_router.get("/indicators-page")
 async def indicators_page(request: Request):
-    return render_page(request, PAGE_TITLES["market-analysis"], "market-analysis")
+    return _legacy_reference_page(request, "analysis")
+
+
+@web_router.get("/stocks/indicators")
+async def stock_indicators_page(request: Request):
+    return render_page(request, PAGE_TITLES["stock-analysis"], "stock-analysis")
+
+
+@web_router.get("/stocks/structure")
+async def stock_structure_page(request: Request):
+    return render_page(request, PAGE_TITLES["stock-structure"], "stock-structure")
+
+
+@web_router.get("/traditional/indicators")
+async def traditional_indicators_page(request: Request):
+    return render_page(request, PAGE_TITLES["traditional-analysis"], "traditional-analysis")
+
+
+@web_router.get("/traditional/structure")
+async def traditional_structure_page(request: Request):
+    return render_page(request, PAGE_TITLES["traditional-structure"], "traditional-structure")
 
 
 @web_router.get("/alerts-page")
@@ -167,7 +202,7 @@ async def crypto_workspace_page(request: Request):
 
 @web_router.get("/traditional")
 async def traditional_workspace_page(request: Request):
-    return render_page(request, "大宗与美股", "trading-workspace-traditional")
+    return render_page(request, "指数与黄金", "trading-workspace-traditional")
 
 
 # P06：环境与事件合并页（监控总览/宏观日历/市场事件引用相关摘要，工作区引用）。

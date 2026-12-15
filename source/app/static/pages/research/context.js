@@ -1,5 +1,5 @@
 import { priceView } from "./model.js";
-import { researchReading } from "./reading_v27.js";
+import { researchReading } from "./reading_v28.js";
 import { matchesParticipationTrace } from "./participation_reads.js";
 
 const errors = {

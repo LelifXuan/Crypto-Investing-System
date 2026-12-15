@@ -5,11 +5,11 @@ import { readingReasonsHTML, horizonReadingHTML, readingText } from "./reading_p
 import { escapeHtml as escapeText } from "../../core/dom.js";
 import { renderDisclosureToggle } from "../../ui/disclosure.js";
 import { coverageRows, marketContext } from "./context.js";
-import { researchReading } from "./reading_v27.js";
+import { researchReading } from "./reading_v28.js";
 import { macroOverviewText } from "./fomc_presentation.js";
 import { classifyPrimarySystems } from "./primary_context.js";
 import { withdrawalETH } from "./observations.js";
-import { ASSETS, PHASES, compact, number, priceView, stale, trendLabel, directionLabel, utc } from "./model.js";
+import { ASSETS, PHASES, researchProfile, compact, number, priceView, stale, trendLabel, directionLabel, utc } from "./model.js";
 
 const e = (value) => escapeText(readingText(value));
 
@@ -35,7 +35,7 @@ export function matrixHTML(state) {
     const day = priceView(state,asset,"1d"), four = priceView(state,asset,"4h");
     const label = (view)=>{
       const system=view?.trend_systems;if (!system) return trendLabel(view);
-      const current=system.formula_version === "ema-vegas-arrangement-v3";
+      const current=researchProfile(system)?.arrangement;
       const context=classifyPrimarySystems(system);
       const direction=current ? context.known ? context.title : `EMA ${{up:"多头排列",down:"空头排列",mixed:"纠缠",unknown:"—"}[context.ema]}，VEGAS ${{up:"多头排列",down:"空头排列",mixed:"纠缠",unknown:"—"}[context.vegas]}` : directionLabel(system.combined_direction);
       // 2026-11-11：审查曾把「VEGAS — · VEGAS周期不足」记为 P2-1 措辞重复，
@@ -83,9 +83,12 @@ function scheduleTableHTML(state) {
 
 export function priceHTML(state) {
   const view = priceView(state), snapshot = view?.snapshot, analysis = snapshot?.analysis;
-  const legacy = analysis?.formula_version === "crypto-price-v1";
-  return `<header class="research-chart-head"><h2>${state.asset} · ${state.timeframe === "4h" ? "4H" : "日线"}</h2><div class="research-segment" role="group" aria-label="研究周期"><button type="button" data-timeframe="1d" aria-pressed="${state.timeframe === "1d"}">日线</button><button type="button" data-timeframe="4h" aria-pressed="${state.timeframe === "4h"}">4H</button></div><div class="research-chart-range" role="group" aria-label="图表显示根数">${[60,120,240,480].map((n)=>`<button type="button" data-chart-limit="${n}" aria-pressed="${(state.chartLimit || 120) === n}">${n} 根</button>`).join("")}</div><div class="research-chart-display" role="group" aria-label="价格坐标" title="只改变坐标显示，斐波那契锚点和价位保持不变"><button type="button" data-chart-scale="linear" aria-pressed="${state.chartScale !== "log"}">线性</button><button type="button" data-chart-scale="log" aria-pressed="${state.chartScale === "log"}">对数</button></div><div class="research-chart-display" role="group" aria-label="纵轴范围"><button type="button" data-chart-range="price" aria-pressed="${state.chartRange !== "indicators"}">价格聚焦</button><button type="button" data-chart-range="indicators" aria-pressed="${state.chartRange === "indicators"}">全部指标</button></div><div class="research-chart-legend"><span data-ema="30">EMA30</span><span data-ema="60">EMA60</span><span data-ema="${legacy ? 120 : 90}">EMA${legacy ? 120 : 90}</span>${legacy ? "" : '<span data-ema="12">EMA12 判定线</span>'}<span data-tunnel="fast">VEGAS 144/169</span><span data-tunnel="slow">VEGAS 576/676</span></div></header>
-    <div class="research-source-line">OKX · ${state.product} · UTC · USDT${stale(view) ? ` <span class="research-availability-note">${e(FRESHNESS_STATUS_TEXT.expired)}，待更新</span>` : ""}<span id="research-chart-scale-note" class="research-chart-scale-note" role="status"></span>${analysis ? ` <span>最新收盘 ${e(utc(analysis.event_time_ms))}</span>` : ""}</div>
+  const system = state.chart?.technical?.systems || view?.trend_systems;
+  const profile = researchProfile(system);
+  const primary = profile?.periods || [];
+  const legacy = profile?.price === "crypto-price-v1";
+  return `<header class="research-chart-head"><h2>${state.asset} · ${state.timeframe === "4h" ? "4H" : "日线"}</h2><div class="research-segment" role="group" aria-label="研究周期"><button type="button" data-timeframe="1d" aria-pressed="${state.timeframe === "1d"}">日线</button><button type="button" data-timeframe="4h" aria-pressed="${state.timeframe === "4h"}">4H</button></div><div class="research-chart-range" role="group" aria-label="图表显示根数">${[60,120,240,480].map((n)=>`<button type="button" data-chart-limit="${n}" aria-pressed="${(state.chartLimit || 120) === n}">${n} 根</button>`).join("")}</div><div class="research-chart-display" role="group" aria-label="价格坐标" title="只改变坐标显示，斐波那契锚点和价位保持不变"><button type="button" data-chart-scale="linear" aria-pressed="${state.chartScale !== "log"}">线性</button><button type="button" data-chart-scale="log" aria-pressed="${state.chartScale === "log"}">对数</button></div><div class="research-chart-display" role="group" aria-label="纵轴范围"><button type="button" data-chart-range="price" aria-pressed="${state.chartRange !== "indicators"}">价格聚焦</button><button type="button" data-chart-range="indicators" aria-pressed="${state.chartRange === "indicators"}">全部指标</button></div><div class="research-chart-legend">${primary.map(period => `<span data-ema="${period}">EMA${period}</span>`).join("")}${legacy ? "" : '<span data-ema="12">EMA12 判定线</span>'}<span data-tunnel="fast">VEGAS 144/169</span><span data-tunnel="slow">VEGAS 576/676</span></div></header>
+    <div class="research-source-line">OKX · ${state.product} · UTC · USDT${profile && profile.price !== "crypto-price-v3" ? ` <span>历史 EMA ${primary.join("/")}</span>` : ""}${stale(view) ? ` <span class="research-availability-note">${e(FRESHNESS_STATUS_TEXT.expired)}，待更新</span>` : ""}<span id="research-chart-scale-note" class="research-chart-scale-note" role="status"></span>${analysis ? ` <span>最新收盘 ${e(utc(analysis.event_time_ms))}</span>` : ""}</div>
     <div id="research-chart-readout" class="research-chart-readout" aria-live="off">移动指针或使用左右方向键查看 K 线</div>
     <div class="research-chart-stage" aria-busy="${chartReading(state, view)}"><canvas id="research-candle-chart" aria-label="${state.asset} ${state.timeframe} 已收盘 K 线、EMA、VEGAS 与斐波那契参考位；左右方向键查看 K 线" tabindex="0" role="img"></canvas>${!state.chart ? chartPlaceholderHTML(state, view) : ""}</div>
     ${indicatorPanelHTML(state)}

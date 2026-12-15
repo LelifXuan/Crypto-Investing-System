@@ -1,6 +1,6 @@
 // One descriptive reading of published evidence. No network, execution, scoring,
 // voting, risk-budget calculation, or replacement of canonical permissions.
-import { directionLabel, number, priceView, systemsLabel, utc } from "./model.js";
+import { directionLabel, number, priceView, researchProfile, systemsLabel, utc } from "./model.js";
 import { calendarReading, ethStakingReading, ethWithdrawalReading, liquidityReading, macroReading, onchainReading, retestObservation, windowReading } from "./observations.js";
 import { buildSituationInput } from "./situation_inputs.js";
 import { classifySituation } from "./situations.js";
@@ -11,19 +11,20 @@ export const REASONING_VERSION = "research-reading-v17";
 const BULL = "bullish_alignment", BEAR = "bearish_alignment";
 const directional = (value) => [BULL, BEAR].includes(value);
 const ready = (view) => view?.status === "ready";
-const currentProfile = (view) => view?.snapshot?.analysis?.formula_version === "crypto-price-v2"
+const currentProfile = (view) => !!researchProfile(view?.trend_systems)
+  && view?.snapshot?.analysis?.formula_version === researchProfile(view.trend_systems).price
   && (view?.trend_systems?.formula_version === "ema-vegas-confirmation-v2"
-    || (view?.trend_systems?.formula_version === "ema-vegas-arrangement-v3"
+    || (researchProfile(view?.trend_systems)?.arrangement
       && view.trend_systems.confirmation_basis === "period_complete_arrangement"
       && typeof view.trend_systems.history_contiguous === "boolean"
-      && (view.snapshot.analysis.ema?.["30"]?.value != null ? priceRelation(view) !== null : view.trend_systems.price_vs_ema30 === "unavailable")));
+      && (view.snapshot.analysis.ema?.[researchProfile(view.trend_systems).periods[0]]?.value != null ? priceRelation(view) !== null : view.trend_systems[`price_vs_ema${researchProfile(view.trend_systems).periods[0]}`] === "unavailable")));
 const ordered = (view) => currentProfile(view)
   && [view.trend_systems.ema_maturity, view.trend_systems.vegas_maturity].every((m)=>["ready","warming"].includes(m))
   && directional(view.trend_systems.combined_direction)
   && view.trend_systems.ema_direction === view.trend_systems.combined_direction
   && view.trend_systems.vegas_direction === view.trend_systems.combined_direction;
 const confirmed = (view) => currentProfile(view) && view.trend_systems.confirmed === true
-  && (view.trend_systems.formula_version !== "ema-vegas-arrangement-v3" || view.trend_systems.history_contiguous === true)
+  && (!researchProfile(view.trend_systems)?.arrangement || view.trend_systems.history_contiguous === true)
   && view.trend_systems.ema_maturity === "ready" && view.trend_systems.vegas_maturity === "ready"
   && view.trend_systems.ema_direction === view.trend_systems.combined_direction
   && view.trend_systems.vegas_direction === view.trend_systems.combined_direction
@@ -57,20 +58,24 @@ const levelText = (level) => level ? `${number(level.price, 8)} USDT` : "尚无�
 
 function priceRelation(view) {
   const s=view?.trend_systems, a=view?.snapshot?.analysis;
-  if (s?.formula_version !== "ema-vegas-arrangement-v3") return null;
-  const value=compareDecimal(a?.close,a?.ema?.["30"]?.value);
+  const profile = researchProfile(s);
+  if (!profile?.arrangement) return null;
+  const fast = profile.periods[0];
+  const value=compareDecimal(a?.close,a?.ema?.[fast]?.value);
   const relation=({"1":"above","-1":"below","0":"at"})[String(value)];
-  return relation && relation === s.price_vs_ema30 ? relation : null;
+  return relation && relation === s[`price_vs_ema${fast}`] ? relation : null;
 }
 
 function diagnosticReasons(day, four) {
   const positions=[], seeds=[], coverage=[];
   for (const [view,label] of [[day,"日线"],[four,"4H"]]) {
     const s=view?.trend_systems;
-    if (s?.formula_version !== "ema-vegas-arrangement-v3") continue;
-    if ([s.ema_maturity,s.vegas_maturity].some((m)=>m !== "ready")) coverage.push(`${label}已发布 ${view.snapshot.analysis.closed_bars} 根闭合 K 线；EMA30/60/90 需至少 90 根，完整 VEGAS 需至少 676 根`);
+    const profile = researchProfile(s);
+    if (!profile?.arrangement) continue;
+    const periods = profile.periods, fast = periods[0];
+    if ([s.ema_maturity,s.vegas_maturity].some((m)=>m !== "ready")) coverage.push(`${label}已发布 ${view.snapshot.analysis.closed_bars} 根闭合 K 线；EMA${periods.join("/")} 需至少 ${periods[2]} 根，完整 VEGAS 需至少 676 根`);
     const relation=priceRelation(view);
-    if (relation) positions.push(`${label}价格 ${number(view.snapshot.analysis.close,8)} USDT 在 EMA30（${number(view.snapshot.analysis.ema["30"].value,8)}）${({above:"上方",below:"下方",at:"同一价位"})[relation]}`);
+    if (relation) positions.push(`${label}价格 ${number(view.snapshot.analysis.close,8)} USDT 在 EMA${fast}（${number(view.snapshot.analysis.ema[fast].value,8)}）${({above:"上方",below:"下方",at:"同一价位"})[relation]}`);
     for (const [key,name] of [["ema","EMA"],["vegas","VEGAS"]]) {
       const d=s.seed_diagnostics?.[key];
       if (d?.status === "sensitive" && d.decision_use === "initial_value_diagnostic_only") seeds.push(`${label} ${name} 最大首价种子残余权重 ${d.max_weight}`);
@@ -178,7 +183,7 @@ export function researchReading(state, options={}) {
   const d = day?.snapshot?.analysis, f = four?.snapshot?.analysis;
   const inputIds = [day?.snapshot?.snapshot_id, four?.snapshot?.snapshot_id].filter(Boolean);
   const missing = !d || !f, old = !missing && (!ready(day) || !ready(four) || state.priceReadError);
-  const legacy = !missing && (!currentProfile(day) || !currentProfile(four));
+  const legacy = !missing && (!currentProfile(day) || !currentProfile(four) || day.trend_systems.formula_version !== four.trend_systems.formula_version);
   const cutoff = Date.parse(state.data?.generated_at);
   const clocks = !missing && (!Number.isFinite(cutoff) || [d,f].some((a) => !Number.isSafeInteger(a.event_time_ms) || a.event_time_ms > cutoff || !Number.isFinite(Date.parse(a.available_at)) || Date.parse(a.available_at) > cutoff));
   const gaps = !missing && [d, f].some((a) => a.quality !== "closed_candles" || a.gaps?.length);
@@ -192,9 +197,9 @@ export function researchReading(state, options={}) {
   const staking=ethStakingReading(state,compareDecimal,withdrawals.hasEvidence);
   const macro=macroReading(state,compareDecimal);
   const challenged = ordered(day) && (dt === BULL ? support : resistance)?.state === "closed_breach";
-  const blocked = missing ? "等待日线与 4H 完整价格证据" : old ? "旧证据待更新，暂不确认新条件" : clocks ? "证据时间无法核对，先刷新已发布版本" : legacy ? ([day,four].some((v)=>v?.trend_systems?.formula_version === "ema-vegas-arrangement-v3") ? "排列投影口径或价格位置无法核对，先刷新已发布版本" : "旧参数待刷新为 EMA30/60/90 与 EMA12 判定口径") : gaps ? "行情输入有缺口，先核验连续性" : "";
+  const blocked = missing ? "等待日线与 4H 完整价格证据" : old ? "旧证据待更新，暂不确认新条件" : clocks ? "证据时间无法核对，先刷新已发布版本" : legacy ? ([day,four].some((v)=>researchProfile(v?.trend_systems)?.arrangement) ? "排列投影口径或价格位置无法核对，先刷新已发布版本" : "旧参数待刷新为 EMA6/24/52 与 EMA12 判定口径") : gaps ? "行情输入有缺口，先核验连续性" : "";
   const long = scenario("long", four, f, blocked, day, state), short = scenario("short", four, f, blocked, day, state);
-  let regime = "unresolved", title = [day,four].every((v)=>v?.trend_systems?.formula_version === "ema-vegas-arrangement-v3") ? "双系统尚未同向，先核验 4H 结构" : "方向尚未收敛，先核验 4H 结构", tone = "neutral";
+  let regime = "unresolved", title = [day,four].every((v)=>researchProfile(v?.trend_systems)?.arrangement) ? "双系统尚未同向，先核验 4H 结构" : "方向尚未收敛，先核验 4H 结构", tone = "neutral";
   let implication = "EMA 与 VEGAS 按一个趋势证据组处理；纠缠和缺失都不补成方向。";
   let next = "先等 4H EMA 与 VEGAS 排列一致，再核验收盘突破与复测。";
   if (missing) { regime = "missing"; title = "价格证据尚未齐备"; implication = "系统还不能完成日线背景与 4H 条件的联合核验。"; next = blocked; }
@@ -210,7 +215,7 @@ export function researchReading(state, options={}) {
     next = dt === BULL ? long.next : short.next;
   }
   else if ([day, four].some((v) => [v?.trend_systems?.ema_maturity, v?.trend_systems?.vegas_maturity].some((m) => ["immature", "missing", "warming"].includes(m)))) {
-    const current=[day,four].some((v)=>v?.trend_systems?.formula_version === "ema-vegas-arrangement-v3");
+    const current=[day,four].some((v)=>researchProfile(v?.trend_systems)?.arrangement);
     regime = "immature"; title = current ? "部分均线周期不足，先核验已确认结构" : "趋势证据尚未成熟，先看已确认结构"; implication = current ? "不足所需周期的均线不生成值；周期完整、排列和初值诊断分别展示。" : "排列仍可观察；缺失慢轨或仍在预热时，不把双系统趋势写成已经确认。"; next = `4H 支撑 ${levelText(support)} / 阻力 ${levelText(resistance)}；先核验收盘反应，等待历史补齐。`;
   }
   else if (confirmed(day) && !confirmed(four)) {
@@ -227,7 +232,7 @@ export function researchReading(state, options={}) {
   if (["aligned","aligned_structure"].includes(regime) && pullback) {
     const structure=regime === "aligned_structure";
     regime=structure ? "aligned_structure_pullback" : "aligned_pullback";
-    title=`日线与 4H ${ft === BULL ? "多头" : "空头"}排列，4H 价格${ft === BULL ? "回落 EMA30 下方" : "反弹 EMA30 上方"}${structure ? "；本根出现结构复测条件" : ""}`;
+    title=`日线与 4H ${ft === BULL ? "多头" : "空头"}排列，4H 价格${ft === BULL ? "回落" : "反弹"} EMA${researchProfile(four.trend_systems).periods[0]} ${ft === BULL ? "下方" : "上方"}${structure ? "；本根出现结构复测条件" : ""}`;
     implication=`排列与价格位置分别记录；${structure ? "闭合结构条件已出现，仍须核对计划与资金边界" : "回落或反弹本身不等于均线纠缠，继续核验结构触发与失效"}。当前不生成交易指令。`;
   }
   const chart = matchedChart(state, four), contact = chart?.technical?.vegas_observation;
@@ -281,7 +286,7 @@ export function researchReading(state, options={}) {
   const baseline=options.volatilityBaseline;
   if (baseline?.basis === "truncated_current_history" && baseline.source_snapshot_id === four?.snapshot?.snapshot_id
     && baseline.series?.asset === state.asset && baseline.series?.product === state.product && baseline.series?.timeframe === "4h"
-    && baseline.price_formula_version === "crypto-price-v2"
+    && baseline.price_formula_version === f?.formula_version
     && baseline.source_input_hash === f?.input_hash && baseline.event_time_ms === f?.event_time_ms-14400000
     && Date.parse(baseline.source_published_at) <= cutoff && Date.parse(baseline.source_available_at) <= cutoff
     && [0,1].includes(compareDecimal(baseline.natr_14,"0")) && [0,1].includes(compareDecimal(f.natr_14,"0"))) {

@@ -2,9 +2,14 @@ const ANALYSIS_INSTRUMENTS = [
   { id: "btc-usdt-perp", code: "BTC", name: "Bitcoin" },
   { id: "eth-usdt-perp", code: "ETH", name: "Ethereum" },
   { id: "hype-usdt-perp", code: "HYPE", name: "Hyperliquid" },
-  { id: "bnb-usdt-perp", code: "BNB", name: "Binance Coin" },
   { id: "okb-usdt-perp", code: "OKB", name: "OKX Token" },
 ];
+
+// An old bookmark or desktop preference can outlive a Crypto listing.
+// Other markets share this preference, including XAUT and XQQQ spot.
+export function isRetiredCryptoInstrument(id) {
+  return String(id || "").trim().toLowerCase() === "bnb-usdt-perp";
+}
 
 const TIMEFRAME_WINDOWS = {
   "1h": {
@@ -65,11 +70,14 @@ function safeRead(key, fallback) {
   }
 }
 
+const rememberedInstrument = safeRead(STORAGE_KEYS.instrumentId, ANALYSIS_INSTRUMENTS[0].id);
+
 export const appState = {
   accountId: "demo_account",
   instruments: ANALYSIS_INSTRUMENTS,
   timeframeWindows: TIMEFRAME_WINDOWS,
-  selectedInstrumentId: safeRead(STORAGE_KEYS.instrumentId, ANALYSIS_INSTRUMENTS[0].id),
+  selectedInstrumentId: isRetiredCryptoInstrument(rememberedInstrument)
+    ? ANALYSIS_INSTRUMENTS[0].id : rememberedInstrument,
   selectedTimeframe: safeRead(STORAGE_KEYS.timeframe, "1d"),
   selectedViewWindow: safeRead(STORAGE_KEYS.viewWindow, "default"),
   translateEvents: safeRead(STORAGE_KEYS.eventsTranslate, "false") === "true",

@@ -1,7 +1,7 @@
 // Snapshot comparisons only. No directional vote or historical flow is inferred.
 import { perpetualQuoteVerified, futuresOiCurrency, hasUsdAmount } from "./futuresQuote.js";
 const venueNames = { binance_futures: "Binance", binance: "Binance", bitget: "Bitget", bybit: "Bybit", deribit: "Deribit", hyperliquid: "Hyperliquid", okx: "OKX" };
-const colors = ["var(--accent)", "var(--series-ema-90)", "var(--series-ema-long-deep)", "var(--series-price)"];
+const colors = ["var(--accent)", "var(--series-ema-52)", "var(--series-ema-long-deep)", "var(--series-price)"];
 const html = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 const finite = (value) => value === null || value === undefined || (typeof value === "string" && !value.trim()) || typeof value === "boolean" ? null : Number.isFinite(Number(value)) ? Number(value) : null;
 const pct = (value) => `${(value * 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}%`;

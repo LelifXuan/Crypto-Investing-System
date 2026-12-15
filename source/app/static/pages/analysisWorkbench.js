@@ -2,7 +2,7 @@ import { animateStateChange, animateValueChange, clearRelated } from '../ui/sema
 import { buildAnalysisInspections } from './analysisInspection.js';
 
 /** Page adapter for context, scoped actions, and stable chart updates. */
-export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, observeCharts }) {
+export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy }) {
   const primary = document.createElement('div');
   primary.className = 'workbench-primary';
   while (root.firstChild) primary.append(root.firstChild);
@@ -20,7 +20,7 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
     window.history.replaceState(window.history.state, '', currentUrl);
   }
 
-  const observer = observeCharts(primary, 'analysis-', { signal });
+  let observer;
   let contextKey = null;
   let destroyed = false;
   let hasData = false;
@@ -52,10 +52,14 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
   };
 
   return {
+    observeCharts(observe) {
+      if (!destroyed) observer ??= observe(primary, 'analysis-', { signal });
+    },
     syncRelations() { clearRelated(primary); },
     hasData: () => hasData,
-    beginContext(key) {
-      if (contextKey !== null && key !== contextKey) {
+    beginContext(key, reset = false) {
+      primary.querySelector('.analysis-recovery-note')?.remove();
+      if (reset || (contextKey !== null && key !== contextKey)) {
         previous.clear();
         chartSnapshots.clear();
         hasData = false;
@@ -98,12 +102,8 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
     },
     failed() {
       if (destroyed) return;
-      if (hasData) {
-        note('刷新失败，保留最近有效分析快照。');
-      } else {
-        root.dataset.analysisAvailability = 'unavailable';
-        note('分析快照暂不可用，系统将自动重读。');
-      }
+      root.dataset.analysisAvailability = 'unavailable';
+      note('分析暂不可用，稍后自动更新。');
     },
     chartConfig(key, config) {
       const signature = JSON.stringify(config.data);
@@ -124,7 +124,7 @@ export function mountAnalysisWorkbench({ root, signal, commands, refresh, busy, 
       disposers.forEach((dispose) => dispose());
       delete root.dataset.analysisContext;
       delete root.dataset.analysisAvailability;
-      observer.disconnect();
+      observer?.disconnect();
       previous.clear();
       chartSnapshots.clear();
       clearRelated(primary);

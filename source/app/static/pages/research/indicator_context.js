@@ -69,7 +69,7 @@ function sample(frame,analysis,cmp) {
 
 function matches(frame,view,cutoff) {
   const s=view?.snapshot,a=s?.analysis;
-  return frame && a && view.status === "ready" && a.formula_version === "crypto-price-v2"
+  return frame && a && view.status === "ready" && ["crypto-price-v2","crypto-price-v3"].includes(a.formula_version)
     && a.quality === "closed_candles" && !a.gaps?.length
     && ["provider","asset","quote","product","timeframe","bar_timezone"].every((k)=>frame.series?.[k]===view.series?.[k])
     && frame.snapshot_id===s.snapshot_id && frame.input_hash===a.input_hash && frame.first_open_ms===a.first_open_ms

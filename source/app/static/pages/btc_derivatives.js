@@ -180,8 +180,13 @@ function optionMoney(value) {
   return `${formatNumber(numeric, 0)}${currency ? ` ${escapeHtml(currency)}` : ""}`;
 }
 
+function currentSnapshot(value) {
+  return value?.snapshot_state === "live" && !value.is_stale &&
+    !["stale", "expired", "stale_revalidating"].includes(value.cache_state);
+}
+
 function hasUsableDashboard(value) {
-  if (!value || value.snapshot_state === "data_insufficient") return false;
+  if (!currentSnapshot(value)) return false;
   const readable = value.futures?.rows?.some((row) => ["mark_price", "open_interest_usd", "open_interest_quote", "native_open_interest", "funding_rate"].some((field) => {
     const raw = row[field];
     if (raw === null || raw === undefined || typeof raw === "boolean" || String(raw).trim() === "") return false;
@@ -296,14 +301,14 @@ function priceOiReadings(value = dashboard) {
   if (!pair || pair.formula_version !== "perp-price-oi-24h.v1" || pair.instrument !== "BTCUSDT"
     || pair.product !== "USDT_PERPETUAL" || pair.oi_unit !== "BTC" || pair.price_currency !== "USDT"
     || pair.decision_use !== "descriptive_named_contract_only"
-    || !["bybit", "binance_futures"].includes(pair.provider) || !["ready", "stale"].includes(pair.availability)
+    || !["bybit", "binance_futures"].includes(pair.provider) || pair.availability !== "ready"
     || Date.parse(pair.end_at) - Date.parse(pair.start_at) !== 24 * 3600000
     || !(Date.parse(pair.end_at) <= Date.parse(value.data_timestamp))
     || [pair.price_change_pct, pair.oi_change_pct].some((v) => v === null || v === undefined || v === "" || typeof v === "boolean" || !Number.isFinite(Number(v)))) return "";
   const clock = (v) => new Date(v).toISOString().slice(0,16).replace("T", " ");
   const signed = (v) => `${Number(v) > 0 ? "+" : ""}${percent(v)}`;
   return `<div class="btc-price-oi-readings" data-price-oi-provider="${pair.provider}">
-    <small>${pair.availability === "stale" || value.snapshot_state === "stale" || value.cache_state === "stale" ? "上次读数 · " : ""}${escapeHtml(futuresVenueLabel(pair.provider))} · BTCUSDT 永续 · 24h</small>
+    <small>${escapeHtml(futuresVenueLabel(pair.provider))} · BTCUSDT 永续 · 24h</small>
     <dl><div><dt>标记价</dt><dd>${signed(pair.price_change_pct)}</dd></div><div><dt>持仓量</dt><dd>${signed(pair.oi_change_pct)}</dd></div></dl>
     <small>${clock(pair.start_at)} 至 ${clock(pair.end_at)} UTC</small>
   </div>`;
@@ -314,8 +319,7 @@ function renderDirectionalOverview() {
   const directions = new Set(["bullish", "bearish", "mixed", "neutral"]);
   const direction = directions.has(overview.direction) ? overview.direction : "unknown";
   const directionLabel = {bullish:"偏多",bearish:"偏空",mixed:"多空分歧",neutral:"多空均衡",unknown:"方向待确认"}[direction];
-  const state = dashboard?.snapshot_state || "data_insufficient";
-  const stale = state === "stale" || dashboard?.cache_state === "stale";
+  if (!currentSnapshot(dashboard)) return "";
   const timestamp = dashboard?.data_timestamp;
   const parsedAt = timestamp ? Date.parse(timestamp) : NaN;
   const clock = Number.isFinite(parsedAt)
@@ -346,7 +350,7 @@ function renderDirectionalOverview() {
         </div>
         <div class="btc-direction-actions">
 
-          <small>${stale ? "旧快照 · " : ""}${escapeHtml(clock)}</small>
+          <small>${escapeHtml(clock)}</small>
         </div>
       </header>
       <div class="btc-direction-axes">
@@ -408,8 +412,8 @@ function chartHistoryScope(key) {
 }
 
 function optionsScopeControls() {
-  const expiry = dashboard?.selection?.selected_expiry || dashboard?.selection?.effective_expiry
-    || dashboard?.maturity_selection?.expiry || "";
+  const expiry = currentSnapshot(dashboard) && (dashboard?.selection?.selected_expiry || dashboard?.selection?.effective_expiry
+    || dashboard?.maturity_selection?.expiry || "");
   const date = Date.parse(expiry), clock = Date.parse(dashboard?.data_timestamp);
   const days = Number.isFinite(date) && Number.isFinite(clock)
     ? Math.max(0, Math.ceil((date - clock) / 86400000)) : null;
@@ -469,11 +473,14 @@ function mountBtcChartDropdowns() {
           return;
         }
         const status = document.getElementById("btc-options-status");
-        if (status) { status.hidden = false; status.textContent = `正在读取 ${value}，保留当前图表`; }
-        document.querySelector('[data-chart-section="options"]')?.setAttribute("aria-busy", "true");
+        if (status) { status.hidden = false; status.textContent = `正在读取 ${value}`; }
+        const section = document.querySelector('[data-chart-section="options"]');
+        section?.setAttribute("aria-busy", "true");
+        section?.querySelectorAll(".btc-chart-card canvas, .btc-maturity-table-wrap").forEach(node => { node.hidden = true; });
         loadDashboard({ swr: false, filterChange: true }).catch((error) => {
           if (error?.name === "AbortError") return;
-          void renderCurrentDashboard({ optionStatus: "筛选未更新，已保留原到期日与图表" });
+          snapshotRecoveryRequired = true;
+          showError(error);
         });
       },
     }));
@@ -1448,11 +1455,9 @@ function renderWarmingShell(banner = "") {
   ];
   return `
     <div class="btc-derivatives-page">
-      ${renderHero({ banner })}
+      ${banner}
       <section class="card btc-warming-panel" role="status" aria-live="polite" aria-label="衍生品快照正在准备中">
-        <p class="eyebrow">WARMING</p>
-        <h2>正在重建衍生品快照</h2>
-        <p class="btc-warming-note">首次构建通常需要数秒；完成后自动展示，不需要手动刷新。</p>
+        <h2>正在更新 BTC 衍生品</h2>
         <div class="btc-warming-stages">
           ${stages.map((stage) => `
             <div class="btc-warming-stage">
@@ -1517,27 +1522,24 @@ async function waitForRefreshJob(receipt, signal) {
 
 function showError(error) {
   console.warn("btc derivatives page request failed", error);
-  const existing = document.querySelector(".btc-workbench-layout");
-  if (hasUsableDashboard(dashboard) && existing) {
-    let notice = existing.querySelector(".btc-operation-status");
-    if (!notice) {
-      notice = document.createElement("p");
-      notice.className = "btc-operation-status workbench-recovery-note";
-      notice.setAttribute("role", "status");
-      existing.querySelector(".btc-workbench-primary")?.prepend(notice);
-    }
-    notice.textContent = "更新未完成，已保留上一份可用衍生品快照。";
-    return;
-  }
-  setRoot(renderPageShell(statusBanner("衍生品数据暂不可读，系统将自动重读", "error")), { pageTransition: true });
-  mountBtcWorkbench(document.getElementById("page-root"));
-  bindEvents();
-  renderCharts();
+  if (!pageMounted) return;
+  hideDashboard(false);
 }
 
-// 2026-10-11（加载归因批）：把"快照 → 整页 DOM + 图表"的渲染尾部抽成独立
-// 函数，供两条路径复用：SWR 切页立即重绘（后台再拉新数据），以及数据落地
-// 后的正式渲染。原实现里这段只在 fetch 之后执行，切页时先空白等待。
+function hideDashboard(working) {
+  renderRevision += 1;
+  interactionController?.abort();
+  chartResizeObserver?.disconnect();
+  dropdownInstances.forEach((dropdown) => dropdown.destroy());
+  dropdownInstances = [];
+  destroyChartsForPage("btc-derivatives-");
+  dashboard = null;
+  dashboardScopeKey = null;
+  setRoot(working ? renderWarmingShell() :
+    '<div class="btc-derivatives-page"><section class="card btc-warming-panel" role="status">暂无可展示的衍生品数据，恢复后将自动显示。</section></div>');
+}
+
+// Reuse unchanged charts only after validating the new response.
 async function renderCurrentDashboard({ banner = "", freshness = "", optionStatus = "", sync = true, anchorId = null } = {}) {
   if (!pageMounted) return;
   const epoch = pageEpoch, revision = ++renderRevision;
@@ -1615,17 +1617,12 @@ async function loadDashboard({ refresh = false, swr = true, filterChange = false
   const ensureCurrent = () => {
     if (controller.signal.aborted || requestController !== controller) throw new DOMException("Page request superseded", "AbortError");
   };
-  if (!dashboard) {
-    setRoot(renderWarmingShell(statusBanner("正在读取衍生品快照", "loading")));
-  }
-  // SWR：切页回来时内存里已有快照 → 先立即重绘旧内容（无空白等待、
-  // 无整页图表重建的感知卡顿），随后仍在下面拉取最新快照；只有快照
-  // 真的变化时才做第二次 teardown/重建。筛选项变更（swr=false）跳过。
-  const staleWhileRevalidate = Boolean(dashboard) && !refresh && swr;
-  if (staleWhileRevalidate && !document.querySelector(".btc-workbench-layout")) {
-    await renderCurrentDashboard({});
-    ensureCurrent();
-  }
+  // A mounted, valid publication may stay in place during a quiet read.
+  // On entry or a new scope there is no verified data for this screen yet.
+  const staleWhileRevalidate = Boolean(dashboard) && !refresh && swr &&
+    dashboardScopeKey === requestedScope && Boolean(document.querySelector(".btc-workbench-layout"));
+  if (!staleWhileRevalidate && !filterChange &&
+      !document.querySelector(".btc-derivatives-page [role=status]")) hideDashboard(true);
   let nextDashboard = dashboard;
   if (refresh) {
     autoRefreshAttempted = true;
@@ -1647,11 +1644,9 @@ async function loadDashboard({ refresh = false, swr = true, filterChange = false
     // Auto-fetch when initial read returns data_insufficient (matches analysis.js
     // pattern for the technical indicator page). Only attempt once per page load
     // to avoid loops; later reads remain bounded and follow the published state.
-    if (!filterChange && nextDashboard?.snapshot_state === "data_insufficient" && !autoRefreshAttempted && !hasUsableDashboard(dashboard)) {
+    if (!filterChange && !currentSnapshot(nextDashboard) && !autoRefreshAttempted && !hasUsableDashboard(dashboard)) {
       autoRefreshAttempted = true;
-      if (!hasUsableDashboard(dashboard)) {
-        setRoot(renderWarmingShell(statusBanner("首次加载自动拉取衍生品实时数据", "info")), { pageTransition: true });
-      }
+      if (!document.querySelector(".btc-warming-stages")) hideDashboard(true);
       try {
         const receipt = await api.refreshBtcDerivativesDashboard(
           dashboardQuery(),
@@ -1670,20 +1665,28 @@ async function loadDashboard({ refresh = false, swr = true, filterChange = false
     }
   }
   ensureCurrent();
-  snapshotRecoveryRequired = !hasUsableDashboard(nextDashboard);
-  if (!snapshotRecoveryRequired) snapshotRecoveryAttempts = 0;
-  // A failed requested filter must not relabel or erase the published old view.
-  if (filterChange && snapshotRecoveryRequired && hasUsableDashboard(dashboard)) {
-    snapshotRecoveryRequired = false;
-    await renderCurrentDashboard({ optionStatus: "筛选未更新，已保留原到期日与图表" });
-    ensureCurrent();
+  // A failed response can still contain old chart arrays and conclusions.
+  // Only an actually empty no-data envelope may render empty filter controls.
+  if (nextDashboard?.snapshot_state === "data_insufficient") {
+    // Retain navigation and titles only. Never pass failed OHLC/series through
+    // to the chart builders, even when the provider kept previous values.
+    const emptyCharts = (section) => Object.fromEntries(Object.entries(section?.charts || {})
+      .map(([id, chart]) => [id, { title: chart?.title, status: "empty", labels: [], datasets: [] }]));
+    nextDashboard = {
+      snapshot_state: "data_insufficient",
+      futures: { charts: emptyCharts(nextDashboard.futures) },
+      selection: { selected_expiry: filters.selectedExpiry, maturity_bucket: filters.maturityBucket },
+      options: { charts: emptyCharts(nextDashboard.options), standard_expiries: dashboard?.options?.standard_expiries || dashboard?.options?.expiries || [] },
+    };
+  } else if (!currentSnapshot(nextDashboard)) {
+    snapshotRecoveryRequired = true;
+    hideDashboard(false);
     return;
   }
-  // An unavailable update cannot erase a same-filter last-known-good display.
-  if (snapshotRecoveryRequired && hasUsableDashboard(dashboard) && dashboardScopeKey === requestedScope) {
-    await renderCurrentDashboard({ freshness: "本次尚未获得可用更新，保留上次衍生品快照；正在重读已发布数据。" });
-    ensureCurrent();
-    return;
+  snapshotRecoveryRequired = !hasUsableDashboard(nextDashboard);
+  if (!snapshotRecoveryRequired) {
+    snapshotRecoveryAttempts = 0;
+    autoRefreshAttempted = true;
   }
   // 同一发布时间且返回内容相同才跳过重绘；读取投影可能因旧值到期而变化。
   const unchanged = staleWhileRevalidate
@@ -1700,9 +1703,19 @@ async function loadDashboard({ refresh = false, swr = true, filterChange = false
     document.querySelector(".btc-operation-status")?.remove();
     return;
   }
+  // Empty replies can carry a new generated_at on every recovery read.
+  // Compare the visible projection, not that transport clock: unchanged
+  // empty content must not destroy an open dropdown or its keyboard focus.
+  const sameEmptyScope = staleWhileRevalidate && !filterChange
+    && dashboardScopeKey === requestedScope && snapshotRecoveryRequired
+    && !hasUsableDashboard(dashboard)
+    && document.querySelector(".btc-workbench-layout");
+  const emptyNotice = "暂无可展示的衍生品数据，恢复后将自动显示。";
+  const previousEmptyView = sameEmptyScope ? renderPageShell("", emptyNotice) : null;
   dashboard = nextDashboard;
+  if (sameEmptyScope && previousEmptyView === renderPageShell("", emptyNotice)) return;
   await renderCurrentDashboard({ freshness: snapshotRecoveryRequired
-    ? "当前尚无可用快照，将自动重读；可展开数据源状态查看原因。"
+    ? "暂无可展示的衍生品数据，恢复后将自动显示。"
     : refresh ? "衍生品快照已刷新" : "" });
   ensureCurrent();
   dashboardScopeKey = JSON.stringify(dashboardQuery());
@@ -1727,6 +1740,8 @@ export async function renderBtcDerivatives({ commands } = {}) {
 
   commands?.register({ id: "btc:focus-window", label: "聚焦 BTC 时间窗口", enabled: () => Boolean(document.querySelector('[data-dropdown-id="btc-window"]')), run: () => document.querySelector('[data-dropdown-id="btc-window"]')?.focus() });
   commands?.register({ id: "btc:focus-maturity", label: "聚焦标准到期日期限矩阵", enabled: () => Boolean(document.querySelector(".btc-maturity-table-wrap")), run: () => document.querySelector(".btc-maturity-table-wrap")?.focus() });
+  dashboard = null;
+  dashboardScopeKey = null;
   autoRefreshAttempted = false;
   initialDashboardRevealPlayed = false;
   isAuditGroupCollapsed = true;
@@ -1742,6 +1757,7 @@ export async function renderBtcDerivatives({ commands } = {}) {
     ready,
     unmount() {
       lifecycle.abort();
+      if (loadingRequest && dashboard) syncFiltersFromDashboard();
       pageMounted = false;
       document.getElementById("page-root")?.removeAttribute("data-btc-fetch-state");
       pageEpoch += 1;

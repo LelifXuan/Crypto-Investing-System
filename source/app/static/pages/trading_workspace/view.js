@@ -1,5 +1,6 @@
-import { technicalReading, structureReading, referenceChartSelection } from "./reference_evidence.js?v=workspace-daily-sma-20261121";
-import { renderIndicatorChart, renderStructureChart } from "./evidence_charts.js?v=workspace-daily-sma-20261121";
+import { chartWindowReady } from "../referenceInstruments.js";
+import { technicalReading, structureReading, referenceChartSelection, structurePreviewSelection, TIMEFRAME } from "./reference_evidence.js?v=workspace-gate-20261213";
+import { renderIndicatorChart, renderStructureChart } from "./evidence_charts.js?v=workspace-gate-20261213";
 /**
  * 交易工作区骨架：布局渲染与 URL 状态纯函数（W1-C / P05.1）。
  *
@@ -7,9 +8,7 @@ import { renderIndicatorChart, renderStructureChart } from "./evidence_charts.js
  * 渲染输入是合同 payload（W1 阶段为 tests/fixtures/trading_workspace/
  * contract_v1_normal.json 的解析结果；真实 API 接入后保持同一形状）。
  *
- * 布局约定（2026-11-19）：顶部标的与周期选择、通栏主图，
- *   交易条件/计划与技术结构研判依次位于图下，不保留独立左右列。
- * 证据一级分组不超过 3 个；默认主图 1 个（G-U03）。
+ * 标的与周期选择后先展示技术与结构研判，逐根读值的价格图按需展开。
  *
  * URL 状态约定（同文档「冻结口径」）：
  *   查询参数固定为 horizon / instrument / product；市场由路径区分
@@ -27,8 +26,13 @@ import { renderIndicatorChart, renderStructureChart } from "./evidence_charts.js
  */
 
 import { escapeHtml } from "../../core/dom.js";
-import { renderPriceChart } from "./chart.js?v=workspace-daily-sma-20261121";
+import { appState, isRetiredCryptoInstrument } from "../../core/state.js";
+import { chartNumber as formatLevelPrice } from "../research/chart_presentation.js";
+import { renderConditionChanges } from "./judgment_changes.js";
+import { renderPriceChart } from "./chart.js?v=workspace-gate-20261213";
 import {
+  EVENT_TIMING_LABELS,
+  OBSERVATION_NOTES,
   JUDGMENT_EVENT_PREVIEW_LIMIT,
   buildChainRows,
   buildEventRows,
@@ -47,9 +51,10 @@ import {
   PLAN_FIELD_LABELS,
   buildBudgetRows,
   buildPlanPreview,
-  describeBlockedReason,
   describePlanEligibility,
   initialPlanDraft,
+  isTerminalOpportunity,
+  matchesPlanScope,
   planFieldError,
   planSnapshotId,
   planStatusLabel,
@@ -66,7 +71,7 @@ export const MARKET_TRADITIONAL = "traditional";
 
 // 合同 Instrument.market 的传统市场取值：commodity/equity 是细分资产市场，
 // ``traditional`` 是 C71 首批 OKX 现货代币（XQQQ/XAUT）登记的工作区市场。
-// 三者都属于「大宗／美股」页，缺任一个都会把真实标的过滤成「尚未接入」。
+// 三者都属于「指数与黄金」页，缺任一个都会把真实标的过滤成「尚未接入」。
 const TRADITIONAL_CONTRACT_MARKETS = ["commodity", "equity", "traditional"];
 
 export const HORIZON_WEEKLY = "weekly";
@@ -98,7 +103,7 @@ function normalizeMarket(market) {
 }
 
 function marketLabel(market) {
-  return market === MARKET_TRADITIONAL ? "大宗／美股" : "CRYPTO";
+  return market === MARKET_TRADITIONAL ? "指数与黄金" : "CRYPTO";
 }
 
 function horizonLabel(horizon) {
@@ -121,7 +126,7 @@ const AVAILABILITY_META = {
 const OPPORTUNITY_STATE_META = {
   watching: { label: "观察中", chip: "chip-neutral" },
   armed: { label: "待触发", chip: "chip-info" },
-  triggered: { label: "已触发", chip: "chip-info" },
+  triggered: { label: "曾触发", chip: "chip-info" },
   expired: { label: "已过期", chip: "chip-neutral" },
   invalidated: { label: "已失效", chip: "chip-neutral" },
   closed: { label: "已结束", chip: "chip-neutral" },
@@ -170,11 +175,9 @@ const UNAVAILABLE_TEXT = "尚未接入";
 // 相位只描述「这次请求走到哪一步」，不描述市场好坏：
 //   loading    无任何成功载荷、请求在途：四区骨架（不是通用 loading 壳）
 //   ready      展示的载荷与当前选择一致，且最近一次请求成功
-//   refreshing 展示的是上一次成功载荷（LKG）、新请求在途：必须标注旧
-//   stale      LKG 仍在，但最近一次刷新失败：保留旧结果，明确说失败
-//   error      从未成功且失败：错误空态 + 重试，不填占位数值
-// degraded（接口未就绪回落到结构示例）是**正交**标志，不并入相位：
-// 「示例数据」与「加载中/旧快照」是两件事，不能互相覆盖。
+//   refreshing 旧发布保留在内部，等待新发布时只显示骨架
+//   stale      刷新失败，隐藏旧数据并在后台恢复
+//   error      暂无有效数据，保留导航
 // ---------------------------------------------------------------------------
 
 export const WORKSPACE_PHASES = Object.freeze({
@@ -187,15 +190,8 @@ export const WORKSPACE_PHASES = Object.freeze({
 
 /**
  * 由状态推导相位（纯函数，Node 可直接校验）。
- * 关键约束：有 LKG 时永远不退化成 loading/error 骨架 —— 旧结果保持可读。
- *
- * `seeded` 表示载荷来自**上一次挂载**的会话缓存（离页重开预热）：它尚未经
- * 本次实测，因此不能算 ready，按「旧结果 + 待重读」呈现。
- *
- * `quiet` 表示载荷已在屏、本次只是**后台节拍重读**。这种重读不得把界面翻成
- * refreshing：它会插入一条 62px 的"正在读取新数据"横幅、拉走主图（实测重排
- * ~98px），并在每轮撤掉用户刚移上去的十字光标。用户没有发起操作，界面就不该
- * 声称正在刷新（2026-11-20 实测：每几分钟就在 ready 与 refreshing 之间反复一次）。
+ * 内部保留缓存状态。渲染前将未验证的刷新和失败映射为骨架和空态。
+ * 后台静默重读期间只延续同范围、时效内的有效发布。
  */
 export function resolveWorkspacePhase({
   hasPayload = false,
@@ -207,8 +203,6 @@ export function resolveWorkspacePhase({
   if (!hasPayload) {
     return refreshFailed ? WORKSPACE_PHASES.ERROR : WORKSPACE_PHASES.LOADING;
   }
-  // 后台静默重读只压住「正在刷新」这一态，绝不压住失败：重读失败仍要如实
-  // 显示旧结果已过期（stale），否则用户会以为屏幕上的价位刚刚被复核过。
   if (quiet && refreshing) return WORKSPACE_PHASES.READY;
   if (refreshing) return WORKSPACE_PHASES.REFRESHING;
   if (refreshFailed) return WORKSPACE_PHASES.STALE;
@@ -221,8 +215,18 @@ const FAILURE_REASON_LABELS = {
   network: "网络不可达",
   payload: "响应格式无法解析",
   identity_mismatch: "响应与所选标的不一致",
+  instrument_identity_incomplete: "标的目录信息不完整，请切换标的或核对合约配置",
+  instrument_retired: "该标的已从工作区移除，请切换标的",
+  reference_only_instrument: "该标的仅提供独立图表分析",
   workspace_capability_unavailable: "工作区尚未就绪",
-  traditional_calendar_not_integrated: "大宗／美股交易日历尚未接入",
+  refresh_timeout: "等待行情更新超时，请重新加载",
+  refresh_failed: "行情快照生成失败",
+  candle_stale: "尚未取得最新已收盘行情",
+  traditional_calendar_not_integrated: "指数与黄金交易日历尚未接入",
+  no_closed_candles: "当前周期暂无已收盘 K 线",
+  candle_provisional_only: "当前周期尚无可核验的收盘价",
+  external_reads_disabled: "外部行情读取已关闭",
+  traditional_instrument_not_onboarded: "该标的尚未接入指数与黄金工作区",
   unknown: "未识别原因",
 };
 
@@ -259,11 +263,14 @@ export function failureReasonLabel(code) {
  */
 const GAP_REASON_LABELS = {
   candle_stale: "行情已过期",
+  candle_after_analysis: "部分收盘价在分析后才可核实，已从本版工作区行情和参考价中排除。",
+  candle_provisional_only: "现有行情均在收盘前记录，暂无可核验的收盘价。",
+  no_closed_candles: FAILURE_REASON_LABELS.no_closed_candles,
   profile_market_not_applicable: "该视图的冻结配置未覆盖此标的所属市场，因此不产出机会判定。",
   series_timeframe_not_supported: "结构尚未确认",
   series_bar_calendar_not_supported: "交易条件尚待确认",
   short_tool_missing: "做空能力尚未核验，当前仅评估多头。",
-  no_verifiable_target: "交易方向上没有已确认的结构目标位，因此不给出完整计划。",
+  no_verifiable_target: "原判断未提供可核验的结构目标位。",
   swing_atr_warming: "已闭合 K 线不足，ATR 尚未播种，摆动链路给不出已确认锚点。",
   structure_insufficient_confirmed_extremes: "已确认摆动高低点不足，结构趋势未能判定。",
   structure_future_bars_ignored: "存在晚于分析时点的 K 线，已剔除不计。",
@@ -450,7 +457,7 @@ export function matchPlanForOpportunity(index, opportunity) {
 }
 
 /**
- * 把运行期保存的计划叠加到载荷计划列表（同 ``plan_id`` 覆盖，其余追加）。
+ * 把运行期保存的计划叠加到载荷计划列表（同 ``plan_id`` 覆盖，读回版本优先）。
  * 不修改入参：页面把叠加结果只用于渲染，gate 里的已发布载荷保持原样。
  */
 export function withOverlayPlans(plans, overlay) {
@@ -460,7 +467,7 @@ export function withOverlayPlans(plans, overlay) {
     const planId = decimalText(plan.plan_id);
     const index = base.findIndex((item) => item && decimalText(item.plan_id) === planId && planId);
     if (index >= 0) base[index] = plan;
-    else base.push(plan);
+    else base.unshift(plan);
   }
   return base;
 }
@@ -494,12 +501,17 @@ export function parseWorkspaceUrlState({ pathname = "", search = "" } = {}) {
       });
     }
   }
+  const instrument = (params.get("instrument") || "").trim() || null;
+  const retired = market === MARKET_CRYPTO && isRetiredCryptoInstrument(instrument);
+  if (retired) {
+    notices.push({ code: "instrument-retired", message: "该标的已移除，已切换至默认标的。" });
+  }
   return {
     market,
     horizon,
     horizonRequested: rawHorizon || null,
-    instrument: (params.get("instrument") || "").trim() || null,
-    product: (params.get("product") || "").trim() || null,
+    instrument: retired ? null : instrument,
+    product: retired ? null : (params.get("product") || "").trim() || null,
     notices,
   };
 }
@@ -521,7 +533,17 @@ export function serializeWorkspaceUrlState({ horizon = "", instrument = "", prod
 function normalizePayload(payload) {
   const data = payload && typeof payload === "object" ? payload : {};
   return {
-    references: data.references || {},
+    // All projections, including asynchronous reference patches and the
+    // expanded price chart, must share the same display boundary.
+    references: Object.fromEntries(Object.entries(data.references || {}).map(([kind, ref]) => {
+      const tf = kind === "dailySma" ? "1d" : TIMEFRAME[data.horizon];
+      if (ref?.state !== "ready") return [kind, { ...ref, bundle: null }];
+      const bundle = ref.bundle;
+      if (!chartWindowReady(bundle, tf) || (bundle.decision_state ?? "ready") !== "ready") {
+        return [kind, { ...ref, state: "missing", bundle: null }];
+      }
+      return [kind, ref];
+    })),
     priceReference: data.price_reference || null,
     context: data.context || null,
     contextFailed: Boolean(data.context_error),
@@ -558,7 +580,7 @@ function instrumentMatchesMarket(instrument, market) {
   if (market === MARKET_TRADITIONAL) {
     return TRADITIONAL_CONTRACT_MARKETS.includes(contractMarket);
   }
-  return contractMarket === MARKET_CRYPTO;
+  return contractMarket === MARKET_CRYPTO && !isRetiredCryptoInstrument(instrument.instrument_id);
 }
 
 function opportunityMatchesMarket(opportunity, market) {
@@ -620,7 +642,7 @@ export function resolveWorkspaceSelection(payload, urlState) {
   if (!instrument && !pageInstruments.length && market === MARKET_TRADITIONAL) {
     notices.push({
       code: "market-uncovered",
-      message: "大宗／美股标的尚未接入真实数据，覆盖后自动显示。",
+      message: "指数与黄金标的尚未接入真实数据，覆盖后自动显示。",
     });
   }
 
@@ -652,12 +674,27 @@ export function resolveWorkspaceSelection(payload, urlState) {
     });
 
   const horizonRows = opportunityRows.filter((row) => row.opportunity.primary_horizon === horizon);
-  let activeRow = null;
-  if (instrument) {
-    activeRow = horizonRows.find((row) => row.instrumentId === instrument.instrument_id) || null;
+  // An opportunity id is opaque. Only offer a switch inside the publication
+  // that proves the current instrument and horizon, never across a legacy list.
+  const scoped = instrument && data.instrumentId === instrument.instrument_id && data.horizon === horizon;
+  const candidates = horizonRows.filter(row =>
+    !row.opportunity.instrument_id || row.opportunity.instrument_id === instrument?.instrument_id);
+  const scopedRows = scoped ? candidates.filter(row => !row.instrumentId || row.instrumentId === data.instrumentId) : [];
+  const counts = new Map();
+  for (const { opportunity: { opportunity_id: id } } of scopedRows) {
+    if (id) counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  const choices = scopedRows.filter(row => counts.get(row.opportunity.opportunity_id) === 1);
+  for (const row of choices) {
+    row.choiceKey = JSON.stringify([market, data.instrumentId, horizon,
+      row.opportunity.opportunity_id, row.opportunity.episode_id]);
+  }
+  let activeRow = choices.find(row => row.choiceKey === urlState?.choiceKey) || null;
+  if (!activeRow && instrument) {
+    activeRow = candidates.find((row) => row.instrumentId === instrument.instrument_id) || null;
   }
   if (!activeRow) {
-    activeRow = horizonRows.find((row) => !row.instrumentId) || null;
+    activeRow = candidates.find((row) => !row.instrumentId) || null;
   }
 
   const { featureSet, featureSetNote } = pickFeatureSet(data.featureSets, {
@@ -742,6 +779,7 @@ export function resolveWorkspaceSelection(payload, urlState) {
     references: data.instrumentId === instrument?.instrument_id && data.horizon === horizon ? data.references : {},
     observations,
     opportunityRows,
+    choices: choices.includes(activeRow) ? choices : [],
     activeRow,
     plan: activeRow ? activeRow.plan : null,
     featureSet,
@@ -858,10 +896,15 @@ export function renderNotices(notices) {
  * 这里讲的是**这一份载荷为什么给不出结论**，属于每条载荷自己的证据，不是选择过程
  * 的副作用。有缺口才渲染，无缺口零输出（不占版面）。
  */
-export function renderGapNotices(gapNotices) {
+export function renderGapNotices(gapNotices, activeRow = null) {
   // Product restrictions already control plan eligibility; do not repeat
   // implementation contracts or short-tool disclaimers above the chart.
+  // Snapshot gaps include every setup. The conditions panel already explains
+  // the selected setup's target, including why it may be missing.
   const items = (gapNotices || []).filter((item) => item && item.label &&
+    !(activeRow?.opportunity && item.code === "no_verifiable_target") &&
+    !["archive_window_trimmed", "quote_volume_not_archived", "structure_future_bars_ignored",
+      "candle_after_analysis", "publication_refreshing", "publication_cold_start"].includes(item.code) &&
     !["short_tool_missing", "series_timeframe_not_supported", "series_bar_calendar_not_supported"].includes(item.code));
   if (!items.length) return "";
   return `
@@ -905,38 +948,41 @@ export function renderHorizonSwitcher(selection, pendingHorizon = null) {
     </div>`;
 }
 
-function renderOpportunityRow(row, selection) {
-  const opportunity = row.opportunity || {};
-  const stateMeta = OPPORTUNITY_STATE_META[opportunity.state] || {
-    label: PENDING_TEXT,
-    chip: "chip-neutral",
-  };
-  const directionMeta = DIRECTION_META[opportunity.direction] || null;
-  const setupLabel = SETUP_LABELS[opportunity.setup] || opportunity.setup || PENDING_TEXT;
-  const isActive =
-    Boolean(selection.activeRow) && selection.activeRow.opportunity.opportunity_id === opportunity.opportunity_id;
-  return `
-    <button
-      type="button"
-      class="tws-list-item tws-opportunity-item${isActive ? " is-active" : ""}"
-      data-ws-opportunity="${escapeHtml(opportunity.opportunity_id || "")}"
-      data-ws-horizon="${escapeHtml(opportunity.primary_horizon || "")}"
-      ${isActive ? 'aria-current="true"' : ""}>
-      <span class="tws-list-item__title">${escapeHtml(opportunity.opportunity_id || PENDING_TEXT)}</span>
-      <span class="tws-list-item__meta">
-        ${directionMeta ? chip(directionMeta.label, directionMeta.chip) : ""}
-        ${chip(stateMeta.label, stateMeta.chip)}
-        ${chip(horizonLabel(opportunity.primary_horizon || ""), "chip-neutral")}
-      </span>
-      <span class="tws-list-item__meta">${escapeHtml(String(setupLabel))}</span>
-    </button>`;
+function renderOpportunityChoices(selection) {
+  const choices = selection.choices || [];
+  if (choices.length < 2) return "";
+  return `<div class="tws-horizon-switch tws-opportunity-switch" role="group" aria-label="选择交易机会">
+    ${choices.map(({ opportunity }, index) => {
+      const selected = selection.activeRow?.opportunity.opportunity_id === opportunity.opportunity_id;
+      const setup = SETUP_LABELS[opportunity.setup] || `机会 ${index + 1}`;
+      const state = isTerminalOpportunity(opportunity)
+        ? "已结束" : OPPORTUNITY_STATE_META[opportunity.state]?.label;
+      const label = [setup, DIRECTION_META[opportunity.direction]?.label, state].filter(Boolean).join(" · ");
+      return `<button type="button" class="tws-horizon-btn${selected ? " is-active" : ""}"
+        data-ws-opportunity="${escapeHtml(opportunity.opportunity_id)}"
+        aria-pressed="${selected}">${escapeHtml(label)}</button>`;
+    }).join("")}
+  </div>`;
 }
 
-export function renderLeftList(payload, selection, pendingInstrument = null) {
+export function renderLeftList(payload, selection, pendingInstrument = null, instrumentOptions = null) {
   const data = normalizePayload(payload);
-  const selectedId = selection.instrument ? selection.instrument.instrument_id : null;
-  const instrumentButtons = data.instruments
-    .filter((item) => instrumentMatchesMarket(item, selection.market))
+  const selectedId = selection.instrument?.instrument_id || pendingInstrument;
+  const published = data.instruments.filter((item) => instrumentMatchesMarket(item, selection.market));
+  // The catalog supplies navigation only. Prices and judgments stay bound to their publication.
+  let ids = instrumentOptions;
+  if (Array.isArray(ids) && selection.market === MARKET_CRYPTO) {
+    // Older servers only advertise the default. Keep other active Crypto instruments
+    // from this publication selectable without restoring archived symbols.
+    const active = new Set(appState.instruments.map((item) => item.id));
+    const extra = published.map((item) => item.instrument_id).filter((id) => active.has(id));
+    ids = [...new Set([...ids, ...extra])].filter((id) => !isRetiredCryptoInstrument(id));
+  }
+  const choices = Array.isArray(ids)
+    ? ids.map((id) => published.find((item) => item.instrument_id === id)
+      || { instrument_id: id, asset: id.replace(/-usdt-perp$/i, "").toUpperCase() })
+    : published;
+  const instrumentButtons = choices
     .map((item) => {
       const isActive = item.instrument_id === selectedId;
       // 刚点选、数据尚未到达的标的：标 is-pending 但不标 is-active，
@@ -962,16 +1008,43 @@ export function renderLeftList(payload, selection, pendingInstrument = null) {
     <div class="tws-instrument-options">${instrumentButtons || '<span class="tws-caption">尚未接入可选标的。</span>'}</div>`;
 }
 
+function priceSourceName(selection) {
+  if (selection.chartWindowSource === "structure_bundle") return "结构页行情";
+  if (selection.chartWindowSource === "analysis_bundle") return "技术指标页行情";
+  return "工作区收盘序列";
+}
+
+// Use the selected publication, including any higher-timeframe substitution.
+// The zoom level, thumbnail crop and 20-bar range are not history counts.
+function coverageLabel(window, count) {
+  if (!count) return "";
+  const first = window.priceCandles?.[0];
+  const timeframe = first?.timeframe || window.series?.[0]?.bar_interval || TIMEFRAME[window.horizon];
+  const period = { "4h": "4 小时线", "1d": "日线", "1w": "周线", "30d": "月线", "1M": "月线" }[timeframe];
+  const venue = String(first?.source || window.instrument?.venue || "").split(":")[0].toLowerCase();
+  const exchange = { okx: "OKX", gateio: "Gate.io", binance: "Binance" }[venue];
+  return [exchange, priceSourceName(window), `${count} 根${period || "K 线"}`].filter(Boolean).join(" · ");
+}
+
 export function renderChartPanel(payload, selection) {
-  const reading = structureReading(selection.references?.structure);
   const chartSelection = referenceChartSelection(selection);
-  const levels = reading.levels.length ? `<dl class="tws-facts">${reading.levels.map((item) => factRow(item.label, decimalOrPending(item.price, "待确认"))).join("")}</dl>` : "";
+  const paired = chartSelection.chartWindowOrigin === "structure_published";
+  const reading = paired ? structureReading(selection.references.structure) : { levels: [] };
+  const levelRows = reading.levels.map(({ label, price }) => {
+    if (price == null || price === "") return factRow(label, pendingValue("待确认"));
+    const display = formatLevelPrice(price);
+    return factRow(label, `<span title="${escapeHtml(price)}">${escapeHtml(display)}</span>`);
+  });
+  const levels = levelRows.length ? `<dl class="tws-facts">${levelRows.join("")}</dl>` : "";
   // 标题兑现：没有已确认形态时不要继续承诺"关键位"。此时图上仍画出区间与骨架
   // 几何，但系统没有给出可执行的关键价位——如实说明这一点，比留一个空区块让读者
   // 以为"关键位应该在下面"要好（ACCEPTANCE §1：空态必须说明原因）。
-  const hasConfirmedStructure = Boolean(reading.primary);
-  const titleSuffix = hasConfirmedStructure ? "主图 · 结构与关键位" : "主图 · 收盘与结构几何";
-  const noPrimaryNote = hasConfirmedStructure
+  const titleSuffix = !paired ? "主图 · 价格走势" : reading.levels.length ? "主图 · 结构与关键位" : "主图 · 收盘与结构几何";
+  const coverage = coverageLabel(chartSelection, chartSelection.observations?.length);
+  const sourceNote = coverage
+    ? `<p class="tws-caption" data-ws-price-source="${chartSelection.chartWindowSource}">${escapeHtml(coverage)}${paired ? "" : "，暂无配套结构，未叠加形态或交易价位。"}</p>`
+    : "";
+  const noPrimaryNote = !paired || reading.primary || reading.view?.search || reading.reversals?.length
     ? ""
     : `<p class="tws-caption" data-ws-no-primary-structure>暂无已确认形态，图上仅显示已发布的摆动骨架与区间几何；确认后会在此列出关键位。</p>`;
   // 主图画的是**结构发布配对**的 K 线窗口，工作区机会用的是独立刷新的行情窗口；
@@ -984,14 +1057,16 @@ export function renderChartPanel(payload, selection) {
   //     就说没有差异，也不能说成"滞后 0 天"；
   //   - 主图**领先**工作区（结构发布比机会快）：方向必须反过来写，否则把领先
   //     说成滞后就是错误事实。
-  const window = windowDelta(chartSelection, payload);
+  const window = reading.view?.expanded ? null : windowDelta(chartSelection, payload);
   const windowNote = window
     ? `<p class="tws-caption" data-ws-window-delta data-ws-window-relation="${escapeHtml(window.relation)}">${escapeHtml(window.text)}</p>`
     : "";
   return `${sectionHead(titleSuffix, "")}
+    ${sourceNote}
     ${renderPriceChart(chartSelection)}
     ${windowNote}
-    ${reading.primary ? `<div class="tws-structure-reading"><h3>${escapeHtml(reading.primary.display_name || "当前形态")}</h3><p>${escapeHtml(reading.primary.explanation?.summary || "")}</p>${levels}</div>` : noPrimaryNote}`;
+    ${reading.primary ? `<div class="tws-structure-reading"><h3>${escapeHtml(reading.primary.display_name || "当前形态")}</h3><p>${escapeHtml(reading.primary.explanation?.summary || "")}</p>${levels}</div>` : reading.reversals?.length ? levels : noPrimaryNote}
+    ${reading.view?.history ? `<p class="tws-caption" data-retired-pattern>${escapeHtml(reading.view.history)}</p>` : ""}`;
 }
 
 /** 结构发布窗口的最后一个已闭合时刻（UTC ISO）；无数据返回空串。 */
@@ -1023,24 +1098,14 @@ export function windowDelta(chartSelection, payload) {
   const workspaceLabel = utcStampLabel(workspaceMs);
   const later = structureMs > workspaceMs;
   const gap = Math.abs(structureMs - workspaceMs);
-  // 2026-11-21（Codex 复核 T02）：窗口归属必须按真的来源写，不能一律说"结构
-  // 发布配对"。回退窗口用的是分析 bundle 的 K 线，那时候它没有结构几何，
-  // 写"结构发布配对"是错误事实。
-  const origin = String(chartSelection?.chartWindowOrigin || "structure_published");
-  const hasGeometry = chartSelection?.chartWindowHasStructureGeometry !== false;
-  const windowName = origin === "fallback" ? "分析回退窗口" : "结构发布配对的 K 线";
-  const ownerNote =
-    origin === "fallback"
-      ? hasGeometry
-        ? "（结构几何暂不可用，改用分析来源的同身份 K 线）"
-        : "（结构与分析均未提供结构几何，仅显示收盘序列）"
-      : "";
+  const origin = chartSelection?.chartWindowOrigin || "structure_published";
+  const windowName = origin === "fallback" ? priceSourceName(chartSelection) : "结构发布配对的 K 线";
   const aheadText = `主图使用${windowName}（至 ${structureLabel}），比工作区行情窗口（至 ${workspaceLabel}）更新 ${durationLabel(gap)}；图上证据可能已包含机会尚未采用的收盘。`;
   const behindText = `主图使用${windowName}（至 ${structureLabel}）；工作区行情窗口已到 ${workspaceLabel}，主图窗口落后 ${durationLabel(gap)}。`;
   return {
     relation: later ? "structure_ahead" : "structure_behind",
     origin,
-    text: `${later ? aheadText : behindText}${ownerNote}`,
+    text: later ? aheadText : behindText,
   };
 }
 
@@ -1195,7 +1260,7 @@ function renderFrozenGeometryRows(plan) {
  * `research_only` / `execution_authority` 是后端固定字段（不是可选展示项）：
  * 少写一句就会被读成"系统让我下单"。
  */
-function renderSavedPlan(plan, selection) {
+export function renderSavedPlan(plan, selection) {
   const budgetVersion = plan.budget_version ? String(plan.budget_version) : "";
   return `
     <h3>已保存计划</h3>
@@ -1207,6 +1272,25 @@ function renderSavedPlan(plan, selection) {
         : pendingValue("记录未带预算口径"))}
       ${factRow("保存时刻", timeCell(plan.created_at, "缺保存时刻"))}
     </dl>`;
+}
+
+function renderOtherReservations(state, busy) {
+  const older = state.otherReservations || [];
+  return `
+    ${state.reservationWarning ? `<p role="status" class="tws-caption">${escapeHtml(state.reservationWarning)}</p>` : ""}
+    ${older.length ? `<details data-ws-previous-reservations>
+      <summary>其他仍占用预算的计划（${older.length}）</summary>
+      <p class="tws-caption">以下版本属于同一机会。释放只退回原预留额度，计划金额可能与预留额度不同。</p>
+      ${older.map((item) => `
+        <dl class="tws-facts">
+          ${factRow("计划标识", escapeHtml(item.plan_id))}
+          ${factRow("绑定快照", escapeHtml(item.snapshot_id))}
+          ${factRow("计划金额", decimalOrPending(item.amount, "未提供计划金额"))}
+        </dl>
+        <button type="button" class="tws-btn" data-ws-plan-action="release-previous"
+          data-ws-previous-id="${escapeHtml(item.plan_id)}" ${busy ? "disabled" : ""}>释放此版本预留</button>
+      `).join("")}
+    </details>` : ""}`;
 }
 
 /**
@@ -1222,12 +1306,31 @@ function renderSavedPlan(plan, selection) {
  *   notice    一次性提示（成功/失败说明，已翻译为业务文案）
  * 该状态缺省时按"未开始"渲染：先给出资格结论，不摆一份死表单。
  */
-function renderPlanWorkspace(selection) {
-  const eligibility = describePlanEligibility(selection);
+function renderPlanWorkspace(selection, eligibility) {
   const state = selection.planUi && typeof selection.planUi === "object" ? selection.planUi : {};
   const stage = state.stage ? String(state.stage) : "idle";
+  const busy = ["saving", "releasing", "reserving"].includes(stage);
+  const notice = state.notice ? String(state.notice) : "";
+  const noticeTone = state.noticeTone === "danger" ? " is-danger" : "";
+  const noticeHtml = notice
+    ? `<p class="tws-plan-notice${noticeTone}" role="status" data-ws-plan-notice>${escapeHtml(notice)}</p>`
+    : "";
+  const budgetRows = buildBudgetRows(state.budget);
+  const budgetDetails = budgetRows.length
+    ? `<dl class="tws-facts">${budgetRows.map((row) => factRow(
+        row.label, row.mono ? `<span class="tws-mono">${escapeHtml(row.value)}</span>` : escapeHtml(row.value),
+      )).join("")}</dl>`
+    : "";
+
+  const otherReservations = renderOtherReservations(state, busy);
 
   if (!eligibility.eligible) {
+    const opportunity = selection.activeRow?.opportunity;
+    const finished = isTerminalOpportunity(opportunity)
+      || eligibility.blockers.some((item) => item.detailCode === "plan_target_missing");
+    const saved = state.saved;
+    const canManage = matchesPlanScope(saved, selection)
+      && saved.plan_id === selection.plan?.plan_id && ["reserved", "released"].includes(saved.status);
     return `
       <section class="tws-plan" data-ws-plan-section data-ws-plan-stage="ineligible">
         <h3>建立研究计划</h3>
@@ -1242,7 +1345,12 @@ function renderPlanWorkspace(selection) {
             )
             .join("")}
         </ul>
-        <p class="tws-caption">条件补齐后会在此出现可填写的计划表单。</p>
+        ${finished ? "" : '<p class="tws-caption">条件补齐后会在此出现可填写的计划表单。</p>'}
+        ${noticeHtml}
+        ${canManage || budgetDetails ? "<h4>已保存计划的预算</h4>" : ""}
+        ${budgetDetails}
+        ${canManage ? renderPlanActions(state, busy, selection, true) : ""}
+        ${otherReservations}
       </section>`;
   }
 
@@ -1253,7 +1361,6 @@ function renderPlanWorkspace(selection) {
     state.preview && typeof state.preview === "object" ? state.preview : buildPlanPreview(draft, { direction });
   const snapshotId = eligibility.snapshotId;
   const opportunity = selection.activeRow.opportunity;
-  const busy = ["saving", "reserving", "releasing"].includes(stage);
   const fieldError = (name) => planFieldError(errors, name);
   const errorRow = (name) => {
     const text = fieldError(name);
@@ -1309,13 +1416,6 @@ function renderPlanWorkspace(selection) {
         .join("")}</div>`
     : "";
 
-  const notice = state.notice ? String(state.notice) : "";
-  const noticeTone = state.noticeTone === "danger" ? " is-danger" : "";
-  const noticeHtml = notice
-    ? `<p class="tws-plan-notice${noticeTone}" role="status" data-ws-plan-notice>${escapeHtml(notice)}</p>`
-    : "";
-
-  const budgetRows = buildBudgetRows(state.budget);
   const budgetFormOpen = Boolean(state.budgetFormOpen);
   const budgetDraft = typeof state.budgetDraft === "string" ? state.budgetDraft : "";
   const budgetError = errorRow("total");
@@ -1344,21 +1444,7 @@ function renderPlanWorkspace(selection) {
   const budgetHtml = `
     <div class="tws-plan-budget" ${budgetRows.length ? "data-ws-plan-budget" : 'data-ws-plan-budget="undeclared"'}>
       <h4>研究预算</h4>
-      ${
-        budgetRows.length
-          ? `<dl class="tws-facts">
-        ${budgetRows
-          .map(
-            (row) => `
-          <div class="tws-fact-row">
-            <dt>${escapeHtml(row.label)}</dt>
-            <dd>${row.mono ? `<span class="tws-mono">${escapeHtml(row.value)}</span>` : escapeHtml(row.value)}</dd>
-          </div>`,
-          )
-          .join("")}
-      </dl>`
-          : '<p class="tws-caption">该级别与市场尚未声明研究预算。声明总额后才能预留；未声明前不给出任何可用额度。</p>'
-      }
+      ${budgetDetails || '<p class="tws-caption">该级别与市场尚未声明研究预算。声明总额后才能预留；未声明前不给出任何可用额度。</p>'}
       ${budgetForm}
     </div>`;
 
@@ -1435,17 +1521,19 @@ function renderPlanWorkspace(selection) {
       ${globalErrorHtml}
       ${editorHtml}
       ${budgetHtml}
-      ${renderPlanActions(state, busy)}
+      ${renderPlanActions(state, busy, selection)}
+      ${otherReservations}
     </section>`;
 }
 
 /** 已保存计划的后续动作：预留/释放 + 读回身份。 */
-function renderPlanActions(state, busy) {
+function renderPlanActions(state, busy, selection, releaseOnly = false) {
   const saved = state.saved && typeof state.saved === "object" ? state.saved : null;
   if (!saved) return "";
   const status = saved.status ? String(saved.status) : "";
-  const canReserve = status === "draft";
-  const canRelease = status === "reserved";
+  const matched = matchesPlanScope(saved, selection) && saved.plan_id === selection.plan?.plan_id;
+  const canReserve = matched && status === "draft" && saved.snapshot_id === planSnapshotId(selection);
+  const canRelease = matched && status === "reserved";
   return `
     <div class="tws-plan-saved" data-ws-plan-saved="true">
       <p class="tws-caption">
@@ -1453,9 +1541,9 @@ function renderPlanActions(state, busy) {
         · 状态 ${escapeHtml(planStatusLabel(status))}
       </p>
       <div class="tws-plan-actions">
-        <button type="button" class="tws-btn" data-ws-plan-action="reserve" ${
+        ${releaseOnly ? "" : `<button type="button" class="tws-btn" data-ws-plan-action="reserve" ${
           canReserve && !busy ? "" : "disabled"
-        }>预留预算</button>
+        }>预留预算</button>`}
         <button type="button" class="tws-btn" data-ws-plan-action="release" ${
           canRelease && !busy ? "" : "disabled"
         }>释放预留</button>
@@ -1464,11 +1552,36 @@ function renderPlanActions(state, busy) {
     </div>`;
 }
 
+export function renderEmptyConditions(payload, selection) {
+  const sourceUnavailable = Object.values(selection.references || {}).some((ref) => ["failed", "missing"].includes(ref?.state));
+  // 支持范围随发布源变化，只说明当前序列的限制。
+  const structureReason = String(payload?.structure_reason || "");
+  const unconfirmedText = (() => {
+    if (structureReason === "series_timeframe_not_supported") {
+      return "该交易级别暂不提供结构确认，因此不显示交易条件。行情与关键价位仍照常显示。";
+    }
+    if (structureReason === "series_bar_calendar_not_supported") {
+      return "该序列的日界与结构判定口径不一致，交易条件待确认；行情与关键价位仍照常显示。";
+    }
+    return "交易条件尚未确认。";
+  })();
+  // 2026-11-21（Codex 复核 T02）：这两种状态可以**同时成立**，不能互相遮蔽。
+  // 周线永久不支持结构判定（能力边界），而附属分析源此刻可能恰好也缺数
+  // （临时状态）。旧写法按 sourceUnavailable 短路，只显示"分析尚未就绪"，
+  // 读者会一直等一个永不满足的条件。现在两句并列，先讲永久限制，再讲临时缺数。
+  const permanent = payload?.structure_source === "unconfirmed" ? unconfirmedText : "";
+  const temporary = sourceUnavailable ? "分析尚未就绪，交易条件待确认。" : "";
+  const emptyText = [permanent, temporary].filter(Boolean).join(" ")
+    || "当前级别暂无已发布机会。";
+  return `<p class="tws-condition-empty" data-ws-condition-state="${sourceUnavailable ? "analysis_pending" : payload?.structure_source === "unconfirmed" ? "structure_unsupported" : "no_opportunity"}">${emptyText}</p>`;
+}
+
 export function renderConditionsPanel(payload, selection) {
   const row = selection.activeRow;
   const opportunity = row ? row.opportunity : null;
   const plan = selection.plan;
 
+  const eligibility = describePlanEligibility(selection);
   let opportunityBlock;
   if (opportunity) {
     const stateMeta = OPPORTUNITY_STATE_META[opportunity.state] || {
@@ -1477,12 +1590,47 @@ export function renderConditionsPanel(payload, selection) {
     };
     const directionMeta = DIRECTION_META[opportunity.direction] || null;
     const setupLabel = SETUP_LABELS[opportunity.setup] || opportunity.setup || PENDING_TEXT;
+    const validity = opportunity.current_validity || {};
+    const terminalLabels = {
+      stop_hit: "后续已触及保护位", target_hit: "后续已触及目标位",
+      path_ambiguous: "后续同根触及保护与目标，路径待核验",
+      invalidated: "条件已失效", expired_no_trigger: "条件已过期",
+      observation_exhausted: "观察窗口已结束",
+    };
+    const validityLabel = validity.status === "verified"
+      ? "已核验至最近完整 K 线"
+      : validity.status === "terminal"
+        ? terminalLabels[validity.terminal_kind] || "该判断已终止"
+        : validity.reason === "trigger_reassessment_due" ? "原形态已到复核期，需重新核验"
+          : validity.reason === "trigger_review_inconsistent" ? "原形态复核记录不一致，当前有效性待核验"
+            : "当前有效性待核验";
+    const terminal = isTerminalOpportunity(opportunity);
+    const terminalTime = validity.terminal_at
+      ? factRow(validity.reason === "judgment_terminal" ? "本版终态记录时刻" : "原形态终态收盘", timeCell(validity.terminal_at)) : "";
+    const triggerHistory = opportunity.state === "triggered" ? `
+      <div data-ws-trigger-validity="${escapeHtml(validity.status || "unverified")}">
+        <p class="tws-caption">历史触发事实，不代表当前成交或持仓。${escapeHtml(validityLabel)}。</p>
+        <dl class="tws-facts">
+          ${factRow("触发确认收盘", opportunity.triggered_at ? timeCell(opportunity.triggered_at) : "旧快照未留存触发时刻")}
+          ${factRow("核验至", validity.checked_through ? timeCell(validity.checked_through) : "尚无完整路径核验")}
+          ${factRow("核验发布", validity.review_published_at ? timeCell(validity.review_published_at) : "尚无核验发布")}
+          ${validity.last_checked_at ? factRow("后台最近复核", timeCell(validity.last_checked_at)) : ""}
+          ${terminalTime}
+        </dl>
+      </div>` : terminal ? `
+      <div data-ws-trigger-validity="terminal">
+        <p class="tws-caption">${escapeHtml(terminalLabels[validity.terminal_kind] || "该判断已结束")}。</p>
+        ${terminalTime ? `<dl class="tws-facts">${terminalTime}</dl>` : ""}
+      </div>` : "";
     const trigger = opportunity.trigger && typeof opportunity.trigger === "object" ? opportunity.trigger : {};
     const invalidation =
       opportunity.invalidation && typeof opportunity.invalidation === "object" ? opportunity.invalidation : {};
+    const missingTarget = eligibility.blockers.some(
+      (item) => item.detailCode === "plan_target_missing" && item.code === "plan_blocked_reason");
     const triggerRows = Object.entries(trigger)
       .map(([key, value]) =>
-        factRow(CONDITION_LABELS[key] || key, decimalOrPending(value, "该触发条件价位缺失")),
+        factRow(CONDITION_LABELS[key] || key, key === "target" && value == null && missingTarget
+          ? "原判断无可核验目标" : decimalOrPending(value, "该触发条件价位缺失")),
       )
       .join("");
     const invalidationRows = Object.entries(invalidation)
@@ -1490,78 +1638,38 @@ export function renderConditionsPanel(payload, selection) {
         factRow(CONDITION_LABELS[key] || key, decimalOrPending(value, "该失效条件价位缺失")),
       )
       .join("");
-    const blocked = Array.isArray(opportunity.blocked_reasons) ? opportunity.blocked_reasons : [];
-    const blockedHtml = blocked.length
-      ? `<ul class="tws-inline-list">${blocked
-          .map((reason) => describeBlockedReason(reason)?.text || "交易条件尚待核验")
-          .filter((text, index, all) => all.indexOf(text) === index)
-          .map((text) => `<li>${escapeHtml(text)}</li>`)
-          .join("")}</ul>`
-      : '<span class="tws-caption">无附加限制</span>';
 
     opportunityBlock = `
       <div class="tws-opportunity">
         <div class="tws-opportunity__head">
           <span>${escapeHtml(selection.instrument?.asset || "交易机会")}</span>
           ${directionMeta ? chip(directionMeta.label, directionMeta.chip) : ""}
-          ${chip(stateMeta.label, stateMeta.chip)}
+          ${chip(terminal && opportunity.state !== "triggered" ? "已结束" : stateMeta.label, terminal ? "chip-neutral" : stateMeta.chip)}
           ${chip(String(setupLabel), "chip-neutral")}
         </div>
-
+        ${triggerHistory}
         <h3>触发条件</h3>
         <dl class="tws-facts">${triggerRows || `<div class="tws-fact-row"><dt>条件</dt><dd>${pendingValue("未提供触发条件")}</dd></div>`}</dl>
         <h3>失效条件</h3>
         <dl class="tws-facts">${invalidationRows || `<div class="tws-fact-row"><dt>条件</dt><dd>${pendingValue("未提供失效条件")}</dd></div>`}</dl>
         <dl class="tws-facts">
           ${factRow("有效期至", timeCell(opportunity.expires_at, "未提供有效期"))}
-          ${factRow("独立限制", blockedHtml)}
         </dl>
       </div>`;
   } else {
-    const sourceUnavailable = Object.values(selection.references || {}).some((ref) => ["failed", "missing"].includes(ref?.state));
-    // 2026-11-21：`unconfirmed` 必须说清是哪一种未确认。
-    //
-    // 周线的结构链路当前不支持该研究周期（后端 reason =
-    // `series_timeframe_not_supported`），这不是"再等一会就好"，而是"这个周期没有
-    // 结构判定能力"。只写"交易条件尚未确认"会让读者一直等。用业务语言讲清归属，
-    // 不暴露内部 reason code。
-    const structureReason = String(payload?.structure_reason || "");
-    const unconfirmedText = (() => {
-      if (structureReason === "series_timeframe_not_supported") {
-        return "该交易级别暂不提供结构确认（当前只对日线与 4H 做结构判定），因此不给交易条件；行情与关键价位仍照常显示。";
-      }
-      if (structureReason === "series_bar_calendar_not_supported") {
-        return "该序列的日界与结构判定口径不一致，交易条件待确认；行情与关键价位仍照常显示。";
-      }
-      return "交易条件尚未确认。";
-    })();
-    // 2026-11-21（Codex 复核 T02）：这两种状态可以**同时成立**，不能互相遮蔽。
-    // 周线永久不支持结构判定（能力边界），而附属分析源此刻可能恰好也缺数
-    // （临时状态）。旧写法按 sourceUnavailable 短路，只显示"分析尚未就绪"，
-    // 读者会一直等一个永不满足的条件。现在两句并列，先讲永久限制，再讲临时缺数。
-    const permanent = payload?.structure_source === "unconfirmed" ? unconfirmedText : "";
-    const temporary = sourceUnavailable ? "分析尚未就绪，交易条件待确认。" : "";
-    const emptyText = [permanent, temporary].filter(Boolean).join(" ")
-      || "当前级别暂无已发布机会。";
-    opportunityBlock = `<p class="tws-condition-empty" data-ws-condition-state="${sourceUnavailable ? "analysis_pending" : payload?.structure_source === "unconfirmed" ? "structure_unsupported" : "no_opportunity"}">${emptyText}</p>`;
+    opportunityBlock = renderEmptyConditions(payload, selection);
   }
-
-  let planBlock;
-  if (plan) {
-    planBlock = renderSavedPlan(plan, selection);
-  } else {
-    planBlock = opportunity ? `
-      <h3>计划</h3>
-      <div class="tws-empty">
-        <p>当前机会暂无已保存计划。</p>
-
-      </div>` : "";
-  }
-  // U2：计划表单（资格预检 + 预览 + 保存 + 预留/释放）。计划块之后单独成段，
-  // 因为它有独立的生命周期状态（草案/预览/已保存），不属于"已发布事实"。
-  planBlock = `${planBlock}${opportunity || plan ? renderPlanWorkspace(selection) : ""}`;
 
   const budget = selection.budgetPolicy;
+  if (!opportunity && !plan && !budget) {
+    return opportunityBlock;
+  }
+
+  let planBlock = "";
+  if (opportunity || plan) {
+    const workspace = renderPlanWorkspace(selection, eligibility);
+    planBlock = (plan ? renderSavedPlan(plan, selection) : "") + workspace;
+  }
   let budgetBlock;
   if (budget) {
     const weights = budget.horizon_weights && typeof budget.horizon_weights === "object" ? budget.horizon_weights : {};
@@ -1587,7 +1695,7 @@ export function renderConditionsPanel(payload, selection) {
   }
 
   return `
-    ${sectionHead("交易条件与计划", "")}
+    ${renderOpportunityChoices(selection)}
     <div class="tws-condition-grid">
       <div class="tws-condition-opportunity">${opportunityBlock}</div>
       ${planBlock ? `<div class="tws-condition-plan">${planBlock}</div>` : ""}
@@ -1603,45 +1711,81 @@ function renderEvidenceGroup(title, bodyHtml) {
     </div>`;
 }
 
-export function renderEvidenceBand(payload, selection) {
+export function renderContextGroups(selection) {
   const groups = [];
   const context = selection.context;
   for (const group of context?.environment?.groups || []) {
-    const values = (group.core_values || []).filter((item) => item.display_value != null);
+    const values = (group.core_values || []).filter((item) => item.display_value != null && (!item.availability || item.availability === "ready"));
     if (!values.length) continue;
     groups.push(renderEvidenceGroup(group.label || "市场环境", `<dl class="tws-facts">${values.map((item) =>
-      factRow(item.label || "环境读数", `${escapeHtml(String(item.display_value))} ${escapeHtml(item.unit || "")}<small>${item.availability === "stale" ? "历史值 · " : ""}${escapeHtml(formatUtc(item.event_time) || "")}</small>`),
+      factRow(item.label || "环境读数", `${escapeHtml(String(item.display_value))} ${escapeHtml(item.unit || "")}<small>${escapeHtml(formatUtc(item.event_time) || "")}</small>`),
     ).join("")}</dl>`));
   }
   const events = context?.event_timeline?.summary_events || [];
-  if (events.length) groups.push(renderEvidenceGroup("近期事件", `<ul class="tws-inline-list">${events.map((item) =>
-    `<li>${escapeHtml(item.display_title || item.event_type || "市场事件")} · ${escapeHtml(formatUtc(item.event_time) || "")} ${item.pending_release ? "等待公布" : ""}</li>`,
+  if (events.length) groups.push(renderEvidenceGroup("近期事件", `<ul class="tws-event-tags" role="list">${events.map((item) =>
+    `<li><strong>${escapeHtml(item.display_title || item.event_type || "市场事件")}</strong>
+      <span class="tws-event-meta">
+        ${item.event_time ? `<time datetime="${escapeHtml(item.event_time)}">${escapeHtml(formatUtc(item.event_time))}</time>` : ""}
+        ${item.pending_release ? "<span>等待公布</span>" : ""}
+      </span></li>`,
   ).join("")}</ul>`));
+  return `${groups.length ? `<div class="tws-evidence-grid">${groups.join("")}</div>` : ""}`;
+}
+
+function renderEvidenceBand(selection) {
+  return `${renderContextGroups(selection)}
+    ${renderJudgmentSection(selection)}`;
+}
+
+// Same lower bound as services/structure/classic.py. This is an explanation
+// for absent geometry, never a client-side veto of published results.
+const MIN_CLASSIC_CANDLES = 40;
+
+export function renderReadings(selection, kind = null) {
   const references = selection.references || {};
-  const sourceState = (ref) => ({ ready: "", stale: "更新中 · 上次分析", failed: "读取失败", missing: "等待分析" }[ref?.state || "missing"]);
+  const sourceState = (ref) => ref?.state === "ready" ? ""
+    : ref?.pending && ref.state !== "failed" ? "正在更新" : "暂无可用数据";
   // 日线 SMA 引用随 references 一起传：非日线周期的 SMA50/200 必须取自日线序列，
   // 不能由本周期收盘计算（合同 行 29/704）。
-  const technical = technicalReading({ ...references.analysis, dailySma: references.dailySma });
-  const structures = structureReading(references.structure);
-  const sourceHeader = (title, ref, href) => `<div class="tws-reading-head"><h3>${title}</h3><span role="status">${escapeHtml(sourceState(ref))}</span><a href="${href}" data-page-link>完整分析</a></div>`;
-  const query = new URLSearchParams({ instrument: selection.instrument?.instrument_id || "", timeframe: selection.series?.[0]?.bar_interval || ({ weekly: "1w", daily: "1d", h4: "4h" }[selection.horizon]) });
+  const technical = kind === "structure" ? [] : technicalReading({ ...references.analysis, dailySma: references.dailySma });
+  const structures = kind === "analysis" ? { cards: [] } : structureReading(references.structure);
+  const technicalCoverage = coverageLabel({
+    chartWindowSource: "analysis_bundle", priceCandles: references.analysis?.bundle?.candles,
+  }, technical[0]?.chart?.times?.length);
+  const preview = kind === "analysis" ? {} : structurePreviewSelection(selection);
+  const bars = preview.priceCandles?.length || 0;
+  const structureCoverage = coverageLabel(preview, bars || preview.observations?.length);
+  const shortHistory = bars > 0 && bars < MIN_CLASSIC_CANDLES && !structures.primary && !structures.reversals?.length;
+  const traditional = selection.market === MARKET_TRADITIONAL;
+  const nativeNote = (ref) => ref?.nativeDay
+    ? '<p class="tws-caption" data-ws-native-day>OKX 原生日线于 16:00 UTC 开始，仅供对照。工作区主图采用 00:00 UTC 日线。</p>' : "";
+  const dailyNote = references.dailySma?.nativeDay && !references.dailySma.bundle
+    ? "日线 SMA 暂缺，OKX 原生日线与工作区日界不同。"
+    : "";
+  const sourceHeader = (title, ref, href, coverage) => `<div class="tws-reading-head"><h3>${title}</h3>
+    ${coverage ? `<span data-ws-coverage>${escapeHtml(coverage)}</span>` : ""}
+    <span role="status" aria-busy="${Boolean(ref?.pending && ref.state !== "ready")}">${escapeHtml(sourceState(ref))}</span><a href="${href}" data-page-link>完整分析</a></div>`;
+  const query = new URLSearchParams({ instrument: selection.instrument?.instrument_id || "", timeframe: selection.series?.[0]?.bar_interval || TIMEFRAME[selection.horizon] });
   return `
     ${sectionHead("技术与结构研判", "")}
     <div class="tws-reading-grid">
       <section data-ws-reference="analysis" data-source-state="${escapeHtml(references.analysis?.state || "missing")}">
-        ${sourceHeader("技术指标", references.analysis, `/indicators-page?${query}`)}
-        ${technical.length ? `<div class="tws-technical-readings">${technical.map((item) => `<article><h4>${escapeHtml(item.title)}</h4>${renderIndicatorChart(item)}<p>${escapeHtml(item.text)}</p></article>`).join("")}</div>` : `<p class="tws-caption">${escapeHtml(sourceState(references.analysis))}</p>`}
+        ${sourceHeader("技术指标", references.analysis, `${traditional ? "/traditional/indicators" : "/indicators-page"}?${query}`, technicalCoverage)}
+        ${nativeNote(references.analysis)}
+        ${dailyNote ? `<p class="tws-caption" data-ws-daily-sma-note>${dailyNote}</p>` : ""}
+        ${technical.length ? `<div class="tws-technical-readings">${technical.map((item) => `<article><h4>${escapeHtml(item.title)}</h4>${renderIndicatorChart(item)}<p>${escapeHtml(item.text)}</p></article>`).join("")}</div>` : references.analysis?.pending ? renderSkeletonPanel("技术指标") : ""}
       </section>
       <section data-ws-reference="structure" data-source-state="${escapeHtml(references.structure?.state || "missing")}">
-        ${sourceHeader("形态结构", references.structure, `/structure-page?${query}`)}
+        ${sourceHeader("形态结构", references.structure, `${traditional ? "/traditional/structure" : "/structure-page"}?${query}`, structureCoverage)}
+        ${nativeNote(references.structure)}
+        ${shortHistory ? `<p class="tws-caption" data-ws-short-history>历史不足 ${MIN_CLASSIC_CANDLES} 根，经典形态待确认。</p>` : ""}
+        ${structures.view?.search && !references.structure?.nativeDay ? `<p class="tws-caption" data-structure-search>${escapeHtml(structures.view.search)}</p>` : ""}
         <div class="tws-structure-evidence">
-          ${renderStructureChart(selection)}
+          ${kind === "analysis" ? "" : renderStructureChart(selection)}
           ${structures.cards.length ? `<div>${structures.cards.map((item) => `<article class="tws-structure-card"><div><h4>${escapeHtml(item.title)}</h4><span>${escapeHtml(item.state)}</span></div>${item.reasons.length ? `<ul>${item.reasons.map((reason) => `<li>${escapeHtml(String(reason))}</li>`).join("")}</ul>` : ""}</article>`).join("")}</div>` : ""}
         </div>
       </section>
-    </div>
-    ${groups.length ? `<div class="tws-evidence-grid">${groups.join("")}</div>` : ""}
-    ${renderJudgmentSection(selection)}`;
+    </div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1788,14 +1932,16 @@ function renderFrozenAssumptionBlock(assumptions, shownCodes = new Set()) {
     </div>`;
 }
 
-function renderJudgmentFacts(record, lifecycle) {
+function renderJudgmentFacts(record, lifecycle, comparison) {
   const triggerRows = record.triggerRows
     .map((row) => factRow(row.label, `<span class="tws-mono">${escapeHtml(row.value)}</span>`))
     .join("");
   // 生命周期只显示 API 派生的一处结论：`state` 是发布时冻结的分析状态，追踪终态
   // 发生在发布之后。两个都当标题结论会让「已触发」和「已触及止损」并排出现。
   // 冻结状态保留在下方技术明细里（可追溯，但不做标题结论）。
-  const lifecycleLabel = lifecycle && lifecycle.label ? lifecycle.label : null;
+  const lifecycleLabel = lifecycle?.source === "frozen_state"
+    ? "仅有原判断 · " + (judgmentStateLabel(record.state) || PENDING_TEXT)
+    : lifecycle?.label || null;
   const lifecycleTone =
     lifecycle && lifecycle.phase === "terminal"
       ? lifecycle.outcome === "target_hit" ? "chip-bull" : "chip-neutral"
@@ -1803,13 +1949,13 @@ function renderJudgmentFacts(record, lifecycle) {
         : lifecycle && lifecycle.phase === "unknown" ? "chip-warning" : "chip-neutral";
   const lifecycleNote =
     lifecycle && lifecycle.phase === "terminal" && lifecycle.terminal_at
-      ? `<span class="tws-caption">${escapeHtml(lifecycle.terminal_at)}</span>`
+      ? `<span class="tws-caption">终态记录于 ${timeCell(lifecycle.terminal_at)}</span>`
       : lifecycle && lifecycle.frozen_state && lifecycle.source !== "frozen_state"
         ? `<span class="tws-caption">发布时状态：${escapeHtml(judgmentStateLabel(lifecycle.frozen_state) || lifecycle.frozen_state)}</span>`
         : "";
   const stateCell = lifecycleLabel
     ? `<span class="tws-judgment-inline">${chip(lifecycleLabel, lifecycleTone)}${lifecycleNote}</span>`
-    : escapeHtml(judgmentStateLabel(record.state) || PENDING_TEXT);
+    : "发布时状态 · " + escapeHtml(judgmentStateLabel(record.state) || PENDING_TEXT);
   const invalidationRows = record.invalidationRows
     .map((row) => factRow(row.label, `<span class="tws-mono">${escapeHtml(row.value)}</span>`))
     .join("");
@@ -1848,6 +1994,7 @@ function renderJudgmentFacts(record, lifecycle) {
         : ""}
     </dl>
     ${renderJudgmentTechnicalDetail(record, lifecycle)}
+    ${renderConditionChanges(record, comparison)}
     <h4 class="tws-judgment-subhead">触发条件（冻结）</h4>
     <dl class="tws-facts">
       ${triggerRows || `<div class="tws-fact-row"><dt>条件</dt><dd>${pendingValue("冻结时没有触发条件")}</dd></div>`}
@@ -1923,6 +2070,7 @@ function renderJudgmentTechnicalDetail(record, lifecycle) {
         )
       : "";
   const rows = [
+    frozenRow,
     factRow("判断编号", `<span class="tws-mono">${escapeHtml(record.judgmentId || PENDING_TEXT)}</span>`),
     factRow("快照", `<span class="tws-mono">${escapeHtml(record.snapshotId || PENDING_TEXT)}</span>`),
     record.contentSha256
@@ -2076,8 +2224,8 @@ function renderTrackedBlock(tracked) {
         )}</span></p>
       </div>`;
   }
-  const events = buildEventRows(tracked.events);
-  const summary = summariseTrackedEvents(tracked.events);
+  const events = buildEventRows(tracked.events).reverse();
+  const summary = summariseTrackedEvents(tracked.events, events);
   const rawBacklog =
     tracked.backlog && tracked.backlog.unchecked_judgments !== undefined
       ? String(tracked.backlog.unchecked_judgments)
@@ -2121,6 +2269,7 @@ function renderTrackedBlock(tracked) {
         <h4 class="tws-judgment-subhead">后台追踪事实（权威）</h4>
         ${backlog !== null ? `<span class="tws-caption" data-ws-judgment-backlog>仍有 ${escapeHtml(backlog)} 条判断尚未到终态</span>` : ""}
       </div>
+      <p class="tws-caption">仅统计本次读取的各版本事件。同一结构可能多次发布，事件条数不能当作机会数。</p>
       ${summaryHtml}
       ${
         events.length
@@ -2207,19 +2356,86 @@ function renderEvolutionBlock(evolution) {
     </div>`;
 }
 
-function renderJudgmentRecord(record, trackingEntry, lifecycle) {
+function renderOriginalTrigger(record, origin) {
+  if (record.state !== "triggered") return "";
+  if (!origin?.triggered_at || !record.judgmentId || !record.snapshotId ||
+      origin.judgment_id !== record.judgmentId || origin.snapshot_id !== record.snapshotId) {
+    return `<p class="tws-caption" data-ws-origin="unknown">原形态在分析时已触发，原始触发时刻无法核实。下方追踪仅对应本版记录。</p>`;
+  }
+  const review = origin.review || {};
+  const outcome = {
+    target_hit: "触及目标位", stop_hit: "触及保护位",
+    path_ambiguous: "同根触及目标和保护位，先后未知",
+  }[review.terminal_kind];
+  const result = review.status === "terminal" ? outcome || "已结束"
+    : review.reason === "trigger_reassessment_due" ? "已到复核期"
+      : review.reason === "trigger_path_gap" ? "行情有缺口"
+        : review.status === "verified" ? "已核对至当时末根" : "路径待核实";
+  // Only used outside the zone. A positive gap may round to zero at two decimal places.
+  const gapPct = /^0(?:\.0+)?$/.test(origin.distance_pct)
+    ? "不足万分之一" : escapeHtml(String(origin.distance_pct)) + "%";
+  const gap = origin.position === "inside" ? "位于区间内"
+    : origin.boundary != null && origin.distance_pct != null && ["below", "above"].includes(origin.position)
+      ? `${origin.position === "above" ? "高于上沿" : "低于下沿"} ${gapPct}`
+      : "距离无法核实";
+  const rows = [
+    factRow("原形态触发收盘", timeCell(origin.triggered_at)),
+    factRow("截至分析时已过", review.elapsed_bars != null
+      ? escapeHtml(String(review.elapsed_bars)) + " 根完整 K 线" : "完整根数无法核实"),
+    review.reference_close_at && factRow("末根收盘时刻", timeCell(review.reference_close_at)),
+    review.reference_close != null && factRow("分析时末根收盘", escapeHtml(String(review.reference_close))),
+    factRow("相对原入场区", gap),
+    review.checked_through && factRow("原路径核对至", timeCell(review.checked_through)),
+    review.checked_through && review.bars_checked != null &&
+      factRow("实际核对", escapeHtml(String(review.bars_checked)) + " 根"),
+  ].filter(Boolean).join("");
+  return `<div class="tws-judgment-tracking" data-ws-origin="verified">
+    <div class="tws-evidence-item__head">${chip("原形态 · " + result, "chip-neutral")}
+      <span class="tws-caption">按本版条件回看触发后的行情，不能证明触发时已知这些条件。</span>
+    </div>
+    <dl class="tws-facts">${rows}</dl>
+  </div>`;
+}
+
+function renderObservation(record, observation) {
+  if (!observation || observation.judgment_id !== record.judgmentId) return "";
+  const timing = EVENT_TIMING_LABELS[observation.timing];
+  const note = OBSERVATION_NOTES[observation.metrics_status];
+  if (!timing || !note) return "";
+  const rows = [
+    observation.trigger_close_at && factRow(record.state === "triggered"
+      ? "本版触及入场区的 K 线收盘" : "本版追踪触发收盘", timeCell(observation.trigger_close_at)),
+    observation.terminal_close_at && factRow("终态 K 线收盘", timeCell(observation.terminal_close_at)),
+    observation.minutes_until_trigger_close != null &&
+      factRow(record.state === "triggered" ? "发布至触区收盘" : "发布至触发收盘", `${escapeHtml(String(observation.minutes_until_trigger_close))} 分钟`),
+    observation.minutes_between_closes != null &&
+      factRow(record.state === "triggered" ? "触区至终态收盘" : "触发至终态收盘", `${escapeHtml(String(observation.minutes_between_closes))} 分钟`),
+  ].filter(Boolean).join("");
+  return `<div class="tws-judgment-tracking" data-ws-observation="${escapeHtml(observation.timing)}">
+    <div class="tws-evidence-item__head">
+      ${chip(timing, "chip-neutral")}<span class="tws-caption">本版追踪 · 按事件 K 线收盘核对</span>
+    </div>
+    ${rows ? `<dl class="tws-facts">${rows}</dl>` : ""}
+    ${record.state === "triggered" ? '<p class="tws-caption">原形态在发布时已触发。本版追踪只记录后续行情，触价不会恢复计划或预算资格。</p>' : ""}
+    <p class="tws-caption">${escapeHtml(note)}触价不能证明成交，暂不计算风险倍数（R）、最大有利波动（MFE）和最大不利波动（MAE）。</p>
+  </div>`;
+}
+
+function renderJudgmentRecord(record, trackingEntry, origins, lifecycle, comparison, observation) {
   const shownCodes = new Set(record.unknownReasons.map((item) => item.code));
   return `
     <article class="tws-judgment-record" data-ws-judgment-record="${escapeHtml(record.judgmentId || "")}">
       <h4 class="tws-judgment-subhead">原始判断（发布时冻结，不可改写）</h4>
-      ${renderJudgmentFacts(record, lifecycle)}
+      ${renderOriginalTrigger(record, origins?.[record.judgmentId])}
+      ${renderObservation(record, observation)}
+      ${renderJudgmentFacts(record, lifecycle, comparison)}
       <h4 class="tws-judgment-subhead">数量与成本口径</h4>
       ${renderFrozenAssumptionBlock(record.assumptions, shownCodes)}
       ${renderTrackingRow(trackingEntry)}
     </article>`;
 }
 
-function renderJudgmentReady(ui) {
+export function renderJudgmentReady(ui, historical = false) {
   const payload = ui && ui.payload && typeof ui.payload === "object" ? ui.payload : {};
   const schemaPending = payload.schema_upgrade_pending === true;
   const judgments = Array.isArray(payload.judgments) ? payload.judgments : [];
@@ -2252,6 +2468,7 @@ function renderJudgmentReady(ui) {
             renderJudgmentRecord(
               record,
               describeTrackingEntry(trackingMap[record.judgmentId], record.raw),
+              payload.origins,
             ),
           )
           .join("")}</div>
@@ -2262,17 +2479,20 @@ function renderJudgmentReady(ui) {
     ${renderJudgmentRecord(
       newest,
       describeTrackingEntry(trackingMap[newest.judgmentId], newest.raw),
+      payload.origins,
       // 只有最新一条有 API 派生的生命周期；更早的留存记录按各自冻结状态显示。
       payload.lifecycle && typeof payload.lifecycle === "object" ? payload.lifecycle : null,
+      payload.comparison,
+      payload.observation,
     )}
     ${olderFold}
-    ${renderChainBlock(buildChainRows(payload.chain))}
+    ${historical ? "" : renderChainBlock(buildChainRows(payload.chain))}
     ${renderTrackedBlock(tracking)}
     ${renderEvolutionBlock(payload.evolution)}
-    <div class="tws-plan-actions">
+    ${historical ? "" : `<div class="tws-plan-actions">
       ${judgmentLoadButton("重新读取")}
       <span class="tws-caption">后台追踪会在页面关闭后继续推进；重新读取只是再查一次已落库事实。</span>
-    </div>`;
+    </div>`}`;
 }
 
 /**
@@ -2288,6 +2508,7 @@ export function renderJudgmentSection(selection) {
     ? selection.judgmentUi
     : { stage: "idle" };
   const stage = ui.stage ? String(ui.stage) : "idle";
+  const expanded = !ui.collapsed;
   let body;
   if (stage === "loading") {
     body = `
@@ -2307,11 +2528,12 @@ export function renderJudgmentSection(selection) {
   return `
     <section class="tws-judgment" data-ws-judgment-section data-ws-judgment-stage="${escapeHtml(stage)}"
              aria-label="信号记录与复盘">
-      ${sectionHead(
-        "信号记录与复盘",
-        "",
-      )}
-      ${body}
+      <div class="section-head tws-judgment-heading">
+        <h2>信号记录与复盘</h2>
+        <button type="button" class="tws-btn" data-ws-judgment-toggle
+                aria-controls="tws-judgment-body" aria-expanded="${expanded}">${expanded ? "收起" : "展开"}</button>
+      </div>
+      <div class="tws-judgment-body" id="tws-judgment-body"${expanded ? "" : " hidden"}>${body}</div>
     </section>`;
 }
 
@@ -2320,7 +2542,21 @@ export function renderJudgmentSection(selection) {
 // 骨架装配
 // ---------------------------------------------------------------------------
 
-function renderSkeletonPanel(title) {
+function renderSkeletonPanel(title, readings = false) {
+  if (readings) {
+    const tile = `<div aria-hidden="true" class="tws-wait-tile">
+      <div class="tws-skeleton-row tws-skeleton-row--head"></div>
+      <div class="tws-skeleton-row tws-wait-plot"></div>
+      <div class="tws-skeleton-row tws-skeleton-row--short"></div>
+    </div>`;
+    return `<div class="tws-wait-readings" role="status" aria-label="行情更新中">
+      <div class="tws-reading-head"><h3>${escapeHtml(title)}</h3><span class="tws-caption">正在准备行情</span></div>
+      <div class="tws-wait-grid">
+        <div class="tws-technical-readings">${tile.repeat(6)}</div>
+        ${tile}
+      </div>
+    </div>`;
+  }
   return `
     <div class="tws-skeleton" role="status" aria-label="${escapeHtml(title)}数据准备中">
       <div class="tws-skeleton-row tws-skeleton-row--head"></div>
@@ -2331,74 +2567,60 @@ function renderSkeletonPanel(title) {
     </div>`;
 }
 
-function renderErrorPanel(title, reason) {
-  // 2026-11-19：错误面板必须给出**具体业务原因**与恢复动作，不能只说"未能加载"。
-  // ``reason`` 来自 load() 记录的失败码（network / http / identity_mismatch /
-  // workspace_capability_unavailable / candle_stale ...），经 failureReasonLabel
-  // 转成业务表达；未登记的码按同一口径回显，不隐藏。
-  const label = reason ? failureReasonLabel(reason) : "";
-  const detail = label
-    ? `<p class="tws-empty-hint">原因：${escapeHtml(label)}。</p>`
-    : "";
-  return `
-    <div class="tws-empty">
-      <p>${escapeHtml(title)}数据未能加载。</p>
-      ${detail}
-      <p class="tws-empty-hint">可点上方「重新加载」重试；已有内容不会因这次失败被改写。</p>
-    </div>`;
+// One quiet, static message while automatic reads recover. Never repeat
+// source diagnostics across the chart, conditions and evidence panels.
+function renderErrorPanel() {
+  return '<div class="tws-empty" role="status">暂时没有可展示的行情，恢复后将自动显示。</div>';
 }
 
-/**
- * 旧快照（LKG）水印：切换标的后、新数据到达前，或刷新失败时，展示上一份
- * 成功结果。文案只说「这是旧结果」，不带多空方向，也不冒充当前行情。
- */
-function renderStaleBanner(phase, shown, requested, options = {}) {
-  const isRefreshing = phase === WORKSPACE_PHASES.REFRESHING;
-  const reasonLabel = failureReasonLabel(options.failureReason);
-  // 已展示内容自己的身份（不是用户此刻点选的身份）。
-  const shownInstrument = shown && shown.instrument ? shown.instrument.instrument_id : "";
-  const shownHorizon = shown ? horizonLabel(shown.horizon) : "";
-  const wantedInstrument = requested && requested.instrument ? String(requested.instrument) : "";
-  const wantedHorizon = requested && requested.horizon ? horizonLabel(requested.horizon) : "";
-  const switchedInstrument = Boolean(wantedInstrument && shownInstrument && wantedInstrument !== shownInstrument);
-  const switchedHorizon = Boolean(wantedHorizon && shownHorizon && wantedHorizon !== shownHorizon);
-  // 身份漂移时必须点名「正在展示谁、你想看谁」，否则用户会把旧标的区间
-  // 读成新标的（G-U02）。主语必须是**已展示**的身份。
-  const wantedParts = [];
-  if (switchedInstrument) wantedParts.push(`标的 ${wantedInstrument}`);
-  if (switchedHorizon) wantedParts.push(`级别 ${wantedHorizon}`);
-  const identityNote = wantedParts.length
-    ? `下列内容仍属于${shownInstrument ? ` ${shownInstrument}` : ""}${switchedHorizon ? ` ${shownHorizon}` : ""}；${wantedParts.join("、")} 的结果到达后自动替换。`
-    : isRefreshing
-      ? "新数据到达后自动替换，无需重复点击。"
-      : "已保留上次成功结果，可稍后重试。";
-  const headline = isRefreshing
-    ? "正在读取新数据"
-    : `刷新未完成${reasonLabel ? `（${reasonLabel}）` : ""}`;
-  return `
-    <p
-      class="tws-lkg-banner${isRefreshing ? " is-refreshing" : ""}"
-      role="status"
-      data-ws-lkg="${escapeHtml(isRefreshing ? "refreshing" : "stale")}">
-      <span class="tws-lkg-banner__title">${escapeHtml(headline)}</span>
-      <span class="tws-lkg-banner__detail">${escapeHtml(identityNote)}</span>
-    </p>`;
+export function renderVixReading(vix = {}, now = Date.now()) {
+  const quote = vix.quote;
+  const stamp = Date.parse(quote?.observed_at);
+  const deadline = Date.parse(quote?.valid_until);
+  if (quote?.source === "yahoo:^VIX" && quote.value != null && stamp <= now && deadline > stamp &&
+      quote.state === "fresh" && now <= deadline && !vix.quoteFailed) {
+    const ageMinutes = Math.floor((now - stamp) / 60000);
+    const age = `${Math.floor(ageMinutes / 60)} 小时 ${ageMinutes % 60} 分钟`;
+    return `<strong>${escapeHtml(String(quote.value))} 点</strong> · 12 小时内报价 ·
+      行情时刻 ${escapeHtml(formatUtc(quote.observed_at))} · 距行情 ${age} · Yahoo Finance ^VIX`;
+  }
+  const row = vix.row;
+  if (vix.state === "ready" && row?.indicator_key === "vix" && row.source_ref === "fred:VIXCLS"
+      && row.value_num != null && row.observation_ts) {
+    const date = row.observation_ts.slice(0, 10);
+    return `<strong>${escapeHtml(String(row.value_num))} 点</strong> · 缺少可核验的 12 小时内报价 · FRED 历史日收盘 ${escapeHtml(date)}`;
+  }
+  if (vix.state === "failed") return "暂无可用报价";
+  return vix.state === "ready" ? "暂无可核验报价或日收盘观测" : "正在读取指数报价";
+}
+
+function renderVixReference(options) {
+  if (options.requested?.market !== "traditional" || options.requested.instrument !== "xqqq-usdt") return "";
+  return `<aside class="tws-panel" data-ws-vix aria-label="XQQQ 市场背景">
+    <h3>VIX 波动率指数</h3><p data-ws-vix-reading>${renderVixReading(options.vix)}</p>
+    <p class="tws-caption">XQQQ 市场背景 · 标普 500 期权反映的未来 30 天预期波动率 ·
+    <a href="https://fred.stlouisfed.org/series/VIXCLS" target="_blank" rel="noopener noreferrer">FRED 日收盘历史</a></p>
+  </aside>`;
 }
 
 /**
  * 骨架装配。phase 取值：loading / ready / refreshing / stale / error。
  * 五种 phase 共享同一区域骨架（结构稳定，避免 CLS），只替换区域内容。
  *
- * 冷态不空白（AGENTS §十一.3）：loading 相位也输出四个 data-region，
+ * 冷态不空白（AGENTS §十一.3）：loading 相位也保留各 data-region，
  * 用区域化骨架而不是通用 loading 壳，实例检查不会判定为「仍在加载」。
- * LKG 相位（refreshing/stale）渲染的是真实旧载荷 —— 失败不清空可读结果。
+ * 刷新时仅渲染骨架，失败时保留导航。
  */
 export function renderWorkspaceShell(payload, selection, options = {}) {
-  const requested = options.phase;
-  const phase =
-    typeof requested === "string" && Object.values(WORKSPACE_PHASES).includes(requested)
-      ? requested
-      : WORKSPACE_PHASES.READY;
+  // The request gate can retain an older publication internally. Strip it
+  // before constructing any markup, including folded charts and plan actions.
+  let phase = options.phase || WORKSPACE_PHASES.READY;
+  if (phase === WORKSPACE_PHASES.REFRESHING) phase = WORKSPACE_PHASES.LOADING;
+  if (phase === WORKSPACE_PHASES.STALE) phase = WORKSPACE_PHASES.ERROR;
+  if (phase !== WORKSPACE_PHASES.READY) {
+    payload = null;
+    selection = selectionFromUrlState(options.requested);
+  }
   const sel = selection || {
     market: DEFAULT_VIEW.market,
     horizon: DEFAULT_VIEW.horizon,
@@ -2417,35 +2639,35 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
   };
 
 
+  const requestedInstrument = options.requested?.instrument;
   let left;
-  let center;
+  let chartPlaceholder = "";
+  let readings;
   let right;
   let evidence;
   if (phase === WORKSPACE_PHASES.LOADING) {
     left = renderSkeletonPanel("列表");
-    center = renderSkeletonPanel("图表");
+    readings = renderSkeletonPanel("技术与结构研判", true);
+    chartPlaceholder = renderSkeletonPanel("图表");
     right = renderSkeletonPanel("条件");
     evidence = renderSkeletonPanel("证据");
   } else if (phase === WORKSPACE_PHASES.ERROR) {
-    const failReason = options.failureReason || "";
-    left = renderErrorPanel("列表", failReason);
-    center = renderErrorPanel("图表", failReason);
-    right = renderErrorPanel("条件", failReason);
-    evidence = renderErrorPanel("证据", failReason);
+    left = "";
+    readings = renderErrorPanel();
+    right = "";
+    evidence = "";
   } else {
     // 旧载荷的列表里可能根本没有用户刚选的标的（新标的还没发布）：
     // 用 is-pending 标出「已收到选择、正在取数」，不给假 active。
-    const requestedInstrument = options.requested ? options.requested.instrument : null;
-    left = renderLeftList(payload, sel, requestedInstrument);
-    center = renderChartPanel(payload, sel);
+    left = renderLeftList(payload, sel, requestedInstrument, options.instrumentOptions);
+    readings = renderReadings(sel);
     right = renderConditionsPanel(payload, sel);
-    evidence = renderEvidenceBand(payload, sel);
+    evidence = renderEvidenceBand(sel);
   }
 
-  const retryButton =
-    phase === WORKSPACE_PHASES.ERROR || phase === WORKSPACE_PHASES.STALE
-      ? '<button type="button" class="tws-retry" data-ws-retry>重新加载</button>'
-      : "";
+  if (options.instrumentOptions?.length && (phase === WORKSPACE_PHASES.LOADING || phase === WORKSPACE_PHASES.ERROR)) {
+    left = renderLeftList(payload, sel, requestedInstrument, options.instrumentOptions);
+  }
 
   // 2026-11-17：真实 API 不可用时回落到示例合同，必须在页面顶部明说，
   // 不得让用户把示例数据当真实行情（与「冷缓存不是市场结论」同源）。
@@ -2455,34 +2677,52 @@ export function renderWorkspaceShell(payload, selection, options = {}) {
     ? `<p class="tws-degraded-banner" role="status" data-ws-degraded="${escapeHtml(degradeReason || "unknown")}">接口尚未就绪${degradeReason ? `（${escapeHtml(degradeReason)}）` : ""}。</p>`
     : "";
 
-  const staleBanner =
-    phase === WORKSPACE_PHASES.REFRESHING || phase === WORKSPACE_PHASES.STALE
-      ? renderStaleBanner(phase, sel, options.requested, options)
-      : "";
   // 仅在「已展示内容」与「用户新选择」不一致时把新选择列为 pending，
   // 否则同一级别会被标成一边 active 一边 pending。
   const requestedHorizon = options.requested ? options.requested.horizon : null;
   const pendingHorizon =
     requestedHorizon && requestedHorizon !== sel.horizon ? requestedHorizon : null;
 
+  // 同一机会重读时保留手动开合；匹配到新计划时按新内容重新决定默认状态。
+  // 旧发布的计划只有 opportunity_version，没有 plan_id。
+  const conditionScope = JSON.stringify([
+    sel.market, sel.instrument?.instrument_id, sel.product, sel.horizon,
+    sel.activeRow?.opportunity?.opportunity_id, sel.activeRow?.opportunity?.episode_id,
+    sel.plan?.plan_id || sel.plan?.opportunity_version,
+  ]);
+
   return `
     <div
       class="tws-root"
       data-ws-phase="${escapeHtml(phase)}"
       ${degraded ? 'data-ws-degraded="true"' : ""}
-      ${phase === WORKSPACE_PHASES.REFRESHING || phase === WORKSPACE_PHASES.STALE ? 'data-ws-lkg="true"' : ""}>
+      aria-busy="${phase === WORKSPACE_PHASES.LOADING}">
       <header class="tws-header">
         <nav class="tws-instrument-bar" data-region="left-list" aria-label="自选标的">${left}</nav>
         ${renderHorizonSwitcher(sel, pendingHorizon)}
-        ${retryButton}
       </header>
       ${degradedBanner}
-      ${staleBanner}
       ${renderNotices(sel.notices)}
-      ${renderGapNotices(sel.gapNotices)}
+      ${renderGapNotices(sel.gapNotices, sel.activeRow)}
       <div class="tws-grid">
-        <section class="tws-panel tws-center" data-region="chart" aria-label="主图与关键位">${center}</section>
-        <section class="tws-panel tws-conditions" data-region="conditions" aria-label="交易条件与计划">${right}</section>
+        <section class="tws-panel" data-region="readings" aria-label="技术与结构研判">${readings}</section>
+        <details class="tws-panel tws-conditions" data-region="conditions" data-ws-condition-fold="${escapeHtml(conditionScope)}"${sel.plan ? " open" : ""}>
+          <summary><h2>交易条件与计划</h2>${sel.choices?.length > 1 ? ` · ${sel.choices.length} 个机会` : ""}</summary>
+          ${right}
+        </details>
+        ${sel.instrument ? `<details class="tws-panel tws-conditions tws-history" data-ws-judgment-history>
+          <summary><h2>历史判断与追踪</h2></summary>
+          <div data-archive-body></div>
+        </details>
+        <details class="tws-panel tws-conditions tws-history" data-ws-history>
+          <summary><h2>历史计划与预留</h2></summary>
+          <div data-history-body></div>
+        </details>` : ""}
+        ${renderVixReference(options)}
+        <details class="tws-panel tws-center" data-region="chart" data-ws-chart-fold>
+          <summary>价格图与关键位</summary>
+          <div data-ws-chart-body>${chartPlaceholder}</div>
+        </details>
         <section class="tws-panel tws-evidence" data-region="evidence" aria-label="相关证据">${evidence}</section>
       </div>
     </div>`;

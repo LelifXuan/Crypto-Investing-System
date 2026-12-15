@@ -38,7 +38,7 @@ const specs=[
   ["volatility","同口径波动",["state"]],
   ["costs","费率支付方向与变化",["state","change"]],
   ["liquidation","已发生清算样本",["state","change"]],
-  ["position","收盘相对各自EMA30的位置",["state"]],
+  ["position","收盘相对各自短期EMA的位置",["state"]],
   ["etf","日度ETF背景",["state"]],
   ["calendar","已知事件窗口",["state","eventName","recent"]],
   ["liquidity","盘口与成交采样",["state","persistence","tapeSample"]],

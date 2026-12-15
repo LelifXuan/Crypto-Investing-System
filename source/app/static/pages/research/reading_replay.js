@@ -20,7 +20,9 @@ export function replayReading(rules, inputs, {signal, timeout=5000}={}) {
     if (signal?.aborted) {abort();return;}
     signal?.addEventListener("abort",abort,{once:true});
     try {
-      const fomcVersion=rules?.reader_version === "research-reading-v27";
+      const emaVersion=rules?.reader_version === "research-reading-v28";
+      const fomcVersion=emaVersion || rules?.reader_version === "research-reading-v27";
+      const fomcEntry=emaVersion ? "reading_v28.js" : "reading_v27.js";
       const priorVersion=fomcVersion ? "research-reading-v26" : rules?.reader_version;
       const participationVersion=priorVersion === "research-reading-v26";
       const compressionVersion=["research-reading-v25","research-reading-v26"].includes(priorVersion);
@@ -50,7 +52,7 @@ export function replayReading(rules, inputs, {signal, timeout=5000}={}) {
       if(evolutionVersion) expected=[...expected.split(","),"evolution_context.js","reading_v24.js"].sort().join(",");
       if(compressionVersion) expected=[...expected.split(","),"capture_v3.js","compression_context.js","reading_v25.js"].sort().join(",");
       if(participationVersion) expected=[...expected.split(","),"capture_v4.js","participation_context.js","reading_v26.js"].sort().join(",");
-      if(fomcVersion) expected=[...expected.split(","),"capture_v5.js","fomc_history.js","reading_v27.js"].sort().join(",");
+      if(fomcVersion) expected=[...expected.split(","),"capture_v5.js","fomc_history.js",fomcEntry].sort().join(",");
       if (!rules || Object.keys(rules.files).sort().join(",") !== expected) throw new Error("Archived rule graph invalid");
       const model=moduleURL(rules.files["model.js"]);
       const link=(source,name,url)=>source.replace(new RegExp(`(["'])\\./${name}\\.js\\1`,"g"),JSON.stringify(url));
@@ -70,7 +72,10 @@ export function replayReading(rules, inputs, {signal, timeout=5000}={}) {
         if(context) inputSource=link(inputSource,"indicator_context",context);
         const inputs=moduleURL(inputSource);
         source=link(link(source,"situations",situations),"situation_inputs",inputs);
-        if(conditionVersion) source=link(source,"condition_transitions",moduleURL(link(rules.files["condition_transitions.js"],"situations",situations)));
+        if(conditionVersion) {
+          const conditions=link(rules.files["condition_transitions.js"],"situations",situations);
+          source=link(source,"condition_transitions",moduleURL(emaVersion ? link(conditions,"model",model) : conditions));
+        }
       }
       let transitions=null;
       if(scenarioVersion) {
@@ -127,7 +132,7 @@ export function replayReading(rules, inputs, {signal, timeout=5000}={}) {
       if(fomcVersion){
         const codec=moduleURL(link(link(rules.files["capture_v5.js"],"evolution_context",evolution),"capture_v4",participationCodec));
         const policy=moduleURL(link(rules.files["fomc_history.js"],"macro_release_context",macro));
-        reasoning=moduleURL(link(link(link(rules.files["reading_v27.js"],"reading_v26",reasoning),"capture_v5",codec),"fomc_history",policy));
+        reasoning=moduleURL(link(link(link(rules.files[fomcEntry],"reading_v26",reasoning),"capture_v5",codec),"fomc_history",policy));
       }
       const boot=moduleURL(`import {researchReading,REASONING_VERSION} from ${JSON.stringify(reasoning)};onmessage=({data})=>{try{postMessage({version:REASONING_VERSION,output:researchReading(data)});}catch{postMessage({error:true});}};`);
       worker=new Worker(boot,{type:"module",name:"archived-research-reading"});

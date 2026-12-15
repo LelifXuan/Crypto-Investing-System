@@ -1,6 +1,6 @@
 /** Small reference charts. Geometry only; indicator formulas stay on the analysis page. */
 import { escapeHtml } from "../../core/dom.js";
-import { referenceChartSelection } from "./reference_evidence.js?v=workspace-daily-sma-20261121";
+import { structurePreviewSelection } from "./reference_evidence.js?v=workspace-gate-20261213";
 
 const W = 520, H = 168, PAD = 8, BOTTOM = H - PAD;
 const finite = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
@@ -74,7 +74,7 @@ export function renderIndicatorChart(item) {
 }
 
 export function renderStructureChart(selection) {
-  const source = referenceChartSelection(selection);
+  const source = structurePreviewSelection(selection);
   const candles = (source.priceCandles || []).slice(-80);
   if (candles.length < 2) return "";
   const start = Date.parse(candles[0].ts_open), end = Date.parse(candles.at(-1).ts_open);

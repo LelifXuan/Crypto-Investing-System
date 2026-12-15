@@ -1,7 +1,7 @@
 import { escapeHtml as escapeText } from "../../core/dom.js";
 import { requestJson } from "../../core/api.js";
 import { priceView, utc } from "./model.js";
-import { researchReading } from "./reading_v27.js";
+import { researchReading } from "./reading_v28.js";
 import { fomcSummaryHTML } from "./fomc_presentation.js";
 import { compactReadingInputs } from "./capture_v5.js";
 import { readingReasonsHTML, horizonReadingHTML, readingText } from "./reading_presentation.js";

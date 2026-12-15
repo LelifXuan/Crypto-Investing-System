@@ -38,6 +38,32 @@ export function waitForAbortableDelay(ms, signal) {
   });
 }
 
+// Two timeframes publish into the same bundle. Merge simultaneous notifications.
+// A completion during a GET must trigger a subsequent read, never a parallel
+// response that can overwrite the newer publication.
+export function createTaskRereader(read) {
+  let tail = Promise.resolve();
+  let pending = null;
+  return () => {
+    if (!pending) {
+      pending = tail.then(() => {
+        pending = null;
+        return read();
+      });
+      // Errors belong to this caller. A later notification can still recover.
+      tail = pending.catch(() => {});
+    }
+    return pending;
+  };
+}
+
+// Local servers can hold the GET until publication. Older servers and
+// multi-user sessions answer immediately and keep the normal poll cadence.
+export async function waitForPollRemainder(started, intervalMs, signal) {
+  const remaining = intervalMs - (performance.now() - started);
+  if (remaining > 0) await waitForAbortableDelay(remaining, signal);
+}
+
 /**
  * Wait for a tracked precompute task without leaving timers behind when the
  * SPA page is unmounted. A completed task still requires the caller to
@@ -50,7 +76,9 @@ export async function waitForPrecomputeTask(taskKey, options = {}) {
   const maxAttempts = options.maxAttempts ?? 90;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal?.aborted) throw abortError();
+    const started = performance.now();
     const status = await api.getTaskStatus(taskKey, {
+      waitMs: options.waitForCompletion ? Math.min(intervalMs, 1500) : undefined,
       force: true,
       signal,
       timeoutMs: options.timeoutMs ?? 10000,
@@ -63,7 +91,8 @@ export async function waitForPrecomputeTask(taskKey, options = {}) {
     // Evidence can arrive before the expensive decision is published. Keep
     // progress reads within the same abort scope as task polling.
     await options.onProgress?.(status, attempt);
-    await waitForAbortableDelay(intervalMs, signal);
+    if (options.waitForCompletion) await waitForPollRemainder(started, intervalMs, signal);
+    else await waitForAbortableDelay(intervalMs, signal);
   }
   throw new Error("后台数据任务等待超时");
 }
@@ -186,39 +215,49 @@ export function scheduleAnalysisMatrixWarmup({
 } = {}) {
   const pairs = buildAnalysisWarmupPairs({ instruments, selectedInstrumentId, selectedTimeframe });
 
+  const stopped = () => signal?.aborted || document.hidden;
   const run = async () => {
-    let fired = 0;
+    // The selected bundle has already painted. Give the reader time to
+    // choose a new chart before committing speculative work to the server.
+    await waitForAbortableDelay(1500, signal);
     for (const pair of pairs) {
-      if (signal?.aborted) return;
-      if (!shouldFireHint(hintKey(["analysis", pair.instrumentId, pair.timeframe, "default", reason]))) {
-        continue;
-      }
-      // 任务之间留间隔：矩阵预热是后台工作，不应与首屏数据请求抢事件循环。
-      if (fired > 0) {
-        await waitForAbortableDelay(HINT_JOB_SPACING_MS, signal).catch(() => null);
-        if (signal?.aborted) return;
-      }
-      fired += 1;
-      try {
-        await api.precomputeHint({
-          current_page: "analysis",
-          instrument_id: pair.instrumentId,
-          timeframe: pair.timeframe,
-          view_window: "default",
-          visible: pair.instrumentId === selectedInstrumentId && pair.timeframe === selectedTf,
-          candidates: ["analysis"],
-          reason,
-          priority: pair.priority,
-        }, { signal, timeoutMs: 10000 });
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-      }
+      if (pair.priority === 3) continue;
+      if (stopped()) return;
+      const key = hintKey(["analysis", pair.instrumentId, pair.timeframe, "default", reason]);
+      if (!shouldFireHint(key)) continue;
+      const receipt = await api.precomputeHint({
+        current_page: "analysis",
+        instrument_id: pair.instrumentId,
+        timeframe: pair.timeframe,
+        view_window: "default",
+        visible: false,
+        candidates: ["analysis"],
+        reason,
+        priority: pair.priority,
+      }, { signal, timeoutMs: 10000 });
+      // HTTP acceptance is not completion. Do not fill the queue when the
+      // worker is offline, backed up, or unable to track this hint.
+      const taskKey = receipt?.queued_keys?.[0];
+      if (stopped() || !taskKey) return;
+      await waitForPrecomputeTask(taskKey, { signal, intervalMs: 1500, waitForCompletion: true });
+      await waitForAbortableDelay(HINT_JOB_SPACING_MS, signal);
     }
   };
 
-  if ("requestIdleCallback" in window) {
-    window.requestIdleCallback(() => void run(), { timeout: 1500 });
-  } else {
-    window.setTimeout(() => void run(), 500);
-  }
+  if (stopped()) return;
+  const idle = typeof window.requestIdleCallback === "function";
+  const cancel = () => {
+    if (idle) window.cancelIdleCallback?.(handle);
+    else window.clearTimeout(handle);
+  };
+  const invoke = () => {
+    signal?.removeEventListener("abort", cancel);
+    if (stopped()) return;
+    run().catch(error => {
+      if (!signal?.aborted) console.warn("analysis:idle-warmup:stopped", error);
+    });
+  };
+  const handle = idle ? window.requestIdleCallback(invoke, { timeout: 1500 })
+    : window.setTimeout(invoke, 500);
+  signal?.addEventListener("abort", cancel, { once: true });
 }

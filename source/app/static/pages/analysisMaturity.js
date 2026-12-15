@@ -15,8 +15,23 @@ export function referenceRsi(values, period=14) {
 export function applyReferenceMaturity(analysis) {
   const mask=(values,count)=>Array.isArray(values) ? values.map((v,i)=>i+1<count ? null : v) : [];
   const m=analysis.macdValues || {},v=analysis.vwapValues || {};
-  const k=analysis.kdjValues || {};
-  return {...analysis,rsiValues:mask(analysis.rsiValues,15),cciValues:mask(analysis.cciValues,20),
+  const k=analysis.kdjValues || {},b=analysis.boll || {};
+  // Recursive EMA seeds remain part of the calculation. Only expose each
+  // curve after its own lookback, before slicing to the viewport.
+  const obv=analysis.obvValues || [];
+  const baseline=obv.slice(-20);
+  return {...analysis,
+    ema6:mask(analysis.ema6,6),ema12:mask(analysis.ema12,12),
+    ema24:mask(analysis.ema24,24),ema52:mask(analysis.ema52,52),
+    vegasFastLow:mask(analysis.vegasFastLow,144),vegasFastHigh:mask(analysis.vegasFastHigh,169),
+    vegasSlowLow:mask(analysis.vegasSlowLow,576),vegasSlowHigh:mask(analysis.vegasSlowHigh,676),
+    // Keep the initial zero for deltas, but a lone candle has no prior close.
+    obvValues:obv.length===1 ? [null] : obv,
+    obvBaseline:baseline.length===20 && baseline.every(Number.isFinite)
+      ? baseline.reduce((sum,value)=>sum+value,0)/20 : null,
+    boll:{...b,upper:mask(b.upper,20),middle:mask(b.middle,20),lower:mask(b.lower,20),
+      width:mask(b.width,20),percentB:mask(b.percentB,20)},
+    rsiValues:mask(analysis.rsiValues,15),cciValues:mask(analysis.cciValues,20),
     kdjValues:{k:mask(k.k,9),d:mask(k.d,9),j:mask(k.j,9)},
     macdValues:{...m,line:mask(m.line,26),signal:mask(m.signal,34),hist:mask(m.hist,34)},
     vwapValues:{...v,vwap50:mask(v.vwap50,50),vwap100:mask(v.vwap100,100),spreadPct:mask(v.spreadPct,100),slope10:mask(v.slope10,60)}};

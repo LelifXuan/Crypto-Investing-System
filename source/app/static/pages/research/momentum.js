@@ -99,7 +99,7 @@ function sample(frame,analysis,compare) {
 
 function matchesFrame(frame,view,cutoff) {
   const snapshot=view?.snapshot,a=snapshot?.analysis;
-  if (!frame || !a || view.status !== "ready" || a.formula_version !== "crypto-price-v2"
+  if (!frame || !a || view.status !== "ready" || !["crypto-price-v2","crypto-price-v3"].includes(a.formula_version)
     || a.quality !== "closed_candles" || a.gaps?.length) return false;
   return ["provider","asset","quote","product","timeframe","bar_timezone"].every((key)=>frame.series?.[key]===view.series?.[key])
     && frame.snapshot_id===snapshot.snapshot_id && frame.input_hash===a.input_hash
