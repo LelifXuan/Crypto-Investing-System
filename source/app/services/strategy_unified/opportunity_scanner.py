@@ -24,10 +24,8 @@ from app.services.strategy_unified.unified_service import UnifiedStrategyService
 logger = logging.getLogger(__name__)
 
 SCAN_TIMEFRAMES = ("1w", "1d", "4h")
-# Match the five-asset opportunity matrix, not every catalog instrument.
-SCAN_INSTRUMENT_IDS = frozenset(
-    f"{asset}-usdt-perp" for asset in ("btc", "eth", "hype", "bnb", "okb")
-)
+# Only instruments selectable in the Crypto opportunity matrix.
+SCAN_INSTRUMENT_IDS = frozenset(f"{asset}-usdt-perp" for asset in ("btc", "eth", "hype", "okb"))
 
 
 async def scan_inputs_newer_than_scan(repository: MarketRepository, scan_cache: Any | None) -> bool:

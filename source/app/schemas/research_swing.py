@@ -11,6 +11,7 @@ from app.schemas.research import (
     ResearchHistory,
     ResearchModel,
     ResearchSeries,
+    bar_open_phase_is_valid,
 )
 
 SwingDegree = Literal["local", "intermediate", "major"]
@@ -204,7 +205,10 @@ class ResearchSwingFrame(ResearchSwingContext):
             received.microseconds // 1000
         )
         if (
-            self.origin_open_ms % duration
+            # B1/PD1a（2026-11-28）：对齐判定用已登记开盘相位（唯一出处
+            # schemas.research.bar_open_phase_is_valid）——epoch 是周四，周线的真实
+            # 相位非零，零相位假设会把合法周线帧全部拒绝。
+            not bar_open_phase_is_valid(self.origin_open_ms, self.series.timeframe)
             or self.last_open_ms != self.origin_open_ms + (self.closed_bars - 1) * duration
             or self.event_time_ms != self.last_open_ms + duration
             or self.event_time_ms > known_ms
@@ -218,7 +222,7 @@ class ResearchSwingFrame(ResearchSwingContext):
         def check_point(point):
             if (
                 point.open_ms < self.origin_open_ms + 2 * duration
-                or point.open_ms % duration
+                or not bar_open_phase_is_valid(point.open_ms, self.series.timeframe)
                 or point.local_confirmed_close_ms != point.open_ms + 3 * duration
                 or point.local_confirmed_close_ms > self.event_time_ms
             ):
@@ -238,7 +242,9 @@ class ResearchSwingFrame(ResearchSwingContext):
                 if (
                     anchor.confirmed_close_ms <= point.local_confirmed_close_ms
                     or anchor.confirmed_close_ms > self.event_time_ms
-                    or anchor.confirmed_close_ms % duration
+                    # B1/PD1a：收盘时刻 = 下一根开盘时刻，同一相位表（零相位假设
+                    # 对周线不成立）。
+                    or not bar_open_phase_is_valid(anchor.confirmed_close_ms, self.series.timeframe)
                 ):
                     raise ValueError("swing_anchor_clock_invalid")
             for item in (*layer.anchors, *((layer.candidate,) if layer.candidate else ())):
@@ -264,7 +270,11 @@ class ResearchSwingFrame(ResearchSwingContext):
         if (
             times != sorted(times)
             or len(identities) != len(set(identities))
-            or any(t > self.event_time_ms or t % duration for t in times)
+            # B1/PD1a：转移收盘时刻同用相位表。
+            or any(
+                t > self.event_time_ms or not bar_open_phase_is_valid(t, self.series.timeframe)
+                for t in times
+            )
         ):
             raise ValueError("swing_transition_future_invalid")
         for transition in self.transitions:
@@ -272,7 +282,7 @@ class ResearchSwingFrame(ResearchSwingContext):
         for bar in self.ambiguous_bars:
             if (
                 bar.open_ms < self.origin_open_ms + 2 * duration
-                or bar.open_ms % duration
+                or not bar_open_phase_is_valid(bar.open_ms, self.series.timeframe)
                 or bar.local_confirmed_close_ms != bar.open_ms + 3 * duration
                 or bar.local_confirmed_close_ms > self.event_time_ms
                 or bar.high < bar.low

@@ -36,6 +36,7 @@ from app.services.cache_registry import (
     indicator_series_cache_key,
 )
 from app.services.closed_candles import (
+    CORE_EMA_PROFILE_VERSION,
     REFERENCE_INPUT_CONTRACT,
     REFERENCE_NUMERIC_CODEC,
     decimal_text,
@@ -43,16 +44,15 @@ from app.services.closed_candles import (
 )
 
 UTC = timezone.utc
-CORE_EMA_PROFILE_VERSION = "ema-price-decimal-v2"
 CURRENCY_SERIES_CODEC = "decimal-text-v2"
 CURRENCY_SERIES_FIELDS = {
     "core": (
         "ema_12",
         "ema_20",
-        "ema_30",
+        "ema_6",
         "ema_50",
-        "ema_60",
-        "ema_90",
+        "ema_24",
+        "ema_52",
         "ema_120",
         "ema_200",
         # 周/日背景使用 SMA50/200（合同 §当前统一边界：周/日 MA50/200 为日线 SMA，
@@ -339,7 +339,8 @@ class ComputedDatasetCacheService:
                 and _valid_currency_series(cached.payload_json, indicator_group, len(candles))
                 and (
                     indicator_group != "core"
-                    or cached.payload_json.get("_rsi_formula") == RSI_FORMULA_VERSION
+                    or cached.payload_json.get("_ema_profile_version") == CORE_EMA_PROFILE_VERSION
+                    and cached.payload_json.get("_rsi_formula") == RSI_FORMULA_VERSION
                 )
                 and (
                     indicator_group == "core"
@@ -490,12 +491,13 @@ class ComputedDatasetCacheService:
             return {
                 "_currency_codec": CURRENCY_SERIES_CODEC,
                 "_rsi_formula": RSI_FORMULA_VERSION,
+                "_ema_profile_version": CORE_EMA_PROFILE_VERSION,
                 "ema_20": _decimal_series_to_json(ema_series(closes, 20).series),
                 "ema_50": _decimal_series_to_json(ema_series(closes, 50).series),
                 "ema_200": _decimal_series_to_json(ema_series(closes, 200).series),
-                "ema_30": _decimal_series_to_json(ema_series(closes, 30).series),
-                "ema_60": _decimal_series_to_json(ema_series(closes, 60).series),
-                "ema_90": _decimal_series_to_json(ema_series(closes, 90).series),
+                "ema_6": _decimal_series_to_json(ema_series(closes, 6).series),
+                "ema_24": _decimal_series_to_json(ema_series(closes, 24).series),
+                "ema_52": _decimal_series_to_json(ema_series(closes, 52).series),
                 "ema_120": _decimal_series_to_json(ema_series(closes, 120).series),
                 "ema_12": _decimal_series_to_json(ema_series(closes, 12).series),
                 # 合同要求周/日引用日线 SMA50/200；与 EMA 族并存，不互相替代。

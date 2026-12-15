@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.core.timeframes import CACHE_TIMEFRAME_ALIAS
+
 from .common import Pivot, clamp, to_float
 
 
@@ -27,16 +29,7 @@ def detect_pivots(candles: list, window: int = 2) -> list[Pivot]:
     return compressed[-14:]
 
 
-def detect_pivots_adaptive(
-    candles: list,
-    timeframe: str = "1d",
-    min_pivots: int = 12,
-    max_pivots: int = 48,
-) -> list[Pivot]:
-    n = len(candles)
-    if n < 20:
-        return []
-
+def adaptive_pivot_parameters(timeframe: str, n: int) -> tuple[int, float]:
     # V1.7.x: timeframe-specific (window, reversal_multiplier).
     # Short cycles have noisier candles (more whipsaw per unit of price
     # movement), so we (a) widen the local-extremum window and (b) raise
@@ -49,9 +42,9 @@ def detect_pivots_adaptive(
         "4h": {"window": 3, "reversal_multiplier": 1.5},
         "1d": {"window": 3, "reversal_multiplier": 1.2},
         "1w": {"window": 2, "reversal_multiplier": 0.8},
-        "1M": {"window": 2, "reversal_multiplier": 0.7},
+        "30d": {"window": 2, "reversal_multiplier": 0.7},
     }
-    cfg = tf_config.get(str(timeframe or "").lower())
+    cfg = tf_config.get(CACHE_TIMEFRAME_ALIAS.get(timeframe, str(timeframe or "").lower()))
     if cfg is not None:
         window = cfg["window"]
         reversal_multiplier = cfg["reversal_multiplier"]
@@ -67,6 +60,20 @@ def detect_pivots_adaptive(
             window = 4
         reversal_multiplier = 1.6
 
+    return window, reversal_multiplier
+
+
+def detect_pivots_adaptive(
+    candles: list,
+    timeframe: str = "1d",
+    min_pivots: int = 12,
+    max_pivots: int = 48,
+) -> list[Pivot]:
+    n = len(candles)
+    if n < 20:
+        return []
+
+    window, reversal_multiplier = adaptive_pivot_parameters(timeframe, n)
     atr_pct = _compute_atr_pct(candles)
     # V1.7.x: scale the absolute floor by the timeframe so longer cycles
     # don't get clamped to a noisy 0.6% floor. Short cycles need the
@@ -80,9 +87,11 @@ def detect_pivots_adaptive(
         "4h": 0.003,
         "1d": 0.002,
         "1w": 0.0015,
-        "1M": 0.0015,
+        "30d": 0.0015,
     }
-    reversal_floor = floor_by_tf.get(str(timeframe or "").lower(), 0.003)
+    reversal_floor = floor_by_tf.get(
+        CACHE_TIMEFRAME_ALIAS.get(timeframe, str(timeframe or "").lower()), 0.003
+    )
     min_reversal_pct = clamp(atr_pct * reversal_multiplier, reversal_floor, 0.045)
 
     raw: list[Pivot] = []

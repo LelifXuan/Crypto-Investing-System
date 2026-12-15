@@ -21,7 +21,13 @@ from app.repositories.market_repository import MarketRepository
 from app.schemas.market import PrecomputeHintRequest
 from app.services.bootstrap import seed_local_defaults, warm_local_market_data
 from app.services.network.http_client_factory import init_network
+from app.services.network.market_tls import market_tls_lifespan
 from app.services.precompute import precompute_service
+from app.services.trading_workspace.instrument_universe import (
+    ACTIVE_REGISTRATIONS,
+    RETIRED_CRYPTO_INSTRUMENT_IDS,
+)
+from app.services.us_stock_references import US_STOCK_IDS, ensure_us_stock_references
 from app.web.router import web_router
 
 logger = logging.getLogger(__name__)
@@ -110,6 +116,47 @@ async def _enqueue_research_startup_warmup() -> None:
     logger.info("research startup warmup: queued 8 canonical SPOT series with shared dedupe")
 
 
+async def _warm_desktop_pages(refresh) -> None:
+    from app.api.v1.endpoints.trading_workspace import warm_workspace_views
+    from app.services.btc_derivatives.live_service import btc_derivatives_live_service
+    from app.services.strategy_unified.opportunity_scanner import SCAN_INSTRUMENT_IDS
+
+    # Include the periods linked from each workspace as well as the five
+    # selectable reference-page periods. The foreground can promote these jobs.
+    for timeframe, profile in (
+        ("1d", "daily"),
+        ("4h", "h4"),
+        ("1h", None),
+        ("1w", "weekly"),
+        ("30d", None),
+    ):
+        for instrument in ACTIVE_REGISTRATIONS:
+            if instrument.instrument_id not in SCAN_INSTRUMENT_IDS and (
+                not profile or f"{instrument.market.value}_{profile}" not in instrument.profile_ids
+            ):
+                continue
+            for page in ("analysis", "structure"):
+                await precompute_service.enqueue_hint(
+                    PrecomputeHintRequest(
+                        current_page=page,
+                        candidates=[page],
+                        instrument_id=instrument.instrument_id,
+                        timeframe=timeframe,
+                        reason="startup_critical_snapshot",
+                        visible=False,
+                        priority=9,
+                    )
+                )
+    if settings.btc_derivatives_live_enabled:
+        try:
+            published = await btc_derivatives_live_service.read_published_dashboard()
+            if published is None or published.cache_state != "fresh":
+                btc_derivatives_live_service.enqueue_refresh()
+        except Exception:
+            logger.exception("startup BTC derivatives refresh failed")
+    await warm_workspace_views(refresh, db_manager)
+
+
 def _should_start_worker(name: str) -> bool:
     if name == "research_coinglass" and (
         not settings.research_external_reads_enabled
@@ -192,6 +239,14 @@ def _load_worker(name: str):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Prepare local CA certificates alongside database setup. No external
+    # requests are started by the TLS scope, even with workers disabled.
+    async with market_tls_lifespan(), _application_lifespan(app):
+        yield
+
+
+@asynccontextmanager
+async def _application_lifespan(app: FastAPI):
     warmup_task: asyncio.Task | None = None
     warmup_instrument_ids: list[str] | None = None
     cold_source_start = False
@@ -205,38 +260,33 @@ async def lifespan(app: FastAPI):
     if settings.precompute_enabled:
         await db_manager.create_tables(PageSnapshotCache.__table__)
     if settings.local_auto_bootstrap_enabled:
-        async with db_manager.session() as session:
+        async with db_manager.writer_session() as session:
             market_repository = MarketRepository(session)
             instruments = await market_repository.list_instruments()
             if not instruments:
-                result = await seed_local_defaults(
+                await seed_local_defaults(
                     BootstrapRepository(session),
                     market_repository,
                     AuthRepository(session),
                 )
                 instruments = await market_repository.list_instruments()
-                warmup_instrument_ids = [result.instrument_id]
-            else:
-                warmup_instrument_ids = [
-                    next(
-                        (
-                            instrument.instrument_id
-                            for instrument in instruments
-                            if instrument.instrument_id == "btc-usdt-perp"
-                        ),
-                        instruments[0].instrument_id,
-                    )
-                ]
-            if settings.local_bootstrap_warmup_all_instruments:
-                warmup_instrument_ids = [instrument.instrument_id for instrument in instruments]
-            probe_instrument_id = warmup_instrument_ids[0]
-            cold_source_start = not bool(
-                await market_repository.list_candles(
-                    probe_instrument_id,
-                    "1d",
-                    limit=1,
+            active_ids = [
+                item.instrument_id
+                for item in instruments
+                if item.instrument_id not in RETIRED_CRYPTO_INSTRUMENT_IDS
+                and item.instrument_id not in US_STOCK_IDS
+            ]
+            if active_ids:
+                default_id = "btc-usdt-perp" if "btc-usdt-perp" in active_ids else active_ids[0]
+                warmup_instrument_ids = (
+                    active_ids if settings.local_bootstrap_warmup_all_instruments else [default_id]
                 )
-            )
+                cold_source_start = not bool(
+                    await market_repository.list_candles(warmup_instrument_ids[0], "1d", limit=1)
+                )
+        # Existing local databases skip seed_defaults. Add only missing stock
+        # identities after the catalog read session has been closed.
+        await ensure_us_stock_references(db_manager)
     worker_names = [
         ("research_public", "research_public"),
         ("research_coinglass", "research_coinglass"),
@@ -250,6 +300,23 @@ async def lifespan(app: FastAPI):
         # 不发布、不改写历史；页面关掉也继续推进，重启由游标补偿恢复。
         ("trading_judgment_tracker", "trading_judgment_tracker"),
     ]
+
+    from app.services.trading_workspace.publication import WorkspaceRefreshService
+
+    # GETs can also launch targeted refreshes when automatic warmup is off.
+    # Keep their handles in this application lifespan, including on shutdown.
+    page_warmup = None
+    workspace_refresh = WorkspaceRefreshService(database=db_manager)
+    app.state.workspace_refresh = workspace_refresh
+    warm_workspace = (
+        _should_start_worker("precompute")
+        and settings.precompute_enabled
+        and settings.local_bootstrap_warmup_enabled
+        and settings.research_external_reads_enabled
+    )
+    if warm_workspace:
+        # Before accepting GETs, release dedupe keys left active by a killed process.
+        await workspace_refresh.recover_interrupted()
 
     async def start_workers(names=worker_names) -> None:
         for profile_key, worker_name in names:
@@ -328,9 +395,31 @@ async def lifespan(app: FastAPI):
             run_startup_warmup(warmup_instrument_ids),
             name="startup-market-warmup",
         )
+    if warm_workspace:
+        page_warmup = asyncio.create_task(
+            _warm_desktop_pages(workspace_refresh), name="startup-page-refresh"
+        )
+    from app.services.spot_quote import SpotQuoteService
+
+    app.state.spot_quotes = SpotQuoteService()
     try:
         yield
     finally:
+        try:
+            await app.state.spot_quotes.shutdown()
+        except Exception:
+            logger.exception("spot quote shutdown failed")
+        del app.state.spot_quotes
+        if page_warmup is not None:
+            page_warmup.cancel()
+            try:
+                await page_warmup
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("desktop startup refresh failed")
+        await workspace_refresh.shutdown()
+        del app.state.workspace_refresh
         if warmup_task is not None:
             warmup_task.cancel()
             with suppress(asyncio.CancelledError):

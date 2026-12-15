@@ -15,9 +15,16 @@ from app.schemas.research import (
 )
 from app.schemas.research_technical import ResearchTechnical, ResearchTrendSystems
 
+TREND_EMA_PROFILES = {
+    "crypto-price-v1": (30, 60, 120),
+    "crypto-price-v2": (30, 60, 90),
+    "crypto-price-v3": (6, 24, 52),
+}
+
 PRICE_EMA_PROFILES = {
     "crypto-price-v1": (30, 60, 120, 144, 169, 576, 676),
     "crypto-price-v2": (12, 30, 60, 90, 144, 169, 576, 676),
+    "crypto-price-v3": (6, 12, 24, 52, 144, 169, 576, 676),
 }
 
 
@@ -46,7 +53,7 @@ class ResearchInterpretation(ResearchModel):
 
 
 class ResearchPriceAnalysis(ResearchModel):
-    formula_version: Literal["crypto-price-v1", "crypto-price-v2"]
+    formula_version: Literal["crypto-price-v1", "crypto-price-v2", "crypto-price-v3"]
     series: ResearchSeries
     series_key: str
     source_url: str

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from functools import cached_property
 from time import perf_counter
 from typing import Any
 
@@ -32,20 +36,59 @@ class CircuitState:
 
 
 @dataclass
+class _ProviderPool:
+    client: httpx.AsyncClient
+    slots: asyncio.Semaphore
+    users: int = 0
+
+
+@dataclass
 class SourceHttpClient:
     timeout_seconds: float = 8
     provider_concurrency: int = 2
     failure_threshold: int = 3
     circuit_seconds: int = 300
     states: dict[str, CircuitState] = field(default_factory=dict)
-    _semaphores: dict[str, asyncio.Semaphore] = field(default_factory=dict)
+    _pools: dict[tuple[asyncio.AbstractEventLoop, str], _ProviderPool] = field(
+        default_factory=dict, init=False, repr=False
+    )
     backoff: SourceBackoff = field(default_factory=SourceBackoff)
 
     def state(self, provider: str) -> CircuitState:
         return self.states.setdefault(provider, CircuitState())
 
-    def _semaphore(self, provider: str) -> asyncio.Semaphore:
-        return self._semaphores.setdefault(provider, asyncio.Semaphore(self.provider_concurrency))
+    @cached_property
+    def _tls_context(self) -> ssl.SSLContext:
+        # Loading the CA bundle for every proxy transport serializes the first
+        # burst on Windows. Keep HTTPX's verified defaults and explicit routing.
+        return httpx.create_ssl_context(verify=True, trust_env=False)
+
+    @asynccontextmanager
+    async def _request_slot(self, provider: str) -> AsyncIterator[httpx.AsyncClient]:
+        # Count queued requests too. Even with concurrency=1 the next endpoint
+        # can reuse the HTTPS tunnel, without sharing a session across providers.
+        key = (asyncio.get_running_loop(), provider)
+        pool = self._pools.get(key)
+        if pool is None:
+            slots = asyncio.Semaphore(self.provider_concurrency)
+            client = client_for_source(
+                provider,
+                verify=self._tls_context,
+                timeout=httpx.Timeout(self.timeout_seconds),
+                headers={"User-Agent": "Crypto-Investing-System/1.0"},
+            )
+            pool = self._pools[key] = _ProviderPool(client, slots)
+        pool.users += 1
+        try:
+            async with pool.slots:
+                yield pool.client
+        finally:
+            pool.users -= 1
+            if pool.users == 0:
+                # Detach before yielding to close, so a new burst gets a fresh
+                # client and re-evaluates the current source routing policy.
+                del self._pools[key]
+                await pool.client.aclose()
 
     async def request(
         self,
@@ -63,82 +106,72 @@ class SourceHttpClient:
             raise RuntimeError(f"{provider.key} circuit open")
         started = perf_counter()
         last_error: Exception | None = None
-        async with self._semaphore(provider.key):
+        async with self._request_slot(provider.key) as client:
             self.backoff.check(provider.key, endpoint.name)
             if state.is_open():
                 raise RuntimeError(f"{provider.key} circuit open")
             recovering = self.backoff.begin_recovery(provider.key, endpoint.name)
             try:
-                async with client_for_source(
-                    provider.key,
-                    timeout=httpx.Timeout(self.timeout_seconds),
-                    headers={"User-Agent": "Crypto-Investing-System/1.0"},
-                ) as client:
-                    for attempt in range(2):
-                        self.backoff.check(provider.key, endpoint.name)
-                        if state.is_open():
-                            raise RuntimeError(f"{provider.key} circuit open")
-                        state.last_attempt_at = utc_now()
+                for attempt in range(2):
+                    self.backoff.check(provider.key, endpoint.name)
+                    if state.is_open():
+                        raise RuntimeError(f"{provider.key} circuit open")
+                    state.last_attempt_at = utc_now()
+                    try:
+                        response = await client.request(
+                            endpoint.method,
+                            f"{provider.base_url}{endpoint.path}",
+                            params=endpoint.params,
+                            json=endpoint.json_body,
+                        )
                         try:
-                            response = await client.request(
-                                endpoint.method,
-                                f"{provider.base_url}{endpoint.path}",
-                                params=endpoint.params,
-                                json=endpoint.json_body,
+                            payload = (
+                                response.json(parse_float=Decimal)
+                                if decimal_json
+                                else response.json()
                             )
-                            try:
-                                payload = (
-                                    response.json(parse_float=Decimal)
-                                    if decimal_json
-                                    else response.json()
-                                )
-                            except ValueError:
-                                payload = None
-                            restriction = self.backoff.response(
-                                provider.key, endpoint.name, response, payload
+                        except ValueError:
+                            payload = None
+                        restriction = self.backoff.response(
+                            provider.key, endpoint.name, response, payload
+                        )
+                        if restriction:
+                            state.last_error = restriction.reason
+                            raise SourceDeferred(
+                                f"{restriction.reason}; retry_at={restriction.until.isoformat()}"
                             )
-                            if restriction:
-                                state.last_error = restriction.reason
-                                raise SourceDeferred(
-                                    f"{restriction.reason}; "
-                                    f"retry_at={restriction.until.isoformat()}"
-                                )
-                            response.raise_for_status()
-                            if payload is None:
-                                self.backoff.failed(provider.key, endpoint.name, "invalid_json")
-                                self.record_failure(provider.key, "invalid_json")
-                                raise RuntimeError("provider_json_invalid")
-                            if payload_validator is not None and not payload_validator(payload):
-                                self.backoff.failed(
-                                    provider.key, endpoint.name, invalid_payload_reason
-                                )
-                                self.record_failure(provider.key, invalid_payload_reason)
-                                raise RuntimeError(invalid_payload_reason)
-                            latency = (perf_counter() - started) * 1000
-                            self.backoff.succeeded(provider.key, endpoint.name)
-                            self.record_success(provider.key, latency)
-                            return payload, latency, response.status_code
-                        except httpx.HTTPError as exc:
-                            last_error = exc
-                            status_code = (
-                                exc.response.status_code
-                                if isinstance(exc, httpx.HTTPStatusError)
-                                else None
-                            )
-                            if (
-                                status_code is not None
-                                and 400 <= status_code < 500
-                                and status_code != 408
-                            ):
-                                message = f"permanent HTTP {status_code}: {exc}"
-                                self.backoff.failed(
-                                    provider.key, endpoint.name, f"HTTP_{status_code}"
-                                )
-                                self.record_failure(provider.key, message)
-                                raise RuntimeError(message) from exc
-                            if attempt == 1:
-                                break
-                            await asyncio.sleep(1)
+                        response.raise_for_status()
+                        if payload is None:
+                            self.backoff.failed(provider.key, endpoint.name, "invalid_json")
+                            self.record_failure(provider.key, "invalid_json")
+                            raise RuntimeError("provider_json_invalid")
+                        if payload_validator is not None and not payload_validator(payload):
+                            self.backoff.failed(provider.key, endpoint.name, invalid_payload_reason)
+                            self.record_failure(provider.key, invalid_payload_reason)
+                            raise RuntimeError(invalid_payload_reason)
+                        latency = (perf_counter() - started) * 1000
+                        self.backoff.succeeded(provider.key, endpoint.name)
+                        self.record_success(provider.key, latency)
+                        return payload, latency, response.status_code
+                    except httpx.HTTPError as exc:
+                        last_error = exc
+                        status_code = (
+                            exc.response.status_code
+                            if isinstance(exc, httpx.HTTPStatusError)
+                            else None
+                        )
+                        if (
+                            status_code is not None
+                            and 400 <= status_code < 500
+                            and status_code != 408
+                        ):
+                            message = f"permanent HTTP {status_code}: {exc}"
+                            self.backoff.failed(provider.key, endpoint.name, f"HTTP_{status_code}")
+                            self.record_failure(provider.key, message)
+                            raise RuntimeError(message) from exc
+                        if attempt == 1:
+                            break
+                        await asyncio.sleep(1)
             finally:
                 self.backoff.end_recovery(recovering)
         kind = type(last_error).__name__ if last_error is not None else "RequestError"

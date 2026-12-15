@@ -115,7 +115,7 @@ def momentum_frame(snapshot, history):
     )
     if history.series != analysis.series:
         raise ValueError("research_momentum_history_market_mismatch")
-    if analysis.formula_version != "crypto-price-v2":
+    if analysis.formula_version not in {"crypto-price-v2", "crypto-price-v3"}:
         return ResearchMomentumFrame(**base, status="unsupported_profile")
     if analysis.gaps or analysis.quality != "closed_candles":
         return ResearchMomentumFrame(**base, status="history_gapped")

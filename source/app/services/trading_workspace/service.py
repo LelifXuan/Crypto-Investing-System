@@ -18,8 +18,8 @@ P01.3/P03.2/budget 层；本层只保证「给定已闭合行情与已确认结�
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
 
@@ -236,6 +236,28 @@ class WorkspaceResult:
         }
 
 
+def _review_anchor(evaluation: SetupEvaluation, bars, candles) -> dict[str, str] | None:
+    """Preserve fixed UTC closes, never the rolling window's dense offsets."""
+    anchor = getattr(evaluation, "anchor", None)
+    if anchor is None or evaluation.state is None:
+        return None
+    point, confirmed = anchor.bar_index, anchor.confirmed_at_index
+    if not 0 <= point <= confirmed < len(bars):
+        return None
+    if any(_field(candles[i], "closed_at") is None for i in (point, confirmed)):
+        return None
+    price = format(anchor.price, "f")
+    if "." in price:
+        price = price.rstrip("0").rstrip(".")
+    return {
+        "version": "structure-close-v1",
+        "kind": anchor.kind.value,
+        "price": price,
+        "bar_close": bars[point].closed_at.astimezone(UTC).isoformat(),
+        "confirmed_close": bars[confirmed].closed_at.astimezone(UTC).isoformat(),
+    }
+
+
 def evaluate_workspace(
     *,
     instrument: Instrument,
@@ -248,6 +270,7 @@ def evaluate_workspace(
     source_refs: Sequence[str] = (),
     swing_frame: Any = None,
     structure_degree: str = "local",
+    input_bar_count: int | None = None,
 ) -> WorkspaceResult:
     """真实行情 → 全部机会判定 → 同一发布视图。
 
@@ -284,7 +307,35 @@ def evaluate_workspace(
         atr=atr,
         structure=structure,
     )
-    evaluations = evaluate_setups(inputs)
+    from app.services.trading_workspace.judgment_origin import review_at_close
+
+    evaluations = tuple(
+        replace(
+            evaluation,
+            review_anchor=_review_anchor(evaluation, bars, candles),
+            triggered_at=(
+                bars[evaluation.trigger_bar_index].closed_at
+                if evaluation.trigger_bar_index is not None
+                and 0 <= evaluation.trigger_bar_index < len(bars)
+                and _field(candles[evaluation.trigger_bar_index], "closed_at") is not None
+                else None
+            ),
+        )
+        for evaluation in evaluate_setups(inputs)
+    )
+    explicit_closes = all(_field(row, "closed_at") is not None for row in candles)
+    evaluations = tuple(
+        replace(
+            evaluation,
+            trigger_review=review_at_close(
+                evaluation,
+                bars,
+                input_bar_count=input_bar_count,
+                explicit_closes=explicit_closes,
+            ),
+        )
+        for evaluation in evaluations
+    )
 
     opportunities: list[Opportunity] = []
     view_rows: list[tuple[SetupEvaluation, str, str, str]] = []

@@ -33,7 +33,7 @@ def _bars(snapshot, history, as_of):
         or history.received_at != a.available_at
     ):
         raise ValueError("research_compression_history_identity_invalid")
-    if a.formula_version != "crypto-price-v2":
+    if a.formula_version not in {"crypto-price-v2", "crypto-price-v3"}:
         raise ValueError("research_compression_profile_unsupported")
     if max(snapshot.published_at, a.available_at, a.calculated_at) > as_of:
         raise ValueError("research_compression_price_not_known")

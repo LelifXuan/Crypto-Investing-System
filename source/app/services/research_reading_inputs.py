@@ -79,7 +79,7 @@ def need(condition, code):
 
 
 async def verify_inputs(publications, request, now, *, tenant_id=None):
-    if request.output.get("version") == "research-reading-v27":
+    if request.output.get("version") in {"research-reading-v27", "research-reading-v28"}:
         from app.services.research_fomc_capture import verify_fomc_inputs
 
         try:
@@ -995,7 +995,8 @@ async def verify_inputs(publications, request, now, *, tenant_id=None):
             view = next(p for p in state["data"]["prices"] if p["series"]["timeframe"] == timeframe)
             systems = view.get("trend_systems") or {}
             current = (
-                systems.get("formula_version") == "ema-vegas-arrangement-v3"
+                systems.get("formula_version")
+                in {"ema-vegas-arrangement-v3", "ema-vegas-arrangement-v4"}
                 and systems.get("confirmation_basis") == "period_complete_arrangement"
                 and systems.get("history_contiguous") is True
             )

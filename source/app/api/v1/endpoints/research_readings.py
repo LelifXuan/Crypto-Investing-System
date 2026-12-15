@@ -47,8 +47,8 @@ def make_reading_router(workbench_dependency):
         "/reading-rules",
         response_model=ReadingRules,
         description=(
-            "Read the current v27 graph (33 modules, reading_v27.js). "
-            "All original v26 and earlier module bytes remain replayable."
+            "Read the current v28 graph (33 modules, reading_v28.js). "
+            "Archived readings replay with their original rule graph."
         ),
     )
     async def rules(_: CurrentUser = Depends(read)):
@@ -59,7 +59,7 @@ def make_reading_router(workbench_dependency):
         response_model=ReadingReceipt,
         status_code=201,
         description=(
-            "Append immutable v27 inputs including registered FOMC policy observations. "
+            "Append immutable v28 inputs with versioned EMA evidence and FOMC observations. "
             "Independently reconstruct source cutoffs, prices and typed Chinese interpretation. "
             "Protect selected/latest participation attempts and legacy close-witness facts. "
             "Optional research-capture-envelope-v5 losslessly pools nine evidence fields "

@@ -3,6 +3,7 @@
 from collections import Counter
 from decimal import Decimal, localcontext
 
+from app.schemas.research_price import TREND_EMA_PROFILES
 from app.schemas.research_technical import (
     FibonacciAnchor,
     ResearchFibonacci,
@@ -21,13 +22,15 @@ def trend_systems(analysis, *, version=None):
     inputs and their first-price EMA diagnostics are never rewritten.
     """
     legacy = analysis.formula_version == "crypto-price-v1"
-    version = version or ("ema-vegas-confirmation-v1" if legacy else "ema-vegas-arrangement-v3")
+    current = analysis.formula_version == "crypto-price-v3"
+    arrangement = "ema-vegas-arrangement-v4" if current else "ema-vegas-arrangement-v3"
+    version = version or ("ema-vegas-confirmation-v1" if legacy else arrangement)
     old_version = "ema-vegas-confirmation-v1" if legacy else "ema-vegas-confirmation-v2"
-    if version == old_version:
-        return _historical_trend_systems(analysis)
-    if legacy or version != "ema-vegas-arrangement-v3":
+    if not current and version == old_version:
+        return ResearchTrendSystems(formula_version=version, **_trend_fields(analysis))
+    if legacy or version != arrangement:
         raise ValueError("research_system_projection_version_invalid")
-    old = _historical_trend_systems(analysis)
+    fields = _trend_fields(analysis)
 
     def complete(periods):
         rows = [analysis.ema.get(str(p)) for p in periods]
@@ -48,10 +51,13 @@ def trend_systems(analysis, *, version=None):
             status="converged" if weight <= SEED_TOLERANCE else "sensitive", max_weight=weight
         )
 
-    ema_periods, vegas_periods = (30, 60, 90), (12, 144, 169, 576, 676)
+    ema_periods, vegas_periods = (
+        TREND_EMA_PROFILES[analysis.formula_version],
+        (12, 144, 169, 576, 676),
+    )
     ema_maturity, vegas_maturity = complete(ema_periods), complete(vegas_periods)
-    ema = old.ema_direction if ema_maturity == "ready" else "unavailable"
-    vegas = old.vegas_direction if vegas_maturity == "ready" else "unavailable"
+    ema = fields["ema_direction"] if ema_maturity == "ready" else "unavailable"
+    vegas = fields["vegas_direction"] if vegas_maturity == "ready" else "unavailable"
     combined = (
         "unavailable"
         if "unavailable" in (ema, vegas)
@@ -61,7 +67,7 @@ def trend_systems(analysis, *, version=None):
         if "mixed" in (ema, vegas)
         else "conflict"
     )
-    reference = analysis.ema.get("30")
+    reference = analysis.ema.get(str(ema_periods[0]))
     price_relation = (
         "unavailable"
         if reference is None or reference.value is None
@@ -74,7 +80,7 @@ def trend_systems(analysis, *, version=None):
     contiguous = analysis.quality == "closed_candles" and not analysis.gaps
     return ResearchTrendSystems(
         **{
-            **old.model_dump(),
+            **fields,
             "formula_version": version,
             "confirmation_basis": "period_complete_arrangement",
             "ema_direction": ema,
@@ -83,7 +89,7 @@ def trend_systems(analysis, *, version=None):
             "ema_maturity": ema_maturity,
             "vegas_maturity": vegas_maturity,
             "confirmed": combined in {"bullish_alignment", "bearish_alignment"} and contiguous,
-            "price_vs_ema30": price_relation,
+            f"price_vs_ema{ema_periods[0]}": price_relation,
             "seed_diagnostics": ResearchSeedDiagnostics(
                 ema=sensitivity(ema_periods), vegas=sensitivity(vegas_periods)
             ),
@@ -92,9 +98,10 @@ def trend_systems(analysis, *, version=None):
     )
 
 
-def _historical_trend_systems(analysis):
+def _trend_fields(analysis):
+    """Compute family directions and original seed-based confirmation from the frozen profile."""
     legacy = analysis.formula_version == "crypto-price-v1"
-    periods = (30, 60, 120) if legacy else (30, 60, 90)
+    periods = TREND_EMA_PROFILES[analysis.formula_version]
 
     def family(periods):
         rows = [analysis.ema.get(str(p)) for p in periods]
@@ -140,8 +147,7 @@ def _historical_trend_systems(analysis):
         combined = "mixed"
     if fast and combined == "bearish_alignment" and analysis.close >= fast[0]:
         combined = "mixed"
-    return ResearchTrendSystems(
-        formula_version="ema-vegas-confirmation-v1" if legacy else "ema-vegas-confirmation-v2",
+    return dict(
         ema_periods=periods,
         vegas_reference_period=None if legacy else 12,
         ema_direction=ema,

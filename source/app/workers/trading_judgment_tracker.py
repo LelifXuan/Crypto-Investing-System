@@ -36,12 +36,16 @@ import asyncio
 import contextlib
 import logging
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 
-from sqlalchemy import text
+from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.db import db_manager
+from app.db.models.instrument import Instrument
+from app.db.models.market import MarketCandle
+from app.repositories.market_repository import is_okx_spot, okx_daily_open
+from app.services.trading_workspace.history_assembly import verified_closed_row
+from app.services.trading_workspace.profiles import map_catalog_instrument
 from app.services.trading_workspace.publication import (
     JudgmentBar,
     JudgmentTracker,
@@ -80,6 +84,8 @@ class TradingJudgmentTrackerWorker:
         self._batch_limit = max(1, int(batch_limit))
         self._max_bars = max(1, int(max_bars_per_judgment))
         self._tracker = tracker
+        self._after_id: str | None = None
+        self._recovery_pending = False
         self.stats: dict[str, int] = {
             "rounds": 0,
             "judgments_advanced": 0,
@@ -104,17 +110,10 @@ class TradingJudgmentTrackerWorker:
         profile = settings.worker_profile.lower()
         if profile in {"none", "off", "disabled"} or self._task is not None:
             return
-        # 启动补偿（重启恢复）：遗留 running → 可重做；老判断 → 补游标。
+        self._recovery_pending = True
         try:
-            recovered = await self.tracker.recover_interrupted()
-            backfilled = await self.tracker.ensure_tracking_rows()
-            self.stats["recovered"] = recovered
-            logger.info(
-                "trading judgment tracker: recovered=%d backfilled=%d",
-                recovered,
-                backfilled,
-            )
-        except Exception:  # noqa: BLE001 —— 补偿失败不阻止 worker 起（下一轮再试）
+            await self._recover()
+        except Exception:  # noqa: BLE001
             self.stats["failures"] += 1
             logger.exception("trading judgment tracker: startup recovery failed")
         self._stopping = asyncio.Event()
@@ -124,6 +123,15 @@ class TradingJudgmentTrackerWorker:
             self._poll_seconds,
             self._batch_limit,
         )
+
+    async def _recover(self) -> None:
+        # Both operations are idempotent. Retry if the second fails after
+        # the first committed, without losing the already recovered count.
+        recovered = await self.tracker.recover_interrupted()
+        self.stats["recovered"] += recovered
+        backfilled = await self.tracker.ensure_tracking_rows()
+        self._recovery_pending = False
+        logger.info("trading judgment tracker: recovered=%d backfilled=%d", recovered, backfilled)
 
     async def stop(self) -> None:
         if self._task is None:
@@ -157,115 +165,149 @@ class TradingJudgmentTrackerWorker:
         """
         tracker = self.tracker
         await tracker.ensure_schema()
-        rows = await tracker.pending_rows(limit=self._batch_limit)
+        if self._recovery_pending:
+            await self._recover()
+        # Page by immutable identity. Waiting/failed rows need no fabricated
+        # progress, and active rows cannot change their order as they advance.
+        # One lookahead row distinguishes the last full batch from a partial pass.
+        rows = await tracker.pending_rows(limit=self._batch_limit + 1, after_id=self._after_id)
+        if not rows and self._after_id is not None:
+            rows = await tracker.pending_rows(limit=self._batch_limit + 1)
+        if len(rows) > self._batch_limit:
+            rows = rows[: self._batch_limit]
+            self._after_id = str(rows[-1]["judgment_id"])
+        else:
+            self._after_id = None
         self.stats["rounds"] += 1
         advanced = 0
         events = 0
         if not rows:
             return {"judgments": 0, "advanced": 0, "events": 0}
-        # 按 (instrument, horizon) 分组：同一序列的 K 线只读一次。
-        groups: dict[tuple[str, str], list[dict]] = {}
+        now = datetime.now(UTC)
+        windows = {}
         for row in rows:
-            groups.setdefault((str(row["instrument_id"]), str(row["horizon"])), []).append(row)
-        for (instrument_id, horizon), judgments in groups.items():
+            judgment_id = str(row["judgment_id"])
             try:
-                bars = await self._load_bars(instrument_id, horizon)
-            except Exception as exc:  # noqa: BLE001 —— 某个序列读失败不阻塞其他序列
+                interval = judgment_bar_interval(str(row["horizon"]))
+                if interval is None:
+                    continue
+                duration = timedelta(milliseconds=judgment_bar_duration_ms(interval))
+                as_of = _as_utc(row["judgment_as_of"])
+                cursor_ms = row["cursor_bar_open_ms"]
+                after = as_of - duration if as_of else None
+                if cursor_ms is not None:
+                    cursor = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=cursor_ms)
+                    after = max(cursor, after) if after else cursor
+                key = (row["instrument_id"], interval, after)
+                if key not in windows:
+                    windows[key] = await self._load_bars(*key, now=now)
+                bars = windows[key]
+                if not bars:
+                    continue
+                result = await tracker.track_judgment(
+                    judgment_id, bars, price_source=bars[0].source
+                )
+            except Exception as exc:  # noqa: BLE001
                 self.stats["failures"] += 1
-                logger.warning(
-                    "trading judgment tracker: candles unavailable for %s@%s: %s",
-                    instrument_id,
-                    horizon,
+                logger.exception(
+                    "trading judgment tracker: advance failed for %s: %s",
+                    judgment_id,
                     exc,
                 )
                 continue
-            if not bars:
-                continue
-            for row in judgments:
-                judgment_id = str(row["judgment_id"])
-                try:
-                    result = await tracker.track_judgment(
-                        judgment_id, bars, price_source=bars[0].source
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self.stats["failures"] += 1
-                    logger.exception(
-                        "trading judgment tracker: advance failed for %s: %s",
-                        judgment_id,
-                        exc,
-                    )
-                    continue
-                if result.get("applied_bars"):
-                    advanced += 1
-                    self.stats["judgments_advanced"] += 1
-                written = len(result.get("events") or ())
-                if written:
-                    events += written
-                    self.stats["events_written"] += written
-                if result.get("terminal_kind"):
-                    logger.info(
-                        "trading judgment tracker: %s -> %s",
-                        judgment_id,
-                        result["terminal_kind"],
-                    )
+            if result.get("applied_bars"):
+                advanced += 1
+                self.stats["judgments_advanced"] += 1
+            written = len(result.get("events") or ())
+            if written:
+                events += written
+                self.stats["events_written"] += written
+            if result.get("terminal_kind"):
+                logger.info(
+                    "trading judgment tracker: %s -> %s",
+                    judgment_id,
+                    result["terminal_kind"],
+                )
         return {"judgments": len(rows), "advanced": advanced, "events": events}
 
-    async def _load_bars(self, instrument_id: str, horizon: str) -> list[JudgmentBar]:
-        """读该标的该级别**已闭合**的最近 K 线（只读 session，不持写门）。
-
-        「已闭合」由 ``ts_open + bar_interval 时长 <= now`` 显式判定：归档表里
-        可能有刚开盘的那根（部分成交），它不能参与结局判定。
-        """
-        interval = judgment_bar_interval(horizon)
-        if interval is None:
-            return []
-        duration_ms = judgment_bar_duration_ms(interval)
+    async def _load_bars(
+        self, instrument_id: str, interval: str, after: datetime | None, *, now: datetime
+    ) -> list[JudgmentBar]:
+        """从判断游标向前取一批。等待确认的根不能随最新窗口滑出。"""
+        candle = MarketCandle
+        stmt = (
+            select(
+                candle.ts_open,
+                candle.high,
+                candle.low,
+                candle.close,
+                candle.source,
+                candle.created_at,
+                candle.closed_confirmed_at,
+            )
+            .where(candle.instrument_id == instrument_id, candle.timeframe == interval)
+            .order_by(candle.ts_open, candle.candle_id)
+            .limit(self._max_bars)
+        )
+        if after is not None:
+            stmt = stmt.where(candle.ts_open > after)
         async with db_manager.session() as session:
-            rows = (
-                (
-                    await session.execute(
-                        text(
-                            "SELECT instrument_id, timeframe, ts_open, high, low, close, source "
-                            "FROM market_candles WHERE instrument_id = :iid "
-                            "AND timeframe = :tf ORDER BY ts_open DESC LIMIT :limit"
-                        ),
-                        {
-                            "iid": instrument_id,
-                            "tf": interval,
-                            "limit": self._max_bars,
-                        },
-                    )
+            catalog = await session.get(Instrument, instrument_id)
+            if interval == "1d" and is_okx_spot(catalog):
+                # Match the workspace archive before LIMIT, even for a one-bar batch.
+                stmt = stmt.where(
+                    candle.source == "okx:history-candles", okx_daily_open(candle.ts_open, 0)
                 )
-                .mappings()
-                .all()
+            rows = (await session.execute(stmt)).mappings().all()
+            identity = map_catalog_instrument(catalog).instrument if catalog is not None else None
+        return _confirmed_bars(
+            rows,
+            interval=interval,
+            now=now,
+            after=after,
+            continuous=identity is not None and identity.calendar_id == "crypto-24x7",
+        )
+
+
+def _confirmed_bars(
+    rows, *, interval: str, now: datetime, after: datetime | None, continuous: bool
+) -> list[JudgmentBar]:
+    duration = timedelta(milliseconds=judgment_bar_duration_ms(interval))
+    out: list[JudgmentBar] = []
+    for row in rows:
+        ts_open = _as_utc(row["ts_open"])
+        if ts_open is None:
+            break
+        open_ms = int(ts_open.timestamp() * 1000)
+        close_at = ts_open + duration
+        # Stop at the first pending close. Advancing the cursor past this row
+        # would permanently skip its trigger/stop when the source confirms it.
+        # A continuous series must include the whole path from the last cursor.
+        # Session calendars can have planned closures, so their gaps need a calendar.
+        if continuous and after is not None and ts_open - after > duration:
+            break
+        receipt_clocks = {}
+        for key in ("created_at", "closed_confirmed_at"):
+            stamp = _as_utc(row.get(key))
+            if stamp is not None and stamp <= now:
+                receipt_clocks[key] = stamp
+        if close_at > now or not receipt_clocks:
+            break
+        if not verified_closed_row({"ts_open": ts_open, **receipt_clocks}, bar_interval=interval):
+            break
+        after = ts_open
+        out.append(
+            JudgmentBar(
+                open_ms=open_ms,
+                open_at=ts_open,
+                close_at=close_at,
+                high=row["high"],
+                low=row["low"],
+                close=row["close"],
+                source=None if row["source"] is None else str(row["source"]),
             )
-        now_ms = int(datetime.now(UTC).timestamp() * 1000)
-        out: list[JudgmentBar] = []
-        for row in reversed(rows):
-            ts_open = _as_utc(row["ts_open"])
-            if ts_open is None:
-                continue
-            open_ms = int(ts_open.timestamp() * 1000)
-            if open_ms + duration_ms > now_ms:
-                continue  # 未闭合：不参与结局判定
-            try:
-                high = Decimal(str(row["high"]))
-                low = Decimal(str(row["low"]))
-                close = Decimal(str(row["close"]))
-            except Exception:  # noqa: BLE001 —— 坏行跳过，不用 0 兜底
-                continue
-            out.append(
-                JudgmentBar(
-                    open_ms=open_ms,
-                    open_at=ts_open,
-                    close_at=ts_open + timedelta(milliseconds=duration_ms),
-                    high=high,
-                    low=low,
-                    close=close,
-                    source=None if row["source"] is None else str(row["source"]),
-                )
-            )
-        return out
+        )
+    return out
 
 
 def _as_utc(value) -> datetime | None:

@@ -80,7 +80,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from enum import Enum
 from typing import Any
 from uuid import uuid4
@@ -89,7 +89,7 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 
 from app.schemas.trading_workspace import CONTRACT_VERSION
-from app.services.trading_workspace.projection import build_published_view
+from app.services.trading_workspace.projection import PROJECTION_VERSION, build_published_view
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,16 @@ class RefreshScope:
 
 
 @dataclass(frozen=True, slots=True)
+class ComputedWorkspace:
+    """Result and the archive watermark actually read after source acquisition."""
+
+    result: Any
+    input_version: str
+    input_sequence: int
+    validate_inputs: Callable[[Any], Awaitable[None]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class PublishOutcome:
     """一次发布的结果。``changed=False`` 表示"无新业务内容"，未产生新版本。"""
 
@@ -432,6 +442,9 @@ class _IdentityEvaluation:
     geometry: _IdentityGeometry | None
     state: Any
     direction: _DirectionToken
+    triggered_at: str = ""
+    trigger_review: Any = None
+    review_anchor: Any = None
 
 
 def _identity_rows_from_evaluations(
@@ -474,6 +487,10 @@ def _identity_rows_from_evaluations(
                 "bars_used": int(provenance.bars_used),
                 "geometry": None if geometry is None else geometry.as_dict(),
                 "state": str(evaluation.state) if evaluation.state else "none",
+                "projection_version": PROJECTION_VERSION,
+                "triggered_at": str(getattr(evaluation, "triggered_at", None) or ""),
+                "trigger_review": getattr(evaluation, "trigger_review", None),
+                "review_anchor": getattr(evaluation, "review_anchor", None),
             }
         )
     if len(identities) > 1:
@@ -508,6 +525,9 @@ def _evaluations_from_identity_rows(
                     ),
                     state=None if state_token == "none" else _StateToken(state_token),
                     direction=_DirectionToken(str(row["direction"])),
+                    triggered_at=str(row.get("triggered_at") or ""),
+                    trigger_review=row.get("trigger_review"),
+                    review_anchor=row.get("review_anchor"),
                 ),
                 str(row["instrument_id"]),
                 str(row["horizon"]),
@@ -522,9 +542,16 @@ def recompute_snapshot_id(identity_rows: Sequence[Mapping[str, Any]], *, as_of: 
     if not identity_rows:
         raise PublicationIntegrityError("identity rows are required to address a publication")
     try:
+        versions = {
+            row.get("projection_version", "trading-workspace-projection-v1")
+            for row in identity_rows
+        }
+        if len(versions) != 1:
+            raise PublicationIntegrityError("mixed projection identity versions")
         view = build_published_view(
             evaluations=_evaluations_from_identity_rows(identity_rows),
             as_of=as_of,
+            projection_version=versions.pop(),
         )
     except Exception as exc:  # noqa: BLE001 — 任何重算失败都意味着这份内容不可核验
         raise PublicationIntegrityError(f"snapshot id recomputation failed: {exc}") from exc
@@ -1252,6 +1279,8 @@ def freeze_judgment_payload(
         # 判定"判断条件是否真的变了"；每次扫描 as_of 都会前进，把它算进去会让
         # 每一版都成了"实质修订"，修订链就失去了区分力。
     }
+    if item.get("anchor") is not None:
+        content["anchor"] = item["anchor"]
     content_sha = hashlib.sha256(_canonical_json(content).encode("utf-8")).hexdigest()
     return {
         "trigger_json": _canonical_json(trigger),
@@ -1459,7 +1488,13 @@ class PublicationStore:
 
     # -- G-S04：原子发布 --------------------------------------------------
 
-    async def publish(self, draft: PublicationDraft, *, view_key: str) -> PublishOutcome:
+    async def publish(
+        self,
+        draft: PublicationDraft,
+        *,
+        view_key: str,
+        validate_inputs: Callable[[Any], Awaitable[None]] | None = None,
+    ) -> PublishOutcome:
         """写入新版本并原子切换发布头。
 
         事务内的顺序：读当前头 → 晚响应/幂等判定 → 写新版本行 → flush → 切头 →
@@ -1475,6 +1510,10 @@ class PublicationStore:
         timestamp = _utc_now_iso()
 
         async def work(session: Any) -> PublishOutcome:
+            # Same-bar revisions have equal input_sequence. Recheck the actual
+            # archive in this writer transaction before touching the publication.
+            if validate_inputs is not None:
+                await validate_inputs(session)
             if self._fault_injector is not None:
                 injector = self._fault_injector
 
@@ -1620,6 +1659,7 @@ class PublicationStore:
                 as_of=draft.as_of,
                 published_at=timestamp,
                 body=draft.body,
+                identity_rows=draft.identity_rows,
             )
             return PublishOutcome(
                 pub_id=pub_id,
@@ -1640,6 +1680,7 @@ class PublicationStore:
         as_of: str,
         published_at: str,
         body: Mapping[str, Any],
+        identity_rows: Sequence[Mapping[str, Any]] = (),
     ) -> int:
         """J1 留存：发布体 opportunities → tw_judgment（同写事务，幂等）。
 
@@ -1650,9 +1691,9 @@ class PublicationStore:
            reason，而不是留空、补 0 或猜价位。
         2. **同快照同机会只一条**：``INSERT OR IGNORE`` + ``UNIQUE (snapshot_id,
            opportunity_id)``。重复发布（同快照重试）既不新增行也不改写历史。
-        3. **实质修订追加并链接前版**：同机会的上一版判断若内容摘要不同，新行写
-           ``prior_judgment_id`` 指向上一条；内容相同（重复发布）指向 NULL 且
-           ``revision_kind='republished'``。历史行永不改写。
+        3. **修订和重发均链接前版**：有上一条留存时，新行的 ``prior_judgment_id``
+           保留其编号。相同摘要标记 ``revision_kind='republished'``，不同摘要标记
+           ``substantive``。历史行永不改写。
         4. **金额/价格一律 Decimal 字符串**（JSON 内的字符串），不落 float。
         """
         opportunities = body.get("opportunities")
@@ -1661,7 +1702,14 @@ class PublicationStore:
         parts = str(view_key).split("|")
         view_instrument = parts[0] if len(parts) > 0 else ""
         view_horizon = parts[1] if len(parts) > 1 else ""
-        versions = body.get("versions") or {}
+        versions = dict(body.get("versions") or {})
+        anchors = {}
+        for row in identity_rows:
+            if row.get("projection_version"):
+                versions["projection"] = row["projection_version"]
+            # Each evaluation has exactly one setup/direction in this publication.
+            key = (row["instrument_id"], row["horizon"], row["setup_key"], row["direction"])
+            anchors[key] = row.get("review_anchor")
         count = 0
         for item in opportunities:
             if not isinstance(item, Mapping):
@@ -1675,7 +1723,12 @@ class PublicationStore:
             horizon = str(item.get("primary_horizon") or body.get("horizon") or view_horizon)
             judgment_id = f"{snapshot_id}#{opportunity_id}"
             frozen = freeze_judgment_payload(
-                item,
+                {
+                    **item,
+                    "anchor": anchors.get(
+                        (instrument_id, horizon, item.get("setup"), item.get("direction"))
+                    ),
+                },
                 instrument_id=instrument_id,
                 horizon=horizon,
                 as_of=as_of,
@@ -1919,11 +1972,11 @@ class PlanBudgetState:
 
     @property
     def available_risk(self) -> Decimal:
-        return self.total - self.reserved_risk
+        return _budget_sum([self.total, self.reserved_risk.copy_negate()])
 
     @property
     def available_margin(self) -> Decimal:
-        return self.total - self.reserved_margin
+        return _budget_sum([self.total, self.reserved_margin.copy_negate()])
 
 
 def _plan_decimal(value: Any, *, field: str) -> Decimal:
@@ -2131,37 +2184,47 @@ def _build_scope_book(
 
     policy = _scope_budget_policy(horizon, market, total)
     book = BudgetBook(build_capital_pools(policy, total), parse_risk_limits(policy))
+    # A smaller declaration can make a historical peak impossible to replay.
+    # Only outstanding facts consume today's pool. Never drop a refused replay.
+    released = {str(row["plan_id"]) for row in ledger if row["kind"] == "release"}
     for row in ledger:
-        kind = str(row["kind"])
         plan_id = str(row["plan_id"])
-        if kind == "reserve":
-            book.reserve(
-                plan_id=plan_id,
-                episode_id=str(row.get("episode_id") or ""),
-                horizon=str(row["horizon"]),
-                market=str(row["market"]),
-                risk_amount=_plan_decimal(row["risk_amount_text"], field="risk_amount_text"),
-                margin_amount=_plan_decimal(row["margin_amount_text"], field="margin_amount_text"),
-            )
-        elif kind == "release":
-            book.release(plan_id)
+        if row["kind"] != "reserve" or plan_id in released:
+            continue
+        decision = book.reserve(
+            plan_id=plan_id,
+            episode_id=str(row.get("episode_id") or ""),
+            horizon=str(row["horizon"]),
+            market=str(row["market"]),
+            risk_amount=_plan_decimal(row["risk_amount_text"], field="risk_amount_text"),
+            margin_amount=_plan_decimal(row["margin_amount_text"], field="margin_amount_text"),
+        )
+        if not decision.granted or decision.reused:
+            raise PlanConflict("plan_state_inconsistent", "原预留与预算无法核对，未新增占用。")
     return book
 
 
-def _sum_ledger(rows: Sequence[Mapping[str, Any]]) -> tuple[Decimal, Decimal]:
-    """重放事实流求 (risk, margin) 占用。
+def _budget_sum(values: Sequence[Decimal]) -> Decimal:
+    """Keep tiny outstanding amounts when much larger facts cancel."""
+    if not values:
+        return Decimal(0)
+    with localcontext() as ctx:
+        highest = max(v.adjusted() for v in values)
+        lowest = min(v.as_tuple().exponent for v in values)
+        ctx.prec = max(ctx.prec, highest - lowest + 1 + len(str(len(values))))
+        return sum(values, Decimal(0))
 
-    **绝不用 SQL ``SUM()``**：``risk_amount_text`` 是 TEXT，SQLite 的 SUM 会把它
-    转成 REAL（float）再求和，几十笔之后就会出现 ``1000.0000000000001`` 这类
-    不可用金额。这里逐行 ``Decimal()`` 累加，精度语义完全可控。
-    """
-    risk = Decimal(0)
-    margin = Decimal(0)
+
+def _sum_ledger(rows: Sequence[Mapping[str, Any]]) -> tuple[Decimal, Decimal]:
+    """Sum signed Decimal facts. SQLite SUM on these TEXT columns would use REAL."""
+    risk, margin = [], []
     for row in rows:
-        sign = Decimal(1) if str(row["kind"]) == "reserve" else Decimal(-1)
-        risk += sign * _plan_decimal(row["risk_amount_text"], field="risk_amount_text")
-        margin += sign * _plan_decimal(row["margin_amount_text"], field="margin_amount_text")
-    return risk, margin
+        if row["kind"] not in {"reserve", "release"}:
+            raise PlanConflict("plan_state_inconsistent", "预留流水类型无法核对。")
+        for amounts, key in ((risk, "risk_amount_text"), (margin, "margin_amount_text")):
+            value = _plan_decimal(row[key], field=key)
+            amounts.append(value if row["kind"] == "reserve" else value.copy_negate())
+    return _budget_sum(risk), _budget_sum(margin)
 
 
 class PlanStore:
@@ -2285,12 +2348,73 @@ class PlanStore:
 
     # -- 保存（幂等） -----------------------------------------------------
 
+    @staticmethod
+    async def _check_plan_judgment(
+        session: Any,
+        *,
+        opportunity_id: str,
+        snapshot_id: str,
+        instrument_id: str,
+        horizon: str,
+        view_key: str,
+        episode_id: str | None,
+        validate_current: Callable[[Any, str], Awaitable[None]] | None,
+    ) -> str:
+        """Check the exact snapshot inside the writer, AFTER any idempotent replay."""
+        # A watching/armed judgment can also have expired since publication.
+        # Read its exact tracking row after replay, inside the insert txn.
+        judgment = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT j.state, j.instrument_id, j.horizon, j.view_key, j.episode_id, "
+                        "t.status AS tracking_status FROM tw_judgment j "
+                        "LEFT JOIN tw_judgment_tracking t ON t.judgment_id=j.judgment_id "
+                        "WHERE j.opportunity_id=:oid AND j.snapshot_id=:snap"
+                    ),
+                    {"oid": opportunity_id, "snap": snapshot_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if judgment is None:
+            raise PlanConflict("plan_opportunity_not_published", "找不到这份判断的发布记录。")
+        episode = judgment["episode_id"] or ""
+        if (
+            judgment["instrument_id"] != instrument_id
+            or judgment["horizon"] != horizon
+            or judgment["view_key"] != view_key
+            or (episode_id is not None and episode_id != episode)
+        ):
+            raise PlanConflict(
+                "plan_scope_mismatch", "计划与发布判断的标的、市场、周期或机会记录不一致。"
+            )
+        state = judgment["state"]
+        if state in {"expired", "invalidated", "closed"} or (
+            state != "triggered" and judgment["tracking_status"] == "terminal"
+        ):
+            raise PlanConflict(
+                "plan_opportunity_terminal", "该判断已经结束，不能新建计划或预留预算。"
+            )
+        if state == "triggered" and (
+            validate_current is None or judgment["tracking_status"] == "terminal"
+        ):
+            raise PlanConflict(
+                "plan_current_validity_unverified",
+                "该条件曾触发，但当前有效性尚未核验，不能新建计划或预留预算。",
+            )
+        if validate_current is not None:
+            await validate_current(session, state)
+        return episode
+
     async def save_plan(
         self,
         *,
         idempotency_key: str,
         payload_digest: str,
         fields: Mapping[str, Any],
+        validate_new_plan: Callable[[Any, str], Awaitable[None]] | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """幂等保存研究计划；返回 ``(行, 是否重放)``。
 
@@ -2312,7 +2436,21 @@ class PlanStore:
         async def work(session: Any) -> tuple[dict[str, Any], bool]:
             existing = await self._read_plan_by_key(session, key=idempotency_key)
             if existing is not None:
+                # Older digests did not include episode_id. Never let an explicit
+                # change of episode reuse an otherwise identical receipt.
+                if fields.get("episode") and fields["episode"] != existing.get("episode_id"):
+                    raise PlanConflict("plan_idempotency_conflict", "该幂等键已用于另一段判断。")
                 return await self._resolve_replay(existing, digest=payload_digest)
+            episode = await self._check_plan_judgment(
+                session,
+                opportunity_id=fields["oid"],
+                snapshot_id=fields["snap"],
+                instrument_id=fields["iid"],
+                horizon=fields["hz"],
+                view_key=fields["view_key"],
+                episode_id=fields.get("episode") or None,
+                validate_current=validate_new_plan,
+            )
             await session.execute(
                 text(
                     "INSERT INTO tw_plan (plan_id, idempotency_key, opportunity_id, "
@@ -2330,6 +2468,7 @@ class PlanStore:
                     "key": idempotency_key,
                     "basis": fields.get("basis"),
                     **fields,
+                    "episode": episode,
                     "digest": payload_digest,
                     "now": now,
                 },
@@ -2386,12 +2525,43 @@ class PlanStore:
             .first()
         )
 
-    async def read_plan(self, plan_id: str) -> dict[str, Any] | None:
-        """读回计划（冻结条件原样返回）。不存在返回 None，由端点决定 404 措辞。"""
-        await self.ensure_schema()
-        async with self.database.session() as session:
-            row = await self._read_plan_by_id(session, plan_id=plan_id)
-        return None if row is None else plan_row_to_dict(row)
+    async def read_plan(
+        self, plan_id: str, *, include_budget_entries: bool = False
+    ) -> dict[str, Any] | None:
+        """Read saved values without migrating old tables or inferring a reservation."""
+        plan = None
+        try:
+            async with self.database.session() as session:
+                row = await self._read_plan_by_id(session, plan_id=plan_id)
+                if row is None:
+                    return None
+                plan = plan_row_to_dict(row)
+                if "market" not in row:
+                    plan["market"] = "crypto"  # Same pre-U2 default as the list.
+                if include_budget_entries:
+                    entries = await self._read_ledger(session, plan_id=plan_id)
+                    plan["budget_entries"] = [
+                        {
+                            "entry_id": entry["entry_id"],
+                            "kind": entry["kind"],
+                            "risk_amount": entry["risk_amount_text"],
+                            "margin_amount": entry["margin_amount_text"],
+                            "occurred_at": entry["occurred_at"],
+                        }
+                        for entry in entries
+                    ]
+        except OperationalError as exc:
+            if "no such table: tw_plan" in str(exc).lower() and plan is None:
+                return None
+            if (
+                plan is None
+                or not include_budget_entries
+                or not any(msg in str(exc).lower() for msg in ("no such column", "no such table"))
+            ):
+                raise
+            # Legacy plan available, but no independently verifiable ledger.
+            plan["budget_entries"] = None
+        return plan
 
     # -- 列表（只读；页面重载后发现已保存计划） ---------------------------
     #
@@ -2468,6 +2638,7 @@ class PlanStore:
         opportunity_id: str | None = None,
         status: str | None = None,
         limit: int = 20,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """列出某作用域内的研究计划（**纯读**，最新在前）。
 
@@ -2527,9 +2698,9 @@ class PlanStore:
                         await session.execute(
                             text(
                                 f"SELECT {columns} FROM tw_plan WHERE {where} "
-                                "ORDER BY created_at DESC, plan_id DESC LIMIT :limit"
+                                "ORDER BY created_at DESC, plan_id DESC LIMIT :limit OFFSET :offset"
                             ),
-                            {**query_params, "limit": bounded_limit},
+                            {**query_params, "limit": bounded_limit, "offset": max(0, offset)},
                         )
                     )
                     .mappings()
@@ -2562,6 +2733,8 @@ class PlanStore:
         *,
         plan_id: str,
         expected_budget_version: str | None = None,
+        view_key: str,
+        validate_current: Callable[[Any, str], Awaitable[None]],
         risk_amount: Any,
         margin_amount: Any,
     ) -> dict[str, Any]:
@@ -2635,23 +2808,60 @@ class PlanStore:
                     f"作用域预算口径 {budget.budget_version} 与当前 {BUDGET_VERSION} 不一致。",
                     current_budget_version=BUDGET_VERSION,
                 )
-            # 可用额度判定**走 budget.py 的原语**（BudgetBook.reserve），不复刻一套
-            # 比较逻辑：这样"风险/保证金/池资本/聚合上限"的语义只有一处实现。
-            # 先在重建的簿上试预留，未授予即零副作用（簿是内存对象，未落库）。
-            book = _build_scope_book(
-                budget.total,
-                horizon=str(row["horizon"]),
-                market=str(row.get("market") or "crypto"),
-                ledger=await self._read_scope_ledger(session, scope_key=scope_key),
+            await self._check_plan_judgment(
+                session,
+                opportunity_id=row["opportunity_id"],
+                snapshot_id=row["snapshot_id"],
+                instrument_id=row["instrument_id"],
+                horizon=row["horizon"],
+                view_key=view_key,
+                episode_id=row.get("episode_id") or "",
+                validate_current=validate_current,
             )
-            decision = book.reserve(
-                plan_id=plan_id,
-                episode_id=str(row.get("episode_id") or ""),
-                horizon=str(row["horizon"]),
-                market=str(row.get("market") or "crypto"),
-                risk_amount=risk,
-                margin_amount=margin,
-            )
+            # Lowering the declaration may leave an existing deficit. Keep the
+            # original reservation releasable; never fund new drafts out of it.
+            if budget.available_risk < 0 or budget.available_margin < 0:
+                raise PlanBudgetExhausted(
+                    "plan_budget_exhausted",
+                    "已有预留超出当前预算，请先核对已有占用。",
+                    blocked_reasons=["existing_reservations_exceed_budget"],
+                    available_risk=str(budget.available_risk),
+                    available_margin=str(budget.available_margin),
+                    requested_risk=str(risk),
+                    requested_margin=str(margin),
+                )
+            ledger = await self._read_scope_ledger(session, scope_key=scope_key)
+            # Use enough places for exact additions and differences in the book.
+            # Non-negative active amounts cannot have a finer scale than their sum.
+            amounts = (budget.total, budget.reserved_risk, budget.reserved_margin, risk, margin)
+            with localcontext() as ctx:
+                ctx.prec = max(
+                    60,
+                    max(x.adjusted() for x in amounts)
+                    - min(x.as_tuple().exponent for x in amounts)
+                    + 3,
+                )
+                book = _build_scope_book(
+                    budget.total,
+                    horizon=str(row["horizon"]),
+                    market=str(row.get("market") or "crypto"),
+                    ledger=ledger,
+                )
+                if (
+                    book.global_risk_remaining() != budget.available_risk
+                    or book.global_margin_remaining() != budget.available_margin
+                ):
+                    raise PlanConflict(
+                        "plan_state_inconsistent", "可用额与预留流水不一致，未新增占用。"
+                    )
+                decision = book.reserve(
+                    plan_id=plan_id,
+                    episode_id=str(row.get("episode_id") or ""),
+                    horizon=str(row["horizon"]),
+                    market=str(row.get("market") or "crypto"),
+                    risk_amount=risk,
+                    margin_amount=margin,
+                )
             if not decision.granted:
                 raise PlanBudgetExhausted(
                     "plan_budget_exhausted",
@@ -3315,7 +3525,9 @@ class JudgmentTracker:
             )
         return [dict(row) for row in rows]
 
-    async def pending_rows(self, *, limit: int = 200) -> list[dict[str, Any]]:
+    async def pending_rows(
+        self, *, limit: int = 200, after_id: str | None = None
+    ) -> list[dict[str, Any]]:
         """需要推进的游标行（pending/idle）+ 对应冻结判断条件。"""
         async with self.database.session() as session:
             rows = (
@@ -3328,9 +3540,10 @@ class JudgmentTracker:
                             "FROM tw_judgment_tracking t "
                             "JOIN tw_judgment j ON j.judgment_id = t.judgment_id "
                             "WHERE t.status IN ('pending', 'idle') "
-                            "ORDER BY t.updated_at LIMIT :limit"
+                            "AND t.judgment_id > :after_id "
+                            "ORDER BY t.judgment_id LIMIT :limit"
                         ),
-                        {"limit": int(limit)},
+                        {"limit": int(limit), "after_id": after_id or ""},
                     )
                 )
                 .mappings()
@@ -3662,7 +3875,12 @@ class WorkspaceRefreshService:
 
     # -- 回执读写 ---------------------------------------------------------
 
-    async def receipt(self, job_id: str) -> WorkspaceRefreshReceipt | None:
+    async def receipt(self, job_id: str, *, wait_ms: int = 0) -> WorkspaceRefreshReceipt | None:
+        # Wait outside the database session. A disconnected reader or timeout
+        # must never cancel the publisher. Only its persisted receipt is evidence.
+        task = self._tasks.get(job_id) if wait_ms > 0 else None
+        if task is not None:
+            await asyncio.wait({task}, timeout=min(wait_ms, 1500) / 1000)
         async with self.database.session() as session:
             row = (
                 (
@@ -3859,19 +4077,28 @@ class WorkspaceRefreshService:
                 return
             # 抓源/计算不得占写门（AGENTS §九.4 / T1）。
             _assert_no_ambient_writer(self.database)
-            result = await compute()
+            computed = await compute()
+            if not isinstance(computed, ComputedWorkspace):
+                computed = ComputedWorkspace(computed, scope.input_version, scope.input_sequence)
             draft = build_publication_draft(
-                result,
-                input_version=scope.input_version,
-                input_sequence=scope.input_sequence,
+                computed.result,
+                input_version=computed.input_version,
+                input_sequence=computed.input_sequence,
             )
-            outcome = await self.store.publish(draft, view_key=scope.view_key)
+            if computed.validate_inputs is None:
+                outcome = await self.store.publish(draft, view_key=scope.view_key)
+            else:
+                outcome = await self.store.publish(
+                    draft, view_key=scope.view_key, validate_inputs=computed.validate_inputs
+                )
             await self._transition(
                 job_id,
                 status=JobStatus.SUCCESS,
                 phase="completed",
                 progress=100,
                 snapshot_id=outcome.snapshot_id,
+                input_version=computed.input_version,
+                input_sequence=computed.input_sequence,
             )
             self.stats["completed_jobs"] += 1
         except asyncio.CancelledError:
@@ -3926,6 +4153,8 @@ class WorkspaceRefreshService:
         phase: str,
         progress: int | None = None,
         snapshot_id: str | None = None,
+        input_version: str | None = None,
+        input_sequence: int | None = None,
         error_code: str | None = None,
         error: str | None = None,
         dependencies: Sequence[DependencyStatus] = (),
@@ -3950,6 +4179,10 @@ class WorkspaceRefreshService:
                     "UPDATE tw_refresh_job SET status = :status, phase = :phase, "
                     "progress = CASE WHEN :progress IS NULL THEN progress ELSE :progress END, "
                     "snapshot_id = COALESCE(:snapshot_id, snapshot_id), "
+                    # The dedupe key retains the request identity; a successful
+                    # receipt identifies the archive actually computed/published.
+                    "input_version = COALESCE(:input_version, input_version), "
+                    "input_sequence = COALESCE(:input_sequence, input_sequence), "
                     "error_code = COALESCE(:error_code, error_code), "
                     "error = COALESCE(:error, error), "
                     "dependencies_json = CASE WHEN :set_dependencies = 1 "
@@ -3965,6 +4198,8 @@ class WorkspaceRefreshService:
                     "phase": phase,
                     "progress": progress,
                     "snapshot_id": snapshot_id,
+                    "input_version": input_version,
+                    "input_sequence": input_sequence,
                     "error_code": error_code,
                     "error": error,
                     "set_dependencies": 1 if dependencies else 0,

@@ -202,7 +202,7 @@ def indicator_context_frame(snapshot, history):
     )
     if history.series != a.series:
         raise ValueError("research_indicator_history_market_mismatch")
-    if a.formula_version != "crypto-price-v2":
+    if a.formula_version not in {"crypto-price-v2", "crypto-price-v3"}:
         return ResearchIndicatorContextFrame(**base, status="unsupported_profile")
     if a.gaps or a.quality != "closed_candles":
         return ResearchIndicatorContextFrame(**base, status="history_gapped")

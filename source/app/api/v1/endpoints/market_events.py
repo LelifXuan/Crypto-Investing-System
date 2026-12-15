@@ -20,6 +20,7 @@ from app.schemas.market import (
     SupplyEventCalendarResponse,
 )
 from app.services.market import MarketService
+from app.services.news_direction import classify_news_direction
 from app.services.research_supply_schedule import BUILTIN_HYPE_SCHEDULE, schedule_id
 from app.services.translation.normalizer import is_legacy_glossary_result, looks_like_english
 from app.services.translation.payload import complete_translation
@@ -109,16 +110,22 @@ def _event_payload_for_view(
                     or is_legacy_glossary_result(original or "", value)
                 ):
                     view_payload.pop(f"translated_{field}", None)
-        return view_payload
-    for key in (
-        "translated_title",
-        "translated_summary",
-        "translation_error",
-        "translation_error_at",
-        "translation_provider",
-    ):
-        view_payload.pop(key, None)
-    view_payload["translation_status"] = "disabled"
+    else:
+        for key in (
+            "translated_title",
+            "translated_summary",
+            "translation_error",
+            "translation_error_at",
+            "translation_provider",
+        ):
+            view_payload.pop(key, None)
+        view_payload["translation_status"] = "disabled"
+    view_payload["news_direction"] = classify_news_direction(
+        title or view_payload.get("original_title") or view_payload.get("title"),
+        summary or view_payload.get("original_summary") or view_payload.get("summary"),
+        view_payload.get("translated_title"),
+        view_payload.get("translated_summary"),
+    )
     return view_payload
 
 
@@ -139,7 +146,9 @@ async def create_market_event(
     response_model=list[MarketEventRead],
     description=(
         "Newly fetched items include payload_json.source_event_time_kind and, when "
-        "available, source_published_at. Historical items may lack these fields."
+        "available, source_published_at. Historical items may lack these fields. "
+        "payload_json.news_direction is a read-view keyword tag (bullish, bearish or neutral) "
+        "computed from the available headline text; it is not stored or a trading signal."
     ),
 )
 async def list_market_events(
@@ -161,6 +170,7 @@ async def list_market_events(
             source=event.source,
             reliability=event.reliability,
             ts_event=event.ts_event,
+            ts_ingest=event.ts_ingest,
             payload_json=_event_payload_for_view(
                 event.payload_json, translate, event.title, event.summary
             ),
@@ -204,7 +214,9 @@ async def create_market_event_alias(
         "presentation preserves durable translations. For newly fetched feed items, "
         "payload_json.source_event_time_kind identifies whether ts_event is the "
         "source's published or updated time; source_published_at is the original "
-        "publication time when available. Historical items may lack these fields."
+        "publication time when available. Historical items may lack these fields. "
+        "payload_json.news_direction is a read-view keyword tag (bullish, bearish or "
+        "neutral) computed from the available headline text, not stored or a trading signal."
     ),
 )
 async def query_market_events(
@@ -236,6 +248,7 @@ async def query_market_events(
             source=event.source,
             reliability=event.reliability,
             ts_event=event.ts_event,
+            ts_ingest=event.ts_ingest,
             payload_json=_event_payload_for_view(
                 event.payload_json, translate, event.title, event.summary
             ),

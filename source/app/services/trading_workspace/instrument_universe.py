@@ -93,6 +93,7 @@ from app.schemas.trading_workspace import Market
 from app.services.trading_workspace.profiles import PROFILE_IDS, UnknownInstrumentError
 
 __all__ = [
+    "ACTIVE_REGISTRATIONS",
     "ASSET_SCOPE_BTC_ONLY",
     "ASSET_SCOPE_PER_ASSET",
     "BTC_EXCLUSIVE_METRIC_TOKENS",
@@ -105,6 +106,7 @@ __all__ = [
     "CAPABILITY_STRUCTURE",
     "INSTRUMENT_UNIVERSE",
     "INSTRUMENT_UNIVERSE_VERSION",
+    "RETIRED_CRYPTO_INSTRUMENT_IDS",
     "OBSERVED_ARCHIVE_COVERAGE",
     "OBSERVED_COVERAGE_OBSERVED_ON",
     "PROFILE_ASSET_DIMENSION",
@@ -1295,6 +1297,14 @@ BUILTIN_REGISTRATIONS: tuple[InstrumentRegistration, ...] = (
 
 #: 全局登记表：查询入口默认使用它。未登记标的不会被推断出能力。
 INSTRUMENT_UNIVERSE = InstrumentUniverse(BUILTIN_REGISTRATIONS)
+
+# 历史判断、账本与市场事件仍需解析原标的。仅从活跃工作区及自动预热中退役。
+RETIRED_CRYPTO_INSTRUMENT_IDS = frozenset({BNB_REGISTRATION.instrument_id})
+ACTIVE_REGISTRATIONS = tuple(
+    entry
+    for entry in BUILTIN_REGISTRATIONS
+    if entry.instrument_id not in RETIRED_CRYPTO_INSTRUMENT_IDS
+)
 
 
 # ---------------------------------------------------------------------------

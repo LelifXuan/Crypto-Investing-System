@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -150,6 +151,30 @@ class FeatureSet(BaseModel):
     availability: dict[str, AvailabilityState]
 
 
+class TriggerReview(BaseModel):
+    """Frozen trigger-to-publication price-path review, not a fill or PnL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal["trigger-review-v1"] = "trigger-review-v1"
+    status: Literal["unverified", "verified", "terminal"] = "unverified"
+    reason: str
+    as_of: datetime
+    checked_through: datetime | None = None
+    input_bar_count: int
+    bars_checked: int = 0
+    terminal_kind: str | None = None
+    terminal_at: datetime | None = None
+
+
+class TriggerReviewAtClose(TriggerReview):
+    """Last input close and elapsed bars, independent of an earlier path exit."""
+
+    reference_close_at: datetime
+    reference_close: Decimal = Field(gt=0)
+    elapsed_bars: int | None = Field(ge=0)
+
+
 class Opportunity(BaseModel):
     """一个机会唯一归属一个级别；重复尝试仍归同一 episode（算法合同 §2）。"""
 
@@ -168,6 +193,33 @@ class Opportunity(BaseModel):
     # 独立限制集合：数据中断/额度缺失不得写入 invalidation 冒充市场失效。
     blocked_reasons: list[str] = Field(default_factory=list)
     attempts: int = 0
+    # Additive event-clock extension: never substitute publication/as_of for this
+    # historical confirmation close. Older immutable publications omit it.
+    triggered_at: datetime | None = None
+    trigger_review: TriggerReviewAtClose | TriggerReview | None = None
+
+
+class OpportunityValidity(BaseModel):
+    """Read-time tracking facts for this exact publication, not a new signal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["unverified", "verified", "terminal"] = "unverified"
+    reason: str = "historical_trigger_current_validity_unverified"
+    judgment_id: str | None = None
+    last_checked_at: datetime | None = None
+    checked_bar_open_at: datetime | None = None
+    tracking_phase: str | None = None
+    terminal_kind: str | None = None
+    terminal_at: datetime | None = None
+    checked_through: datetime | None = None
+    review_published_at: datetime | None = None
+
+
+class OpportunityRead(Opportunity):
+    """Additive v1 read extension; never persisted into an immutable body."""
+
+    current_validity: OpportunityValidity = Field(default_factory=OpportunityValidity)
 
 
 class Plan(BaseModel):

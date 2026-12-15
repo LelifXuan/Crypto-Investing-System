@@ -1,5 +1,20 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+
+def utc_month_close(opened: datetime) -> datetime | None:
+    """Return the next UTC month boundary for an aligned calendar-month bar."""
+    if opened.utcoffset() is None:
+        return None
+    opened = opened.astimezone(UTC)
+    if opened != opened.replace(day=1, hour=0, minute=0, second=0, microsecond=0):
+        return None
+    if opened.month == 12:
+        return datetime(opened.year + 1, 1, 1, tzinfo=UTC)
+    return opened.replace(month=opened.month + 1)
+
+
 UI_TO_PROVIDER_TIMEFRAME = {
     "1m": "1m",
     "5m": "5m",

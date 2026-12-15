@@ -38,7 +38,7 @@ def condition_frame(snapshot, history, *, closed_by_ms, basis):
     counterfactual projection existed at the earlier close.
     """
     original = snapshot.analysis
-    if original.formula_version != "crypto-price-v2":
+    if original.formula_version not in ("crypto-price-v2", "crypto-price-v3"):
         raise ValueError("research_condition_profile_unsupported")
     target = closed_by_ms // original.series.duration_ms * original.series.duration_ms
     bars = tuple(
@@ -76,7 +76,11 @@ def condition_frame(snapshot, history, *, closed_by_ms, basis):
         price_formula_version=analysis.formula_version,
         closed_bars=analysis.closed_bars,
         close=analysis.close,
-        ema_30=analysis.ema["30"].value,
+        **(
+            {"ema_6": analysis.ema["6"].value}
+            if analysis.formula_version == "crypto-price-v3"
+            else {"ema_30": analysis.ema["30"].value}
+        ),
         atr_14=analysis.atr_14,
         natr_14=analysis.natr_14,
         quote_volume_ratio_20=analysis.quote_volume_ratio_20,
@@ -144,7 +148,9 @@ async def _known_snapshot(session, series, closed_at_ms, as_of):
     return snapshot, "publication_only", None
 
 
-async def _historical_conditions(publications, series, *, previous_close_ms, current_close_ms):
+async def _historical_conditions(
+    publications, series, *, previous_close_ms, current_close_ms, formula_version
+):
     # Last whole-millisecond cutoff before the new close, NOT the previous
     # candle's close and NOT a claim that a user saved a decision.
     cutoff = EPOCH + timedelta(milliseconds=current_close_ms - 1)
@@ -160,8 +166,8 @@ async def _historical_conditions(publications, series, *, previous_close_ms, cur
     result.update(four_hour_attempt_id=four_attempt, daily_attempt_id=daily_attempt)
     if four is None:
         return ResearchHistoricalConditions(**{**result, "status": four_status}), None
-    if four.analysis.formula_version != "crypto-price-v2" or (
-        daily and daily.analysis.formula_version != "crypto-price-v2"
+    if four.analysis.formula_version != formula_version or (
+        daily and daily.analysis.formula_version != four.analysis.formula_version
     ):
         return ResearchHistoricalConditions(**{**result, "status": "profile_mismatch"}), None
     try:
@@ -235,7 +241,7 @@ async def build_condition_context(
             status="not_evaluated", as_of=EPOCH + timedelta(milliseconds=end - 1)
         ),
     )
-    if snapshot.analysis.formula_version != "crypto-price-v2":
+    if snapshot.analysis.formula_version not in ("crypto-price-v2", "crypto-price-v3"):
         return ResearchConditionContext(**result, status="unsupported_profile")
     if start is None:
         return ResearchConditionContext(**result, status="insufficient_history")
@@ -254,7 +260,7 @@ async def build_condition_context(
         ) != (snapshot.analysis.series.asset, snapshot.analysis.series.product, "1d"):
             raise ConditionContextError("research_condition_daily_market_mismatch")
         status = "daily_archive_unavailable"
-        if day and day.analysis.formula_version == "crypto-price-v2":
+        if day and day.analysis.formula_version == snapshot.analysis.formula_version:
             try:
                 day_history = await publications.history(day)
                 result["previous_daily"] = await asyncio.to_thread(
@@ -269,7 +275,11 @@ async def build_condition_context(
             if result["previous_daily"]:
                 status = "ready"
     result["historical"], old_history = await _historical_conditions(
-        publications, snapshot.analysis.series, previous_close_ms=start, current_close_ms=end
+        publications,
+        snapshot.analysis.series,
+        previous_close_ms=start,
+        current_close_ms=end,
+        formula_version=snapshot.analysis.formula_version,
     )
     result["previous_input_relation"], result["comparable_bars"] = _input_relation(
         history, old_history, result["previous_four_hour"], result["historical"].four_hour

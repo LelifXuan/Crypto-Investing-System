@@ -106,9 +106,10 @@ class ResearchConditionFrame(ResearchModel):
     series: ResearchSeries
     event_time_ms: int = Field(ge=0, strict=True)
     input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    price_formula_version: Literal["crypto-price-v2"]
+    price_formula_version: Literal["crypto-price-v2", "crypto-price-v3"]
     closed_bars: int = Field(ge=1, le=5000, strict=True)
     close: ExactResearchDecimal = Field(gt=0)
+    ema_6: ExactResearchDecimal | None = Field(default=None, gt=0)
     ema_30: ExactResearchDecimal | None = Field(default=None, gt=0)
     atr_14: ExactResearchDecimal | None = Field(default=None, ge=0)
     natr_14: ExactResearchDecimal | None = Field(default=None, ge=0)

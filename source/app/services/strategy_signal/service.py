@@ -297,6 +297,58 @@ class StrategySignalService:
             refresh_task_key=key if key in keys else None,
         )
 
+    def _finalize_bundle_payload(self, payload: dict, timeframe: str) -> None:
+        """纯字段补齐（无写入）：worker 读会话阶段与 refresh_bundle 共用。"""
+        now = _utc_now()
+        payload.update(
+            {
+                "status": payload.get("status") or "ready",
+                "cache_state": "fresh",
+                "freshness_state": source_freshness(
+                    payload.get("generated_at") or now,
+                    timeframe,
+                    now=now,
+                ).state,
+                "source_age_seconds": 0,
+                "refreshed": True,
+                "refresh_enqueued": False,
+                "snapshot_at": now,
+                "data_ts": payload.get("generated_at") or now,
+                "expires_at": expires_at_for_strategy(timeframe, now),
+                "source_version": CACHE_SOURCE_VERSION,
+                "status_message": payload.get("status_message") or bundle_status_message("fresh"),
+                "refresh_completed_at": now,
+            }
+        )
+
+    async def _publish_bundle_payload(
+        self,
+        instrument_id: str,
+        timeframe: str,
+        payload: dict,
+        *,
+        reason: str,
+        started: float,
+    ) -> None:
+        """发布已 finalize 的快照（单条 upsert，调用方负责 writer 事务边界）。"""
+        now = _utc_now()
+        await self.repository.upsert_page_snapshot_cache(
+            cache_key=strategy_bundle_cache_key(instrument_id, timeframe),
+            page_type="strategy",
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            payload_json=_jsonable(payload),
+            status="ready",
+            cache_state="fresh",
+            snapshot_at=now,
+            data_ts=payload["data_ts"],
+            expires_at=payload["expires_at"],
+            source_updated_at=payload["data_ts"],
+            source_version=CACHE_SOURCE_VERSION,
+            cost_ms=int((time.perf_counter() - started) * 1000),
+            meta_json={"reason": reason},
+        )
+
     async def refresh_bundle(
         self,
         instrument_id: str,
@@ -307,43 +359,9 @@ class StrategySignalService:
         started = time.perf_counter()
         try:
             payload = await self.build_bundle_uncached(instrument_id, timeframe)
-            now = _utc_now()
-            payload.update(
-                {
-                    "status": payload.get("status") or "ready",
-                    "cache_state": "fresh",
-                    "freshness_state": source_freshness(
-                        payload.get("generated_at") or now,
-                        timeframe,
-                        now=now,
-                    ).state,
-                    "source_age_seconds": 0,
-                    "refreshed": True,
-                    "refresh_enqueued": False,
-                    "snapshot_at": now,
-                    "data_ts": payload.get("generated_at") or now,
-                    "expires_at": expires_at_for_strategy(timeframe, now),
-                    "source_version": CACHE_SOURCE_VERSION,
-                    "status_message": payload.get("status_message")
-                    or bundle_status_message("fresh"),
-                    "refresh_completed_at": now,
-                }
-            )
-            await self.repository.upsert_page_snapshot_cache(
-                cache_key=strategy_bundle_cache_key(instrument_id, timeframe),
-                page_type="strategy",
-                instrument_id=instrument_id,
-                timeframe=timeframe,
-                payload_json=_jsonable(payload),
-                status="ready",
-                cache_state="fresh",
-                snapshot_at=now,
-                data_ts=payload["data_ts"],
-                expires_at=payload["expires_at"],
-                source_updated_at=payload["data_ts"],
-                source_version=CACHE_SOURCE_VERSION,
-                cost_ms=int((time.perf_counter() - started) * 1000),
-                meta_json={"reason": reason},
+            self._finalize_bundle_payload(payload, timeframe)
+            await self._publish_bundle_payload(
+                instrument_id, timeframe, payload, reason=reason, started=started
             )
             self._schedule_review_refresh(instrument_id, timeframe)
             return payload
@@ -372,6 +390,79 @@ class StrategySignalService:
                 meta_json={"reason": reason},
             )
             raise
+
+    async def build_bundle_for_publish(
+        self, instrument_id: str, timeframe: str
+    ) -> tuple[dict, float]:
+        """T5-residual 清偿：worker 读会话阶段的构建入口。
+
+        与 :meth:`refresh_bundle` 的差异：**不发布、不写任何行**——构建期产生的
+        setup/signal 事实写入已经 defer 进 ``write_journal``（构造时传入），由
+        worker 的 writer 短事务 ``journal.apply`` 串行落库后调用
+        :meth:`publish_prebuilt_bundle` 发布。返回 ``(payload, started)``，
+        started 供 writer 阶段沿用同一 cost_ms 口径。
+        """
+        started = time.perf_counter()
+        payload = await self.build_bundle_uncached(instrument_id, timeframe)
+        self._finalize_bundle_payload(payload, timeframe)
+        return payload, started
+
+    async def publish_prebuilt_bundle(
+        self,
+        instrument_id: str,
+        timeframe: str,
+        payload: dict,
+        *,
+        reason: str,
+        started: float,
+    ) -> None:
+        """writer 短事务内的发布入口（配套 :meth:`build_bundle_for_publish`）。
+
+        只做快照 upsert + 复盘刷新调度；journal.apply 由调用方在本事务内先行
+        串行落库（任一失败整批回滚，保旧快照）。
+        """
+        await self._publish_bundle_payload(
+            instrument_id, timeframe, payload, reason=reason, started=started
+        )
+        self._schedule_review_refresh(instrument_id, timeframe)
+
+    async def write_error_snapshot(
+        self,
+        instrument_id: str,
+        timeframe: str,
+        *,
+        reason: str,
+        started: float,
+        error: Exception,
+    ) -> bool:
+        """构建失败时的 error 快照（worker 短 writer 事务调用）。
+
+        与 :meth:`refresh_bundle` 的 except 分支同语义：已有 ready LKG 时保留
+        旧快照并返回 False，否则写 error 快照返回 True。SQLAlchemyError 由调用方
+        自行处理（其事务已回滚，本方法不适用）。
+        """
+        now = _utc_now()
+        existing = await self.repository.get_page_snapshot_cache(
+            strategy_bundle_cache_key(instrument_id, timeframe)
+        )
+        if existing is not None and existing.payload_json and existing.status == "ready":
+            return False
+        await self.repository.upsert_page_snapshot_cache(
+            cache_key=strategy_bundle_cache_key(instrument_id, timeframe),
+            page_type="strategy",
+            instrument_id=instrument_id,
+            timeframe=timeframe,
+            payload_json={},
+            status="error",
+            cache_state="error",
+            snapshot_at=now,
+            expires_at=expires_at_for_strategy(timeframe, now),
+            source_version=CACHE_SOURCE_VERSION,
+            cost_ms=int((time.perf_counter() - started) * 1000),
+            last_error=str(error),
+            meta_json={"reason": reason},
+        )
+        return True
 
     @staticmethod
     def _schedule_review_refresh(instrument_id: str, timeframe: str) -> None:

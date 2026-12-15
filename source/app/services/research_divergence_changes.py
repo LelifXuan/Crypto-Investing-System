@@ -29,6 +29,7 @@ def comparison_frame(frame, snapshot, history, *, as_of, weekly=None):
                 raise ValueError("divergence_comparison_price_anchor_changed")
     return DivergenceComparisonFrame(
         as_of=as_of,
+        price_formula_version=snapshot.analysis.formula_version,
         frame=frame,
         last_close=bars[-1].close,
         weekly=weekly,
@@ -65,6 +66,8 @@ def _geometry(event):
 def _weekly_change(before, after, identity):
     if before.weekly is None or after.weekly is None:
         return "not_compared"
+    if before.weekly.formula_version != after.weekly.formula_version:
+        return "basis_changed"
     old = next((o for o in before.weekly.observations if o.event_id == identity), None)
     new = next((o for o in after.weekly.observations if o.event_id == identity), None)
     if old is None or new is None or old.status != new.status:
@@ -254,7 +257,10 @@ def compare_divergences(previous, current):
     before = previous.frame
     if before.series != after.series:
         return result("scope_changed", "市场或周期改变，不连续比较背离。")
-    if (before.formula_version, before.expiry_bars) != (after.formula_version, after.expiry_bars):
+    if previous.price_formula_version != current.price_formula_version or (
+        before.formula_version,
+        before.expiry_bars,
+    ) != (after.formula_version, after.expiry_bars):
         return result("method_changed", "检测口径或观察期限改变，按新口径核验。")
     old_rows = {s.open_ms: s.ohlcv_hash for s in previous.samples}
     new_rows = {s.open_ms: s.ohlcv_hash for s in current.samples}

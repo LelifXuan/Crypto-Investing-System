@@ -10,6 +10,8 @@ from app.core.db import db_manager
 from app.repositories.market_repository import MarketRepository
 from app.services.indicator_monitoring import IndicatorMonitoringService
 from app.services.macro.sync_pipeline import run_macro_sync
+from app.services.trading_workspace.instrument_universe import RETIRED_CRYPTO_INSTRUMENT_IDS
+from app.services.us_stock_references import US_STOCK_IDS
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -166,6 +168,8 @@ class IndicatorMonitorWorker:
     async def _stale_instruments(repository: MarketRepository, now: datetime) -> list[str]:
         stale: list[str] = []
         for instrument in await repository.list_instruments():
+            if instrument.instrument_id in RETIRED_CRYPTO_INSTRUMENT_IDS | US_STOCK_IDS:
+                continue
             technical_latest = await repository.list_indicator_observations(
                 category="technical",
                 instrument_id=instrument.instrument_id,

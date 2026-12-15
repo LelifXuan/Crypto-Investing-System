@@ -70,7 +70,7 @@ def classic_frame(snapshot, history):
     def unavailable(status):
         return ResearchClassicFrame(**base, status=status)
 
-    if analysis.formula_version != "crypto-price-v2":
+    if analysis.formula_version not in {"crypto-price-v2", "crypto-price-v3"}:
         return unavailable("unsupported_profile")
     if (
         analysis.gaps

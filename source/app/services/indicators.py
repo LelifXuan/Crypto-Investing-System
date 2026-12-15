@@ -17,7 +17,7 @@ from app.quant.indicators import (
     macd_series,
     rsi_wilder_series,
 )
-from app.repositories.market_repository import MarketRepository
+from app.repositories.market_repository import MarketRepository, is_okx_spot
 from app.services.market import MarketService
 
 UTC = timezone.utc
@@ -66,8 +66,16 @@ class IndicatorService:
                 persist=persist_candles,
             )
         else:
+            # Local OKX daily indicators must use the same non-overlapping
+            # chart series as the analysis bundle (native first, UTC fallback).
+            chart_days = timeframe == "1d" and is_okx_spot(
+                await self.repository.get_instrument(instrument_id)
+            )
             candles = await self.repository.list_candles(
-                instrument_id=instrument_id, timeframe=timeframe, limit=500
+                instrument_id=instrument_id,
+                timeframe=timeframe,
+                limit=500,
+                verified_only=chart_days,
             )
 
         closes = [D(c.close) for c in candles]

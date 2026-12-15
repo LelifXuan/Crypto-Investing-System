@@ -50,6 +50,8 @@ FOMC_RULE_FILES = (*PARTICIPATION_RULE_FILES, "capture_v5.js", "fomc_history.js"
 
 
 def rule_files(version):
+    if version == "research-reading-v28":
+        return (*FOMC_RULE_FILES[:-1], "reading_v28.js")
     if version == "research-reading-v27":
         return FOMC_RULE_FILES
     if version == "research-reading-v26":
@@ -209,7 +211,7 @@ def content_hash(value):
 def validate_rules(rules):
     prior_version = (
         "research-reading-v26"
-        if rules.reader_version == "research-reading-v27"
+        if rules.reader_version in {"research-reading-v27", "research-reading-v28"}
         else rules.reader_version
     )
     context_version = prior_version in {
@@ -344,6 +346,7 @@ def validate_rules(rules):
             "capture_v5.js": ["./evolution_context.js", "./capture_v4.js"],
             "fomc_history.js": ["./macro_release_context.js"],
             "reading_v27.js": ["./reading_v26.js", "./capture_v5.js", "./fomc_history.js"],
+            "reading_v28.js": ["./reading_v26.js", "./capture_v5.js", "./fomc_history.js"],
             "participation_context.js": ["./macro_release_context.js"],
             "reading_v26.js": ["./reading_v25.js", "./capture_v4.js", "./participation_context.js"],
             "compression_context.js": ["./macro_release_context.js"],
@@ -376,12 +379,16 @@ def validate_rules(rules):
             "situation_transitions.js",
         }:
             expected += ["./indicator_context.js"]
+        if name == "condition_transitions.js" and rules.reader_version == "research-reading-v28":
+            expected += ["./model.js"]
         if name == "reasoning.js" and scenario_version:
             expected += ["./situation_transitions.js"]
         if sorted(imports) != sorted(expected) or re.search(r"\bimport\s*\(", source):
             raise ValueError("reading_rules_dependency_invalid")
     entry = (
-        "reading_v27.js"
+        "reading_v28.js"
+        if rules.reader_version == "research-reading-v28"
+        else "reading_v27.js"
         if rules.reader_version == "research-reading-v27"
         else "reading_v26.js"
         if rules.reader_version == "research-reading-v26"
@@ -413,7 +420,7 @@ def validate_rules(rules):
 
 
 def current_rules():
-    reader = (RULE_ROOT / "reading_v27.js").read_bytes().decode("utf-8")
+    reader = (RULE_ROOT / "reading_v28.js").read_bytes().decode("utf-8")
     version = re.search(r'export const REASONING_VERSION = "(research-reading-v\d+)";', reader)
     if not version:
         raise ValueError("reading_rules_version_invalid")
@@ -440,7 +447,7 @@ def validate_artifact(value, receipt):
         sorted(set(macro["macro_price_snapshot_ids"]) | set(fomc["prices"]))
     )
     if (
-        request.output.get("version") == "research-reading-v27"
+        request.output.get("version") in {"research-reading-v27", "research-reading-v28"}
         and tuple(sorted(value for value in receipt.fact_ids if value.startswith("fomc-release:")))
         != fomc["facts"]
     ):

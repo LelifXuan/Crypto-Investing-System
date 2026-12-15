@@ -84,7 +84,7 @@ class ResearchDivergenceEvolutionService:
         four = await self.publications.snapshot(four_hour_snapshot_id, as_of=as_of)
         if four is None:
             raise ResearchDivergenceError("research_divergence_price_not_known", 404)
-        if four.analysis.formula_version != "crypto-price-v2":
+        if four.analysis.formula_version not in {"crypto-price-v2", "crypto-price-v3"}:
             raise ResearchDivergenceError("research_divergence_evolution_profile_unsupported")
         day = (
             await self.publications.snapshot(day_snapshot_id, as_of=as_of)
@@ -206,7 +206,10 @@ class ResearchDivergenceEvolutionService:
             value = None
             if previous is not None:
                 try:
-                    if previous.analysis.formula_version != "crypto-price-v2":
+                    if previous.analysis.formula_version not in {
+                        "crypto-price-v2",
+                        "crypto-price-v3",
+                    }:
                         selection["status"] = "profile_unsupported"
                     else:
                         history = await self.publications.history(previous)

@@ -107,7 +107,9 @@ class WeeklyContactObservation(ResearchModel):
 
 
 class ResearchWeeklyContacts(ResearchModel):
-    formula_version: Literal["research-weekly-contacts-v1"] = "research-weekly-contacts-v1"
+    formula_version: Literal["research-weekly-contacts-v1", "research-weekly-contacts-v2"] = (
+        "research-weekly-contacts-v1"
+    )
     as_of: datetime
     snapshot_id: str = Field(pattern=r"^research-price:[0-9a-f]{64}$")
     input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")

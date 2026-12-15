@@ -13,7 +13,12 @@ from datetime import datetime, timezone
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from hashlib import sha256
 
-from app.schemas.research import ResearchCandle, ResearchHistory, ResearchSeries
+from app.schemas.research import (
+    ResearchCandle,
+    ResearchHistory,
+    ResearchSeries,
+    bar_open_phase_is_valid,
+)
 from app.schemas.research_swing import (
     AmbiguousSwingBar,
     ResearchSwingContext,
@@ -115,7 +120,10 @@ class CausalSwingEngine:
         duration = self.series.duration_ms
         if (
             not bar.closed
-            or bar.ts_open % duration
+            # B1/PD1a（2026-11-28）：对齐改用已登记开盘相位（唯一出处
+            # schemas.research.bar_open_phase_is_valid）——epoch 是周四，周线的
+            # 真实相位非零，零相位假设会把合法周 K 全部拒绝。
+            or not bar_open_phase_is_valid(bar.ts_open, self.series.timeframe)
             or self._previous is not None
             and bar.ts_open != self._previous.ts_open + duration
         ):
@@ -457,14 +465,14 @@ def build_swing_frame(
 
 def project_swing_frame(frame, *, first_open_ms, last_open_ms):
     """Select evidence, without rerunning thresholds, clipping anchors or refitting."""
-    duration = frame.series.duration_ms
     if (
         not isinstance(first_open_ms, int)
         or isinstance(first_open_ms, bool)
         or not isinstance(last_open_ms, int)
         or isinstance(last_open_ms, bool)
-        or first_open_ms % duration
-        or last_open_ms % duration
+        # B1/PD1a：窗口边界同用相位表（零相位假设对周线不成立）。
+        or not bar_open_phase_is_valid(first_open_ms, frame.series.timeframe)
+        or not bar_open_phase_is_valid(last_open_ms, frame.series.timeframe)
         or not frame.origin_open_ms <= first_open_ms <= last_open_ms <= frame.last_open_ms
     ):
         raise ValueError("swing_projection_window_invalid")

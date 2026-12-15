@@ -18,9 +18,8 @@ RETRY_COOLDOWN_SECONDS = 300
 
 
 async def _refresh(instruments: tuple[str, ...], job_id: str) -> dict[str, str]:
-    # One asset at a time: a five-asset cold read must not create five
-    # simultaneous six-period builds against SQLite. Each asset has its own
-    # deduped job, shared with the detail drawer.
+    # Build one asset at a time to bound six-period builds against SQLite.
+    # Each asset has its own deduped job, shared with the detail drawer.
     from app.workers.precompute_worker import precompute_worker
 
     failures = []
@@ -42,28 +41,41 @@ async def _refresh(instruments: tuple[str, ...], job_id: str) -> dict[str, str]:
     return {"cache_key": strategy_scan_cache_key()}
 
 
-def ensure_scan_refresh(payload: dict, *, force: bool = False) -> dict:
-    """Attach an active/terminal receipt; don't retry failures on every poll."""
-    instruments = tuple(sorted(set(payload.get("instruments") or []) & SCAN_INSTRUMENT_IDS))
-    if set(payload.get("instruments") or []) - SCAN_INSTRUMENT_IDS:
-        payload = {
+def filter_scan_scope(payload: dict) -> dict:
+    """Restrict old publications without mutating the stored snapshot or scheduling work."""
+    ids = set(payload.get("instruments") or [])
+    if ids - SCAN_INSTRUMENT_IDS or any(
+        cell.get("instrument_id") not in SCAN_INSTRUMENT_IDS
+        for key in ("matrix", "ranked")
+        for cell in payload.get(key) or []
+        if isinstance(cell, dict) and cell.get("instrument_id")
+    ):
+        instruments = sorted(ids & SCAN_INSTRUMENT_IDS)
+        return {
             **payload,
-            "instruments": list(instruments),
+            "instruments": instruments,
             "matrix": [
                 cell
-                for cell in payload.get("matrix", [])
-                if cell.get("instrument_id") in SCAN_INSTRUMENT_IDS
+                for cell in payload.get("matrix") or []
+                if isinstance(cell, dict) and cell.get("instrument_id") in SCAN_INSTRUMENT_IDS
             ],
             "ranked": [
                 cell
-                for cell in payload.get("ranked", [])
-                if cell.get("instrument_id") in SCAN_INSTRUMENT_IDS
+                for cell in payload.get("ranked") or []
+                if isinstance(cell, dict) and cell.get("instrument_id") in SCAN_INSTRUMENT_IDS
             ],
             "cache_meta": {
-                **payload.get("cache_meta", {}),
+                **(payload.get("cache_meta") or {}),
                 "instruments_scanned": len(instruments),
             },
         }
+    return payload
+
+
+def ensure_scan_refresh(payload: dict, *, force: bool = False) -> dict:
+    """Attach an active/terminal receipt; don't retry failures on every poll."""
+    payload = filter_scan_scope(payload)
+    instruments = tuple(sorted(set(payload.get("instruments") or [])))
     if not instruments:
         return payload
     matrix = payload.get("matrix") or []

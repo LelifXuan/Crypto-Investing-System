@@ -16,13 +16,13 @@ from app.schemas.research_divergence import (
     ResearchDivergenceTrace,
     divergence_kind,
 )
+from app.schemas.research_price import PRICE_EMA_PROFILES
 from app.services.research_momentum import _supported, momentum_frame
-from app.services.research_price import _pivots
+from app.services.research_price import FORMULA_VERSION, _pivots
 from app.services.research_technical import fibonacci
 
 ZERO = Decimal(0)
 INDICATORS = ("macd_dif", "macd_histogram", "rsi14")
-PERIODS = (12, 30, 60, 90, 144, 169, 576, 676)
 
 
 def divergence_trace(snapshot, history, *, limit=120):
@@ -96,13 +96,13 @@ def divergence_series(closes):
     return values
 
 
-def _ema_series(closes):
+def _ema_series(closes, periods=PRICE_EMA_PROFILES[FORMULA_VERSION]):
     # Reference levels match research_price._ema's Decimal34 operation order.
     # Each stored point is available only after that bar closes.
     result = {}
     with localcontext() as context:
         context.prec, context.rounding = 34, ROUND_HALF_EVEN
-        for period in PERIODS:
+        for period in periods:
             current = closes[0]
             rows = [current]
             alpha = Decimal(2) / (period + 1)
@@ -422,7 +422,9 @@ def _reference_contacts(snapshot, bars, emas, touch, *, source_series=None):
                 )
             )
 
-    for period in (12, 30, 60, 90):
+    for period in emas:
+        if period >= 144:
+            continue
         if count >= period:
             add("ema", f"EMA{period}", emas[period][count - 1], emas[period][count - 1])
     for low, high, name in ((144, 169, "fast"), (576, 676, "slow")):
@@ -497,7 +499,7 @@ def divergence_frame(snapshot, history, *, limit=12, expiry_bars=12, daily_refer
                 _supported(value, exponent=64)
         closes = [b.close for b in bars]
         series = divergence_series(closes)
-        emas = _ema_series(closes)
+        emas = _ema_series(closes, PRICE_EMA_PROFILES[snapshot.analysis.formula_version])
         daily = None
         if daily_reference:
             day_snapshot, day_history = daily_reference
@@ -523,7 +525,14 @@ def divergence_frame(snapshot, history, *, limit=12, expiry_bars=12, daily_refer
                     for bar in daily_bars:
                         for value in (bar.open, bar.high, bar.low, bar.close):
                             _supported(value, exponent=64)
-                    daily = (day_snapshot, daily_bars, _ema_series([b.close for b in daily_bars]))
+                    daily = (
+                        day_snapshot,
+                        daily_bars,
+                        _ema_series(
+                            [b.close for b in daily_bars],
+                            PRICE_EMA_PROFILES[day_snapshot.analysis.formula_version],
+                        ),
+                    )
                     base["daily_reference_status"] = "projected"
                 except ValueError as exc:
                     if str(exc) != "research_momentum_unsupported_precision":

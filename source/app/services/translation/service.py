@@ -117,6 +117,9 @@ class MarketEventTranslationService:
         # 秒级即恢复；此前一次 429 会让整个 provider 停摆 5 分钟，是吞吐
         # 瓶颈之一。返回是否真的进入退避（供测试断言）。
         text = str(reason).lower()
+        if text == "mymemory_daily_quota_exhausted":
+            self._provider_backoff_until[self.provider] = time.monotonic() + 24 * 3600
+            return True
         if (
             "429" in text
             or "too many" in text
@@ -127,9 +130,18 @@ class MarketEventTranslationService:
             return True
         return False
 
+    def backoff_remaining(self) -> float:
+        return max(0, self._provider_backoff_until.get(self.provider, 0) - time.monotonic())
+
     def _provider_in_backoff(self) -> bool:
-        until = self._provider_backoff_until.get(self.provider, 0)
-        return until > time.monotonic()
+        return self.backoff_remaining() > 0
+
+    def http_client(self) -> httpx.AsyncClient:
+        # Anonymous MyMemory quota belongs to one egress IP. Keep its route stable.
+        return httpx.AsyncClient(
+            timeout=settings.market_events_translation_timeout_seconds,
+            trust_env=self.provider != "mymemory",
+        )
 
     @staticmethod
     def looks_like_english(text: str | None) -> bool:
@@ -168,7 +180,7 @@ class MarketEventTranslationService:
         ):
             return False
         retry_after = payload.get("translation_retry_after")
-        if retry_after:
+        if retry_after and payload.get("translation_provider", self.provider) == self.provider:
             try:
                 retry_after_ts = datetime.fromisoformat(str(retry_after).replace("Z", "+00:00"))
                 if retry_after_ts.tzinfo is None:
@@ -237,7 +249,7 @@ class MarketEventTranslationService:
 
         own_client = client is None
         if own_client:
-            client = httpx.AsyncClient(timeout=settings.market_events_translation_timeout_seconds)
+            client = self.http_client()
         try:
             texts = [original_title]
             if original_summary:
@@ -360,7 +372,12 @@ class MarketEventTranslationService:
 
             payload["translation_retry_after"] = (
                 datetime.now(timezone.utc)
-                + timedelta(seconds=settings.market_events_translation_retry_delay_seconds)
+                + timedelta(
+                    seconds=max(
+                        settings.market_events_translation_retry_delay_seconds,
+                        self.backoff_remaining(),
+                    )
+                )
             ).isoformat()
         else:
             payload.pop("translation_error", None)

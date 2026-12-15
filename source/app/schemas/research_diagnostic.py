@@ -130,7 +130,10 @@ class DiagnosticSource(ResearchModel):
 
     snapshot_id: str = Field(pattern=r"^research-price:[0-9a-f]{64}$")
     history_document: str = Field(pattern=r"^[0-9a-f]{64}$")
-    price_formula_version: Literal["crypto-price-v1", "crypto-price-v2"] = "crypto-price-v2"
+    # Legacy diagnostic inputs may omit the original (v2) default.
+    price_formula_version: Literal["crypto-price-v1", "crypto-price-v2", "crypto-price-v3"] = (
+        "crypto-price-v2"
+    )
     published_at: datetime
     ingested_at: datetime
     history: ResearchHistory

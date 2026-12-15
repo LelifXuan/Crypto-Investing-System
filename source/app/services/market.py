@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 from fastapi import HTTPException, status
 
@@ -14,9 +15,11 @@ from app.core.config import settings
 from app.db.models.instrument import Instrument
 from app.db.models.market import MarketCandle, MarketEvent, MarketEventInstrument, MarkPrice
 from app.integrations.gateio import GateIOPublicClient, GateMarketRef
+from app.integrations.okx_research import BASE_URL as OKX_BASE_URL
 from app.repositories.event_repository import EventRepository
 from app.repositories.market_repository import MarketRepository
 from app.services.eventing import EventPublisher
+from app.services.okx_market_candles import fetch_okx_spot_candles, okx_spot_reference
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -28,6 +31,13 @@ logger = logging.getLogger(__name__)
 # than the next refresh would have been. We evict it and fall through to
 # the database / REST fallback instead.
 LIVE_MARK_FALLBACK_MAX_AGE_SECONDS = 600
+
+
+class CandleReference(NamedTuple):
+    product_type: str
+    symbol: str
+    settle: str | None
+    source: str
 
 
 class MarketService:
@@ -220,9 +230,22 @@ class MarketService:
         # a coalesced network task must not borrow that session after the
         # creating request is cancelled.
         instrument = await self._require_instrument(instrument_id)
-        reference = self.resolve_gate_reference(instrument)
+        reference = self.resolve_candle_reference(instrument, price_kind)
         resolved_instrument_id = instrument.instrument_id
         endpoint = str(getattr(self.gate_client, "base_url", ""))
+        if reference.product_type == "okx:spot":
+            endpoint = OKX_BASE_URL
+            # A shared fetch can outlive its caller's transaction. Snapshot
+            # the validated catalog fields before giving them to the producer.
+            okx_instrument = Instrument(
+                instrument_id=resolved_instrument_id,
+                venue=instrument.venue,
+                symbol=reference.symbol,
+                base_ccy=instrument.base_ccy,
+                quote_ccy=instrument.quote_ccy,
+                settle_ccy=reference.settle,
+                metadata_json={"okx": {"instId": reference.symbol, "product_type": "spot"}},
+            )
         endpoint_hash = hashlib.sha256(endpoint.encode()).hexdigest()
         cache_key = "candles:" + json.dumps(
             [
@@ -241,7 +264,12 @@ class MarketService:
         )
 
         async def producer() -> list[dict]:
-            if reference.product_type == "spot":
+            if reference.product_type == "okx:spot":
+                bounds = {
+                    k: v for k, v in (("from_ts", from_ts), ("to_ts", to_ts)) if v is not None
+                }
+                remote = await fetch_okx_spot_candles(okx_instrument, timeframe, limit, **bounds)
+            elif reference.product_type == "spot":
                 remote = await self.gate_client.get_spot_candles(
                     currency_pair=reference.symbol,
                     interval=timeframe,
@@ -318,6 +346,22 @@ class MarketService:
                 detail=f"instrument not found: {instrument_id}",
             )
         return instrument
+
+    @staticmethod
+    def resolve_candle_reference(instrument: Instrument, price_kind: str) -> CandleReference:
+        if (instrument.venue or "").lower() == "okx":
+            if price_kind != "last":
+                raise HTTPException(status_code=400, detail="okx_spot_requires_last_price")
+            try:
+                product_type, symbol, settle = okx_spot_reference(instrument)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return CandleReference(product_type, symbol, settle, "okx:history-candles")
+        gate = MarketService.resolve_gate_reference(instrument)
+        source = f"gateio:{gate.product_type}.candlesticks"
+        if price_kind != "last":
+            source += f":{price_kind}"
+        return CandleReference(gate.product_type, gate.symbol, gate.settle, source)
 
     @staticmethod
     def resolve_gate_reference(instrument: Instrument) -> GateMarketRef:

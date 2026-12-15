@@ -46,13 +46,14 @@ from app.services.strategy_unified.price_guard import (
 from app.services.strategy_unified.publication import has_usable_period_prices
 from app.services.strategy_unified.rebuild_job import enqueue_unified_rebuild
 from app.services.strategy_unified.rule_projection import current_rule, project_previous_rule
-from app.services.strategy_unified.scan_refresh import ensure_scan_refresh
+from app.services.strategy_unified.scan_refresh import ensure_scan_refresh, filter_scan_scope
 from app.services.strategy_unified.scan_safety import guard_scan_execution
 from app.services.strategy_unified.shadow_validation import (
     OUTCOME_VERSION,
     ShadowValidationService,
     project_cached_shadow_validation,
 )
+from app.services.us_stock_references import US_STOCK_IDS
 
 # 2026-10-11 (E9): the live mark-price guard moved to the service layer so the
 # background rebuild job and this read path share one implementation. The
@@ -61,11 +62,18 @@ from app.services.strategy_unified.shadow_validation import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/strategy", tags=["strategy"])
+router = APIRouter(
+    prefix="/strategy",
+    tags=["strategy"],
+    responses={409: {"description": "策略不可用或标的仅供图表参考（reference_only_instrument）"}},
+)
 
 
 def _instrument(value: str) -> str:
-    return normalize_instrument_id(value)
+    instrument = normalize_instrument_id(value)
+    if instrument in US_STOCK_IDS:
+        raise HTTPException(status_code=409, detail={"code": "reference_only_instrument"})
+    return instrument
 
 
 def _timeframe(value: str) -> str:
@@ -509,6 +517,7 @@ async def get_strategy_scan(
 ):
     """Read published strategy cells without synchronous strategy computation.
 
+    Active Crypto instruments only, including when serving a previous publication.
     Missing/stale inputs enqueue one deduped background job. ``cache_meta.refresh_job``
     carries a RefreshReceipt, polled through GET /refresh-jobs/{job_id}. Each completed
     asset is published incrementally. Terminal attempts have a five-minute automatic
@@ -527,7 +536,8 @@ async def get_strategy_scan(
         async with db_manager.session() as session:
             repository = MarketRepository(session)
             cache = await repository.get_page_snapshot_cache(cache_key)
-            stored = cache.payload_json if cache and isinstance(cache.payload_json, dict) else {}
+            if cache and isinstance(cache.payload_json, dict):
+                stored = filter_scan_scope(cache.payload_json)
             if stored and (stored.get("matrix") or stored.get("instruments")):
                 payload = dict(stored)
                 meta = dict(payload.get("cache_meta") or {})

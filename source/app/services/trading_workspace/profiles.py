@@ -1049,6 +1049,30 @@ def map_catalog_instrument(
     if overrides:
         meta.update({k: v for k, v in overrides.items() if k in _CATALOG_META_KEYS})
 
+    # Legacy local Gate catalogs used placeholder sizes and no identity dates.
+    # Project the verified contract into the workspace only, without changing
+    # stored rows, historical trades, or explicit overrides.
+    from app.services.trading_workspace.gate_perpetuals import legacy_gate_seed
+
+    gate = legacy_gate_seed(row) if not overrides else None
+    if gate:
+        meta.update(gate.workspace_metadata())
+
+    # Older local OKX seeds declared the calendar but omitted the listing
+    # instant. Resolve only that exact seed, without rewriting a catalog row
+    # or overriding an explicit (including invalid) field.
+    if (
+        "valid_from" not in meta
+        and raw_meta.get("seeded") is True
+        and meta.get("market") == "traditional"
+        and meta.get("calendar_id") == "crypto-24x7"
+    ):
+        from app.services.trading_workspace.traditional_spot import verified_spot_listing
+
+        listing = verified_spot_listing(row)
+        if listing is not None:
+            meta["valid_from"] = listing.listed_at
+
     missing: list[str] = []
     notes: list[str] = []
 
@@ -1069,12 +1093,13 @@ def map_catalog_instrument(
     if not _is_blank(getattr(row, "symbol", None)):
         notes.append(f"catalog symbol: {row.symbol}")
 
+    sizes = gate or row
     for target, source_name in (
         ("multiplier", "contract_multiplier"),
         ("tick_size", "tick_size"),
         ("lot_size", "lot_size"),
     ):
-        raw = getattr(row, source_name, None)
+        raw = getattr(sizes, source_name, None)
         if raw is None:
             missing.append(target)
             continue

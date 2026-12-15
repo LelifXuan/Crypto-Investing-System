@@ -8,13 +8,14 @@ from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
 from app.schemas.research_divergence import DivergenceAnchor
 from app.schemas.research_momentum import canonical_momentum_decimal
+from app.schemas.research_price import PRICE_EMA_PROFILES
 from app.schemas.research_weekly_contacts import (
     ResearchWeeklyContacts,
     WeeklyContactLevel,
     WeeklyContactObservation,
 )
 from app.services.research_divergence import _ema_series
-from app.services.research_horizons import DAY, MONDAY, PERIODS, WEEK
+from app.services.research_horizons import DAY, MONDAY, WEEK
 from app.services.research_momentum import _supported
 from app.services.research_technical import fibonacci
 
@@ -41,7 +42,7 @@ def price_segment(snapshot, history):
     if (
         history.series != a.series
         or history.source_url != a.source_url
-        or a.formula_version != "crypto-price-v2"
+        or a.formula_version not in ("crypto-price-v2", "crypto-price-v3")
         or not bars
         or len(bars) != a.closed_bars
         or bars[0].ts_open != a.first_open_ms
@@ -104,7 +105,15 @@ def complete_weeks(days, touch_open_ms):
     return weeks, used, "projected" if weeks else "insufficient_history"
 
 
-def _observation(event, touch, days, source_series, canonical_rows=None):
+def _weekly_formula(profile):
+    return (
+        "research-weekly-contacts-v2"
+        if profile == "crypto-price-v3"
+        else "research-weekly-contacts-v1"
+    )
+
+
+def _observation(event, touch, days, source_series, canonical_rows=None, *, profile):
     base = dict(
         event_id=event.event_id,
         touch_open_ms=touch.ts_open,
@@ -116,6 +125,7 @@ def _observation(event, touch, days, source_series, canonical_rows=None):
     if status != "projected":
         return WeeklyContactObservation(**base, status=status)
     count = len(weeks)
+    periods = PRICE_EMA_PROFILES[profile]
     # This memo belongs to one immutable daily archive and one projection call.
     # Reuse only serialization, never a later prefix, level or knowledge clock.
     canonical_rows = {} if canonical_rows is None else canonical_rows
@@ -133,7 +143,7 @@ def _observation(event, touch, days, source_series, canonical_rows=None):
 
     prefix_hash = _digest(
         [
-            "research-weekly-contacts-v1",
+            _weekly_formula(profile),
             source_series.model_dump(),
             [canonical_row(b) for b in used],
         ]
@@ -143,13 +153,13 @@ def _observation(event, touch, days, source_series, canonical_rows=None):
         basis_close_ms=weeks[-1].ts_open + WEEK,
         closed_weeks=count,
         prefix_hash=prefix_hash,
-        missing_ema_periods=tuple(p for p in PERIODS if count < p),
+        missing_ema_periods=tuple(p for p in periods if count < p),
     )
     try:
         for bar in weeks:
             for value in (bar.open, bar.high, bar.low, bar.close):
                 _supported(value, exponent=64)
-        emas = _ema_series([b.close for b in weeks])
+        emas = _ema_series([b.close for b in weeks], periods)
         with localcontext() as context:
             context.prec, context.rounding = 64, ROUND_HALF_EVEN
             fib = fibonacci(weeks, WEEK, weeks[-1].close)
@@ -172,7 +182,9 @@ def _observation(event, touch, days, source_series, canonical_rows=None):
                     )
                 )
 
-        for period in (12, 30, 60, 90):
+        for period in periods:
+            if period >= 144:
+                continue
             if count >= period:
                 add("ema", f"EMA{period}", emas[period][-1], emas[period][-1])
         for low, high, name in ((144, 169, "fast"), (576, 676, "slow")):
@@ -202,7 +214,9 @@ def _observation(event, touch, days, source_series, canonical_rows=None):
                 )
         return WeeklyContactObservation(
             **base,
-            status="projected" if count >= 12 or fib.status == "ready" else "insufficient_history",
+            status="projected"
+            if count >= min(periods) or fib.status == "ready"
+            else "insufficient_history",
             contacts=tuple(contacts),
             fibonacci_status=fib.status,
         )
@@ -226,6 +240,7 @@ def weekly_contacts(frame, snapshot, history, daily, daily_history, *, as_of):
     ):
         raise ValueError("weekly_contact_frame_scope_mismatch")
     base = dict(
+        formula_version=_weekly_formula(snapshot.analysis.formula_version),
         as_of=as_of,
         snapshot_id=frame.snapshot_id,
         input_hash=frame.input_hash,
@@ -240,6 +255,7 @@ def weekly_contacts(frame, snapshot, history, daily, daily_history, *, as_of):
     if max(daily.published_at, daily.analysis.available_at) > as_of:
         return ResearchWeeklyContacts(**base, status="not_known")
     base.update(
+        formula_version=_weekly_formula(daily.analysis.formula_version),
         source_snapshot_id=daily.snapshot_id,
         source_input_hash=daily.analysis.input_hash,
         source_history_document=daily.history_document,
@@ -271,5 +287,14 @@ def weekly_contacts(frame, snapshot, history, daily, daily_history, *, as_of):
             != event.second.price
         ):
             raise ValueError("weekly_contact_event_anchor_changed")
-        observations.append(_observation(event, touch, days, daily.analysis.series, canonical_rows))
+        observations.append(
+            _observation(
+                event,
+                touch,
+                days,
+                daily.analysis.series,
+                canonical_rows,
+                profile=daily.analysis.formula_version,
+            )
+        )
     return ResearchWeeklyContacts(**base, status="projected", observations=tuple(observations))

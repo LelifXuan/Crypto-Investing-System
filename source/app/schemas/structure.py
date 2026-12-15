@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -167,7 +168,60 @@ class StructureRefreshResponse(BaseModel):
     systems: list[str] = Field(default_factory=list)
 
 
+class StructureTargetProgressRead(BaseModel):
+    """First observed closed-bar milestones against the confirmed pattern's fixed levels."""
+
+    pattern_id: str
+    confirmation_closed_at: datetime | None = None
+    confirmed_levels: dict[str, str] = Field(default_factory=dict)
+    first_target_closed_at: datetime | None = None
+    second_target_closed_at: datetime | None = None
+    invalidated_closed_at: datetime | None = None
+
+
+class StructureRetiredPatternRead(BaseModel):
+    display_name: str
+    pattern_type: str
+    progress: StructureTargetProgressRead
+
+    @property
+    def ended_at(self) -> datetime:
+        closed = self.progress.second_target_closed_at or self.progress.invalidated_closed_at
+        if closed is None:
+            raise ValueError("retired_pattern_requires_terminal_close")
+        return closed
+
+
+class StructureHigherTimeframeRead(BaseModel):
+    instrument_id: str | None = None
+    is_stale: bool = False
+    reversal_patterns: list[dict] = Field(
+        default_factory=list, description="Active parent M/W observations."
+    )
+    reversal_observations: list[dict] = Field(
+        default_factory=list, description="Parent neckline bands with adjacent-timeframe evidence."
+    )
+    recent_reversals: list[dict] = Field(
+        default_factory=list,
+        description="Terminal parent M/W observations in the published window.",
+    )
+    retired_pattern: StructureRetiredPatternRead | None = None
+    timeframe: str
+    status: Literal["active", "no_pattern", "insufficient_history", "pending", "unavailable"]
+    closed_bars: int = 0
+    last_closed_at: datetime | None = None
+    swing_summary: str | None = None
+    refresh_task_key: str | None = None
+    snapshot: StructureTabSnapshotRead | None = None
+    candles: list[CandleRead] = Field(default_factory=list)
+    pattern: dict | None = None
+    target_progress: StructureTargetProgressRead | None = None
+
+
 class StructureTabBundleRead(BaseModel):
+    higher_timeframe: StructureHigherTimeframeRead | None = None
+    retired_pattern: StructureRetiredPatternRead | None = None
+    target_progress: StructureTargetProgressRead | None = None
     refresh_task_key: str | None = Field(
         default=None,
         description="Stable background task key; poll /precompute/tasks/{key} then re-read bundle.",

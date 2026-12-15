@@ -24,6 +24,7 @@ from app.services.cache_registry import (
     dataset_cache_status,
     expires_at_for_dataset,
 )
+from app.services.closed_candles import chart_calendar_matches
 from app.services.market import MarketService
 
 UTC = timezone.utc
@@ -88,6 +89,19 @@ class MarketDataBundleService:
             price_kind=price_kind,
         )
         cached = await self.repository.get_computed_dataset_cache(cache_key)
+        # Validate before slicing: a mixed publication can have a clean tail.
+        # This also fences the provider-error fallback below.
+        if (
+            cached is not None
+            and cached.payload_json
+            and not chart_calendar_matches(
+                normalized_instrument,
+                cache_timeframe,
+                cached.payload_json.get("candles"),
+                native_only=True,
+            )
+        ):
+            cached = None
         cached_status = dataset_cache_status(cached)
         if (
             not refresh
@@ -149,6 +163,10 @@ class MarketDataBundleService:
                     )
                     candles = []
                     provider_failed = True
+            if candles and not chart_calendar_matches(
+                normalized_instrument, cache_timeframe, candles, native_only=True
+            ):
+                raise ValueError("market_chart_calendar_mismatch")
             if candles and len(candles) < limit_bucket:
                 # The caller has stored the fetched facts. Re-read their
                 # full local window rather than shrinking an existing history

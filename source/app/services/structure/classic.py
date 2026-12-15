@@ -19,6 +19,7 @@ from .common import (
     to_decimal,
     to_float,
 )
+from .contraction import contraction_windows
 
 UTC = timezone.utc
 CLASSIC_PATTERN_CONTRACT_VERSION = "classic-pattern-region-v2"
@@ -31,6 +32,7 @@ PRIMARY_BOUNDARY_ALPHA = 0.85
 CANDIDATE_BOUNDARY_ALPHA = 0.35
 INVALIDATED_BOUNDARY_ALPHA = 0.18
 MIN_SPAN_BARS = 20
+MIN_CLASSIC_CANDLES = 40
 MAX_SPAN_RATIO_OF_WINDOW = 0.72
 MAX_VERTICAL_RANGE_PCT = 0.35
 RECENT_TOUCH_MAX_AGE_BARS = 20
@@ -40,9 +42,29 @@ MIN_RENDER_SCORE = 0.48
 
 class ClassicScorer:
     def detect(
-        self, instrument_id: str, timeframe: str, candles: list, pivots: list[Pivot]
+        self,
+        instrument_id: str,
+        timeframe: str,
+        candles: list,
+        pivots: list[Pivot],
+        *,
+        contraction_pivots=None,
     ) -> DetectionBundle:
-        candidates = detect_classic_patterns(candles, pivots, max_candidates=4)
+        last = candles[-1] if candles else None
+        stored_timeframe = getattr(last, "timeframe", None)
+        scoped = (
+            getattr(last, "instrument_id", None) == instrument_id
+            and (stored_timeframe == timeframe or {stored_timeframe, timeframe} == {"1M", "30d"})
+            and bool((getattr(last, "source", None) or "").strip())
+        )
+        candidates = detect_classic_patterns(
+            candles,
+            pivots,
+            max_candidates=4,
+            legacy_reversals=False,
+            contraction_timeframe=timeframe if scoped else None,
+            contraction_pivots=contraction_pivots,
+        )
         if not candidates:
             return DetectionBundle(
                 score=ScoreBundle(
@@ -117,9 +139,16 @@ def linear_fit(points: list[Pivot]) -> tuple[float, float, float]:
 
 
 def detect_classic_patterns(
-    candles: list, pivots: list[Pivot], *, max_candidates: int = 4, multiscale_channels: bool = True
+    candles: list,
+    pivots: list[Pivot],
+    *,
+    max_candidates: int = 4,
+    multiscale_channels: bool = True,
+    legacy_reversals: bool = True,
+    contraction_timeframe: str | None = None,
+    contraction_pivots: list[Pivot] | None = None,
 ) -> list[dict]:
-    if len(candles) < 40 or len(pivots) < 4:
+    if len(candles) < MIN_CLASSIC_CANDLES:
         return []
     if any(
         not isfinite(to_float(getattr(candle, key, None)))
@@ -130,9 +159,6 @@ def detect_classic_patterns(
         return []
     highs = [p for p in pivots if p.kind == "high"]
     lows = [p for p in pivots if p.kind == "low"]
-    if len(highs) < 4 or len(lows) < 4:
-        return []
-
     detectors = [
         lambda: detect_rectangles(candles, highs, lows),
         lambda: detect_triangles(candles, highs, lows),
@@ -142,15 +168,35 @@ def detect_classic_patterns(
             if multiscale_channels
             else _detect_channel_fit(candles, highs, lows)
         ),
-        lambda: detect_double_top_bottom(candles, highs, lows),
     ]
+    if legacy_reversals:
+        # Frozen research readers still reproduce the original three-pivot model.
+        detectors.append(lambda: detect_double_top_bottom(candles, highs, lows))
     all_candidates: list[dict] = []
-    for fn in detectors:
-        all_candidates.extend(fn())
+    if len(highs) >= 4 and len(lows) >= 4:
+        for fn in detectors:
+            all_candidates.extend(fn())
+    if contraction_timeframe:
+        pivots_for_legs = pivots if contraction_pivots is None else contraction_pivots
+        # Try the finest confirmed swing scale first. At that scale the longest
+        # supported suffix wins; a wider filter should not absorb the prior trend.
+        for hs, ls, evidence in contraction_windows(
+            candles, pivots_for_legs, contraction_timeframe
+        ):
+            fitted = _fit_triangle(candles, hs, ls, evidence)
+            if fitted and _classic_quality_gate(candles, fitted[0])["renderable"]:
+                all_candidates = [
+                    c
+                    for c in all_candidates
+                    if c["pattern_type"] != "symmetrical_triangle" or c["status"] == "confirmed"
+                ]
+                all_candidates.append(fitted[0])
+                break
 
     all_candidates.sort(
         key=lambda x: (
             x["status"] == "confirmed",
+            bool(x.get("contraction")),
             # Prefer rectangle/box patterns over channels when both exist
             "rectangle" in (x.get("pattern_type") or ""),
             x["confidence"] * 0.6 + x["quality"] * 0.4,
@@ -476,8 +522,11 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
     results: list[dict] = []
     if len(highs) < 4 or len(lows) < 4:
         return results
-    hs = highs[-4:]
-    ls = lows[-4:]
+    return _fit_triangle(candles, highs[-4:], lows[-4:])
+
+
+def _fit_triangle(candles, hs, ls, contraction=None):
+    results = []
     last_close = to_float(candles[-1].close)
     tol = _adaptive_tolerance(candles)
 
@@ -514,6 +563,14 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
 
     left_idx = hs[0].index
     right_idx = hs[-1].index
+    if contraction:
+        if pattern_type != "symmetrical_triangle":
+            return []
+        left_idx = min(hs[0].index, ls[0].index)
+        right_idx = max(hs[-1].index, ls[-1].index)
+        # Outer support/resistance bound every selected touch, including wicks.
+        upper_intercept = max(p.price - upper_slope * p.index for p in hs)
+        lower_intercept = min(p.price - lower_slope * p.index for p in ls)
     upper_left_price = upper_intercept + upper_slope * left_idx
     upper_right_price = upper_intercept + upper_slope * right_idx
     lower_left_price = lower_intercept + lower_slope * left_idx
@@ -522,6 +579,22 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
     resistance_line_price = upper_intercept + upper_slope * (len(candles) - 1)
     support_line_price = lower_intercept + lower_slope * (len(candles) - 1)
 
+    if contraction:
+        width_ratio = (resistance_line_price - support_line_price) / (
+            upper_left_price - lower_left_price
+        )
+        if not 0 < width_ratio <= 0.75:
+            return []
+        # Once a closed candle has escaped, the same anchors cannot relabel it as forming.
+        if any(
+            not lower_intercept + lower_slope * i
+            <= to_float(candles[i].close)
+            <= upper_intercept + upper_slope * i
+            for i in range(left_idx, len(candles))
+        ):
+            return []
+        contraction = {**contraction, "width_ratio": format(width_ratio, ".4f")}
+        display_name = "三角收敛（VCP 候选）"
     all_points = list(hs) + list(ls)
 
     if bias == "bullish":
@@ -557,6 +630,11 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
             else "尚未突破任何边界，当前作为候选观察。",
         ]
 
+    if contraction:
+        reasons = [
+            "高点逐步降低、低点逐步抬高，已完成的摆动振幅逐段收缩。",
+            "价格仍在收敛边界内，等待收盘突破。",
+        ]
     status = "confirmed" if confirmed else "candidate"
     confidence_val = 0.72 if confirmed else 0.54
     quality_val = 0.72
@@ -573,8 +651,12 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
     }
 
     upper_line_points = [
-        _pt(hs[0], "三角形上边界", upper_left_price),
-        _pt(hs[-1], "三角形上边界", upper_right_price),
+        _point_at_index(candles, left_idx, upper_left_price, "三角形上边界")
+        if contraction
+        else _pt(hs[0], "三角形上边界", upper_left_price),
+        _point_at_index(candles, right_idx, upper_right_price, "三角形上边界")
+        if contraction
+        else _pt(hs[-1], "三角形上边界", upper_right_price),
     ]
     lower_line_points = [
         _point_at_index(candles, left_idx, lower_left_price, "三角形下边界"),
@@ -638,6 +720,7 @@ def detect_triangles(candles: list, highs: list[Pivot], lows: list[Pivot]) -> li
             "confidence": confidence_val,
             "quality": quality_val,
             "points": all_points,
+            **({"contraction": contraction} if contraction else {}),
             "levels": {
                 "resistance_slope": upper_slope,
                 "support_slope": lower_slope,
@@ -1534,10 +1617,23 @@ def _classic_candidate_payload(
         and bool(quality_gate.get("renderable"))
         and _channel_containment_check(candles, candidate)["latest_position"] == "inside"
     )
-    return {
-        "id": build_structure_id(
+    contraction = candidate.get("contraction")
+    if contraction:
+        # The same observed legs survive a rolling window. A new instrument or
+        # revised turn must never inherit another candidate's target progress.
+        pattern_id = build_structure_id(
+            "volatility-contraction-v1",
+            instrument_id,
+            timeframe,
+            *(f"{p['time']}/{p['kind']}/{p['price']}" for p in contraction["anchors"]),
+        )
+    else:
+        pattern_id = build_structure_id(
             "classic-pattern", timeframe, pattern_type, display_range["start_index"], index
-        ),
+        )
+    return {
+        "id": pattern_id,
+        **({"contraction": candidate["contraction"]} if candidate.get("contraction") else {}),
         "symbol": instrument_id,
         "timeframe": timeframe,
         "pattern_type": pattern_type,
@@ -1843,7 +1939,9 @@ def _tooltip_text(
 
 
 def _contract_display_name(candidate: dict) -> str:
-    if candidate.get("pattern_type") == "channel" and candidate.get("display_name"):
+    if (
+        candidate.get("pattern_type") == "channel" or candidate.get("contraction")
+    ) and candidate.get("display_name"):
         return str(candidate["display_name"])
     pattern_type = _contract_pattern_type(candidate.get("pattern_type"))
     mapping = {

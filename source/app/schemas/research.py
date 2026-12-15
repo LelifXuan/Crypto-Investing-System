@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -31,6 +33,51 @@ def exact_research_decimal(value):
 ExactResearchDecimal = Annotated[Decimal, BeforeValidator(exact_research_decimal)]
 
 
+# ---------------------------------------------------------------------------
+# K 线日历（唯一出处）：周期 → 毫秒 + 每周期允许的「开盘相位」。
+#
+# 新增周期必须同时登记时长与相位，禁止按时间戳差值反推对齐。相位**不能**用
+# ``ts_open_ms % duration == 0`` 判断：Unix epoch 是**周四**，任何非周四开盘的
+# 周线都会落在非零相位——2026-11-18 生产周线任务失败的根因（曾在
+# ResearchHistory 校验器里用零相位检查，把真实归档全部判成不对齐）。相位必须
+# 按各周期的真实开市约定显式登记：
+#
+# - 4h / 1d：UTC 整点／零时开盘 ⇒ 相位 0。
+# - 1w：已登记来源存在两种真实约定，均为合法相位：
+#   * Gate 期货周线周一 00:00 UTC 开盘 ⇒ 345_600_000（= 4 天）。
+#   * OKX 周线按东八区周一切分，即周日 16:00 UTC 开盘 ⇒ 316_800_000。
+#
+# 相位之外的周线（例如周三开盘）仍被拒绝，因为那与已登记来源的开市约定
+# 不符，无法证明是同一根周 K。
+# ---------------------------------------------------------------------------
+BAR_INTERVAL_DURATION_MS: Mapping[str, int] = MappingProxyType(
+    {
+        "4h": 14_400_000,
+        "1d": 86_400_000,
+        "1w": 604_800_000,
+    }
+)
+
+BAR_INTERVAL_ANCHOR_PHASES_MS: Mapping[str, tuple[int, ...]] = MappingProxyType(
+    {
+        "4h": (0,),
+        "1d": (0,),
+        "1w": (345_600_000, 316_800_000),
+    }
+)
+
+
+def bar_open_phase_is_valid(ts_open_ms: int, timeframe: str) -> bool:
+    """``ts_open_ms`` 是否落在该周期的已登记开盘相位上（唯一出处）。"""
+    phases = BAR_INTERVAL_ANCHOR_PHASES_MS.get(timeframe)
+    if not phases:
+        return False
+    duration = BAR_INTERVAL_DURATION_MS.get(timeframe)
+    if duration is None:
+        return False
+    return ts_open_ms % duration in phases
+
+
 class ResearchModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -43,7 +90,12 @@ class ResearchSeries(ResearchModel):
     asset: Literal["BTC", "ETH", "HYPE", "OKB", "XQQQ", "XAUT"]
     quote: Literal["USDT"] = "USDT"
     product: Literal["SPOT", "SWAP"] = "SPOT"
-    timeframe: Literal["4h", "1d"]
+    # B1/PD1a（2026-11-28）：登记 1w 周线时间框——P00 冻结设计要求周线视图有周结构，
+    # 而 1w 的时长与开盘相位（Gate 周一 00:00 UTC / OKX 东八区周日 16:00 UTC）已于
+    # 2026-11-18 在 BAR_INTERVAL_ANCHOR_PHASES_MS 显式登记。周 K 聚合（周一 UTC 口径）
+    # 仍属 series_publication（背景上下文）；摆动结构消费的是已登记来源的原生周 K，
+    # 逐根过完整装配完整性校验（相位/闭合/缺口/单位）。
+    timeframe: Literal["4h", "1d", "1w"]
     bar_timezone: Literal["UTC"] = "UTC"
 
     @property
@@ -57,13 +109,13 @@ class ResearchSeries(ResearchModel):
 
     @property
     def duration_ms(self) -> int:
-        return (14400 if self.timeframe == "4h" else 86400) * 1000
+        return BAR_INTERVAL_DURATION_MS[self.timeframe]
 
     @property
     def okx_bar(self) -> str:
         # OKX 原生 bar 参数（仅 provider == "okx" 时有效；Gate 序列禁止调用，
         # 由 OKXResearchClient.history 入口拒绝）。
-        return "4H" if self.timeframe == "4h" else "1Dutc"
+        return {"4h": "4H", "1d": "1Dutc", "1w": "1Wutc"}[self.timeframe]
 
 
 class ResearchCandle(ResearchModel):
@@ -112,7 +164,10 @@ class ResearchHistory(ResearchModel):
         stamps = [row.ts_open for row in self.candles]
         if stamps != sorted(set(stamps)):
             raise ValueError("candles must have unique increasing open times")
-        if any(stamp % self.series.duration_ms for stamp in stamps):
+        # B1/PD1a（2026-11-28）：对齐判定改用已登记的开盘相位（唯一出处
+        # bar_open_phase_is_valid），不再假设零相位——epoch 是周四，周线的真实
+        # 相位非零（Gate 周一 00:00 UTC / OKX 东八区周日 16:00 UTC）。
+        if any(not bar_open_phase_is_valid(stamp, self.series.timeframe) for stamp in stamps):
             raise ValueError("candles do not align with the UTC series")
         return self
 

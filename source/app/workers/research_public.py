@@ -60,6 +60,8 @@ class PublicResearchWorker:
         collect_market_quotes=False,
         native_oi_service=None,
         collect_native_oi=False,
+        equity_service=None,
+        collect_equity=False,
     ):
         self.service = service
         self.jobs = jobs or refresh_job_service
@@ -74,6 +76,8 @@ class PublicResearchWorker:
         self.collect_market_quotes = collect_market_quotes
         self.native_oi_service = native_oi_service
         self.collect_native_oi = collect_native_oi
+        self.equity_service = equity_service
+        self.collect_equity = collect_equity
         self._task = None
         self._last_error = None
 
@@ -101,12 +105,23 @@ class PublicResearchWorker:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
+        if self.collect_equity and self.equity_service is not None:
+            await self.equity_service.stop(self.jobs)
 
     @property
     def status(self):
         return {
             "running": bool(self._task and not self._task.done()),
             "last_error": self._last_error,
+            "equity_flow": self.equity_service.status
+            if self.equity_service is not None
+            else {
+                "enabled": bool(
+                    self.collect_equity
+                    and settings.research_public_worker_enabled
+                    and settings.research_external_reads_enabled
+                )
+            },
             "native_oi": self.native_oi_service.status
             if self.native_oi_service is not None
             else {
@@ -138,10 +153,25 @@ class PublicResearchWorker:
         except asyncio.CancelledError:
             raise
         except Exception:
-            await self._schedule_native_oi(jobs)
+            await self._schedule_samples(jobs)
             raise
-        await self._schedule_native_oi(jobs)
+        await self._schedule_samples(jobs)
         return jobs
+
+    async def _schedule_samples(self, jobs):
+        await self._schedule_native_oi(jobs)
+        if not self.collect_equity:
+            return
+        try:
+            if self.equity_service is None:
+                from app.services.equity_flow_collection import EquityFlowCollector
+
+                self.equity_service = EquityFlowCollector(clock=self.clock)
+            receipt = await self.equity_service.refresh_if_due(self.jobs)
+            if receipt is not None:
+                jobs.append(receipt)
+        except Exception:
+            logger.exception("Equity flow scheduling failed; other sources continue")
 
     async def _schedule_native_oi(self, jobs):
         if not self.collect_native_oi:
@@ -247,5 +277,5 @@ class PublicResearchWorker:
 
 
 research_public_worker = PublicResearchWorker(
-    collect_cpi=True, collect_market_quotes=True, collect_native_oi=True
+    collect_cpi=True, collect_market_quotes=True, collect_native_oi=True, collect_equity=True
 )

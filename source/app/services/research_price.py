@@ -8,9 +8,9 @@ from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 
 from app.schemas.research import ResearchCandle, ResearchHistory
-from app.schemas.research_price import PRICE_EMA_PROFILES
+from app.schemas.research_price import PRICE_EMA_PROFILES, TREND_EMA_PROFILES
 
-FORMULA_VERSION = "crypto-price-v2"
+FORMULA_VERSION = "crypto-price-v3"
 EMA_PROFILES = PRICE_EMA_PROFILES
 EMA_PERIODS = EMA_PROFILES[FORMULA_VERSION]
 SEED_TOLERANCE = Decimal("0.000001")
@@ -101,7 +101,7 @@ def analyze_history(
         bars = [row for row in bars if row.ts_open >= gaps[-1]["before_ms"]]
     closes = [row.close for row in bars]
     emas = {str(period): _ema(closes, period) for period in periods}
-    fast = [emas[str(period)]["value"] for period in periods if period in (30, 60, 90, 120)]
+    fast = [emas[str(period)]["value"] for period in TREND_EMA_PROFILES[formula_version]]
     trend = "unavailable"
     if all(value is not None for value in fast):
         a, b, c = (Decimal(value) for value in fast)

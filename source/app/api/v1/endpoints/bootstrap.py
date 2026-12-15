@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_db_session
+from app.api.dependencies import get_db_writer_session
 from app.repositories.auth_repository import AuthRepository
 from app.repositories.bootstrap_repository import BootstrapRepository
 from app.repositories.market_repository import MarketRepository
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/bootstrap", tags=["bootstrap"])
 
 
 @router.post("/seed", response_model=BootstrapSeedResponse)
-async def seed_demo_data(session: AsyncSession = Depends(get_db_session)) -> dict:
+async def seed_demo_data(session: AsyncSession = Depends(get_db_writer_session)) -> dict:
     result = await seed_local_defaults(
         BootstrapRepository(session),
         MarketRepository(session),

@@ -9,6 +9,28 @@ from pydantic import BaseModel, Field
 from app.schemas.common import ORMModel
 
 
+class VixQuoteRead(BaseModel):
+    source: Literal["yahoo:^VIX"] = "yahoo:^VIX"
+    state: Literal["fresh", "expired", "unavailable"]
+    value: Decimal | None = None
+    observed_at: datetime | None = None
+    valid_until: datetime | None = None
+
+
+class MarketQuoteRead(BaseModel):
+    instrument_id: str
+    price_kind: Literal["last", "mark"]
+    state: Literal["fresh", "stale", "updating", "unavailable", "unsupported"]
+    price: Decimal | None = None
+    source: str | None = None
+    ts_event: datetime | None = None
+    error_code: str | None = None
+    refresh_pending: bool = Field(
+        default=False,
+        description="An OKX last-price request is still running, possibly with an older price.",
+    )
+
+
 class MarkPriceCreate(BaseModel):
     instrument_id: str
     mark_price: Decimal
@@ -120,6 +142,9 @@ class MarketEventRead(ORMModel):
     source: str
     reliability: str
     ts_event: datetime
+    ts_ingest: datetime | None = Field(
+        default=None, description="UTC time the local system received the item."
+    )
     payload_json: dict
     instrument_ids: list[str] = Field(default_factory=list)
     # 2026-08-11: 冻结状态，冻结后管道不会覆盖
@@ -702,6 +727,7 @@ class AnalysisBundleRead(BundleMetaRead):
     core_indicator_series: dict = Field(default_factory=dict)
     secondary_indicator_series: dict = Field(default_factory=dict)
     indicator_formula_version: str | None = None
+    ema_profile_version: str | None = None
     candle_contract_version: str | None = None
     publication_id: str | None = None
     last_closed_at: datetime | None = None

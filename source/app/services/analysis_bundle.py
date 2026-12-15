@@ -21,11 +21,14 @@ from app.services.analysis_reference_contract import (
     claims_closed,
     current_payload,
     input_metadata,
+    verified_ema_profile,
 )
 from app.services.cache_registry import CACHE_SOURCE_VERSION
 from app.services.closed_candles import (
+    CORE_EMA_PROFILE_VERSION,
     REFERENCE_INPUT_CONTRACT,
     candle_close_at,
+    chart_calendar_matches,
     output_hash,
     select_closed_window,
     utc,
@@ -49,6 +52,7 @@ from app.services.page_snapshot_cache import (
 )
 from app.services.range_regime import RangeClassification, classify_range
 from app.services.strategy_signal.config_loader import detect_asset_class, detect_mode
+from app.services.us_stock_references import US_STOCK_IDS
 
 UTC = timezone.utc
 # Uvicorn configures its own application logger at INFO while leaving the
@@ -163,15 +167,25 @@ class AnalysisBundleService:
         timeframe = "30d" if timeframe == "1M" else timeframe
         now = datetime.now(UTC)
         limit = limit_for_view_window(timeframe, view_window)
-        cache = await self.repository.get_page_snapshot_cache(
-            analysis_cache_key(instrument_id, timeframe, limit)
-        )
+        key = analysis_publication_key(instrument_id, timeframe, limit)
+        cache = await self.repository.get_page_snapshot_cache(key)
+        legacy = analysis_cache_key(instrument_id, timeframe, limit)
+        if cache is None and key != legacy:
+            # Before window separation an explicitly labelled non-default
+            # publication could live at the default key. Read it in place.
+            old = await self.repository.get_page_snapshot_cache(legacy)
+            if _published_limit(old, timeframe) == limit:
+                cache = old
+        if _published_limit(cache, timeframe) not in (None, limit):
+            # A different window's series cannot be relabelled as current.
+            # Verified local candles remain available below during refresh.
+            cache = None
         status = cache_status(cache)
         payload = deepcopy(cache.payload_json) if cache is not None else {}
         if not isinstance(payload, dict):
             payload = {}
-        trusted = current_payload(payload, instrument_id, timeframe, as_of=now)
-        if claims_closed(payload) and not trusted:
+        profile = verified_ema_profile(payload, instrument_id, timeframe, as_of=now)
+        if claims_closed(payload) and profile is None:
             logger.warning(
                 "analysis snapshot contract rejected instrument=%s timeframe=%s",
                 instrument_id,
@@ -188,7 +202,7 @@ class AnalysisBundleService:
         except ValueError:
             display = []
             payload = {}
-            trusted = False
+            profile = None
         # 2026-11-21（Codex 复核 T03/T02）：只取可核验的已收盘事实。盘中入库的
         # 半根（旧库 BTC 11/19 = 62638.7）不能进入分析窗口，否则「最新收盘」与
         # 均线/形态判断都会基于一个从未成立过的价位。
@@ -196,6 +210,12 @@ class AnalysisBundleService:
             instrument_id, timeframe, limit + 1, verified_only=True
         )
         local = select_closed_window(rows, timeframe, as_of=now, limit=limit)
+        if display and not chart_calendar_matches(
+            instrument_id, timeframe, display, local=local.candles
+        ):
+            # Discard curves with their original window, even when its last
+            # timestamp is newer than the archive's native daily close.
+            display, payload, profile, cache = [], {}, None, None
         origin = "snapshot" if display else "missing"
         source_changed = False
         if display and local.candles:
@@ -227,6 +247,8 @@ class AnalysisBundleService:
             display = local.candles
             payload = {"candles": [row.model_dump(mode="json") for row in display]}
             origin = "stored_candles"
+            profile = None
+        trusted = profile == CORE_EMA_PROFILE_VERSION
         if origin == "missing":
             status = "missing"
         elif not trusted or source_changed or local.source_count and not local.candles:
@@ -234,7 +256,7 @@ class AnalysisBundleService:
         meta = payload.get("_closed_input") or {}
         displayed_close = (
             utc(meta["last_closed_at"])
-            if trusted
+            if profile
             else candle_close_at(utc(display[-1].ts_open), timeframe)
             if origin == "stored_candles"
             else None
@@ -298,11 +320,12 @@ class AnalysisBundleService:
                 "contract_snapshot": compatibility_values["contract_snapshot"],
                 "core_indicator_series": payload.get("core_indicator_series", {}),
                 "secondary_indicator_series": payload.get("secondary_indicator_series", {}),
-                "indicator_formula_version": DMI_FORMULA_VERSION if trusted else None,
+                "indicator_formula_version": DMI_FORMULA_VERSION if profile else None,
+                "ema_profile_version": profile,
                 "candle_contract_version": REFERENCE_INPUT_CONTRACT
-                if trusted or origin == "stored_candles"
+                if profile or origin == "stored_candles"
                 else None,
-                "publication_id": payload.get("publication_id") if trusted else None,
+                "publication_id": payload.get("publication_id") if profile else None,
                 "last_closed_at": displayed_close,
                 "source_latest_close_at": freshest_close,
                 "input_metadata": meta,
@@ -338,9 +361,12 @@ class AnalysisBundleService:
         """
         context = {"mark": None, "contract_snapshot": {}, "final_decision": {}}
         metadata = {key: {"status": "missing", "independent": True} for key in context}
+        if instrument_id in US_STOCK_IDS:
+            # A token last trade is not a derivatives mark or an execution signal.
+            return {**context, "_compatibility_context": metadata}
         for key in (
             alerts_bundle_cache_key(instrument_id, timeframe),
-            analysis_cache_key(instrument_id, timeframe, limit),
+            analysis_publication_key(instrument_id, timeframe, limit),
         ):
             cached = await self.repository.get_page_snapshot_cache(key)
             if (
@@ -355,9 +381,9 @@ class AnalysisBundleService:
             if not isinstance(payload, dict):
                 continue
             if (
-                key == analysis_cache_key(instrument_id, timeframe, limit)
+                key == analysis_publication_key(instrument_id, timeframe, limit)
                 and claims_closed(payload)
-                and not current_payload(payload, instrument_id, timeframe, as_of=as_of)
+                and verified_ema_profile(payload, instrument_id, timeframe, as_of=as_of) is None
             ):
                 continue
             for field in ("final_decision", "contract_snapshot"):
@@ -428,8 +454,15 @@ class AnalysisBundleService:
         """Read current identities and fetch outside the SQLite writer transaction."""
         instrument_id = normalize_instrument_id(instrument_id)
         timeframe = normalize_timeframe_for_provider(timeframe)
-        limit = bucket_limit(limit_for_view_window(timeframe, view_window) + 1)
+        required = limit_for_view_window(timeframe, view_window) + 1
+        limit = bucket_limit(required)
         try:
+            # The default 1h stock window uses 720 closed bars. Avoid a fourth
+            # 300-row page solely to fill the shared 1000-row cache bucket.
+            if instrument_id in US_STOCK_IDS and timeframe == "1h" and view_window == "default":
+                return await prepare_candle_refresh(
+                    self.repository, instrument_id, timeframe, limit, provider_limit=required
+                )
             return await prepare_candle_refresh(self.repository, instrument_id, timeframe, limit)
         except CandleRefreshUnavailable as error:
             raise AnalysisInputUnavailable(error.code) from error
@@ -459,6 +492,10 @@ class AnalysisBundleService:
                 or prepared_inputs.instrument_id != normalize_instrument_id(instrument_id)
                 or prepared_inputs.timeframe != normalize_timeframe_for_provider(timeframe)
                 or prepared_inputs.limit != bucket_limit(limit + 1)
+                or (
+                    prepared_inputs.provider_limit is not None
+                    and prepared_inputs.provider_limit != limit + 1
+                )
             ):
                 raise AnalysisInputUnavailable("prepared_input_scope_mismatch")
             await self._apply_prepared_inputs(prepared_inputs)
@@ -473,6 +510,10 @@ class AnalysisBundleService:
         }
         if prepared_inputs is not None:
             source_args["bypass_cache"] = True
+            if prepared_inputs.provider_limit is not None:
+                # This receipt confirms the indicator inputs, not the entire
+                # bucket used by other clients. Publish only the chart snapshot.
+                source_args["persist_cache"] = False
         source = await MarketDataBundleService(self.repository).get_bundle(**source_args)
         if sync_inputs and source.get("refresh_error"):
             # An upstream failure may return old candles for reading, but those
@@ -520,7 +561,7 @@ class AnalysisBundleService:
             raise ValueError("analysis_closed_publication_unverified")
         published_at = datetime.now(UTC)
         await self.repository.upsert_page_snapshot_cache(
-            cache_key=analysis_cache_key(instrument_id, timeframe, limit),
+            cache_key=analysis_publication_key(instrument_id, timeframe, limit),
             page_type="analysis",
             instrument_id=instrument_id,
             timeframe=timeframe,
@@ -558,6 +599,28 @@ class AnalysisBundleService:
         result.refreshed = True
         result.refresh_completed_at = published_at
         return result
+
+
+def _published_limit(cache, timeframe: str) -> int | None:
+    meta = getattr(cache, "meta_json", None)
+    if not isinstance(meta, dict):
+        return None
+    if isinstance(meta.get("limit"), int):
+        return meta["limit"]
+    if meta.get("view_window") in ("default", "short", "long"):
+        return limit_for_view_window(timeframe, meta["view_window"])
+    return None
+
+
+def analysis_publication_key(instrument_id: str, timeframe: str, limit: int) -> str:
+    # Provider buckets can be shared, but an EMA computed from 300 inputs is
+    # not interchangeable with one computed from 480. Keep historical default
+    # keys for dashboard readers. Disambiguate only colliding window sizes.
+    key = analysis_cache_key(instrument_id, timeframe, limit)
+    default = limit_for_view_window(timeframe)
+    if limit != default and bucket_limit(limit) == bucket_limit(default):
+        return f"{key}:bars-{limit}"
+    return key
 
 
 def limit_for_view_window(timeframe: str, view_window: str = "default") -> int:

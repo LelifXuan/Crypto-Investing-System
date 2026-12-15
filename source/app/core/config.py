@@ -184,7 +184,7 @@ class Settings(BaseSettings):
         default=False, alias="MARKET_EVENTS_TRANSLATE_ENABLED"
     )
     market_events_translation_provider: str = Field(
-        default="tencent_tmt",
+        default="mymemory",
         alias="MARKET_EVENTS_TRANSLATION_PROVIDER",
     )
     market_events_translation_base_url: str = Field(
@@ -320,6 +320,11 @@ class Settings(BaseSettings):
     precompute_min_seconds_between_same_key: int = Field(
         default=120, alias="PRECOMPUTE_MIN_SECONDS_BETWEEN_SAME_KEY"
     )
+    # 收盘对齐刷新（2026-11-25）。desktop_light 关闭了周期性缓存刷新，导致无人
+    # 访问页面时行情不会在收盘时前进（实测 04:00 收盘后 10 分钟归档零变化，
+    # 而一次页面 GET 立刻补齐）。此开关只做「每根 K 线收盘后补齐一次」：
+    # 4h 每天 6 次、1d 每天 1 次、1w 每周 1 次。
+    close_aligned_refresh_enabled: bool = Field(default=True, alias="CLOSE_ALIGNED_REFRESH_ENABLED")
     # How often the precompute worker re-enqueues low-priority hints for all
     # instruments × critical page/timeframe combos, keeping caches warm independently
     # of page visits.  Set to 0 to disable periodic refresh entirely.

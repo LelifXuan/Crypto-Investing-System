@@ -146,7 +146,7 @@ class ReadingReceipt(ResearchModel):
 
     @model_validator(mode="after")
     def versioned_source_bounds(self):
-        if self.reader_version != "research-reading-v27" and (
+        if self.reader_version not in {"research-reading-v27", "research-reading-v28"} and (
             len(self.fact_ids) > 48 or len(self.macro_price_snapshot_ids) > 4
         ):
             raise ValueError("legacy_reading_reference_budget_exceeded")

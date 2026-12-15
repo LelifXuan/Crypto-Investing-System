@@ -23,6 +23,7 @@ from app.schemas.structure import (
     StructureTabSnapshotRead,
 )
 from app.services.precompute import precompute_service
+from app.services.structure.higher_timeframe import read_higher_timeframe
 
 router = APIRouter(prefix="/structure/tab", tags=["structure"])
 
@@ -66,7 +67,11 @@ async def get_structure_snapshot(
     description=(
         "Read saved candles and the last complete published structure snapshot without "
         "provider fetches or detector execution. If refresh_task_key is present, poll "
-        "/api/v1/precompute/tasks/{key} then re-read this bundle with client cache bypassed."
+        "/api/v1/precompute/tasks/{key} then re-read this bundle with client cache bypassed. "
+        "The selected chart and higher_timeframe independently expose forming and confirmed M/W, "
+        "their neckline, measured first target, invalidation and latest terminal observations. "
+        "A forming symmetrical triangle can publish contraction evidence: completed swing ranges "
+        "in percent, the end/start width ratio and volume contraction status."
     ),
 )
 async def get_structure_bundle(
@@ -134,6 +139,15 @@ async def get_structure_bundle(
             bundle.status_message = "结构快照可能滞后，后台正在准备新数据。"
         elif bundle.freshness_state in {"due", "lagging", "stale"}:
             bundle.status_message = "K 线数据滞后，后台正在更新 K 线与结构快照。"
+    bundle.higher_timeframe = await read_higher_timeframe(
+        bundle,
+        service,
+        precompute_service,
+        instrument_id=instrument_id,
+        timeframe=validated_timeframe,
+    )
+    if bundle.higher_timeframe and not bundle.refresh_task_key:
+        bundle.refresh_task_key = bundle.higher_timeframe.refresh_task_key
     return bundle
 
 

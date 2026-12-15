@@ -25,12 +25,12 @@ from app.services.alerts_bundle import AlertsBundleService
 from app.services.analysis_bundle import (
     AnalysisBundleService,
     PreparedAnalysisInputs,
+    analysis_publication_key,
     limit_for_view_window,
 )
 from app.services.cache_registry import (
     CACHE_SOURCE_VERSION,
     alerts_bundle_cache_key,
-    analysis_cache_key,
     expires_at_for_page,
     macro_calendar_cache_key,
     macro_overview_cache_key,
@@ -43,6 +43,7 @@ from app.services.cache_registry import (
 )
 from app.services.market_candle_refresh import PreparedCandleRefresh
 from app.services.monitoring_dashboard import MonitoringDashboardService
+from app.services.us_stock_references import US_STOCK_IDS
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -173,9 +174,59 @@ class PrecomputeTask:
     attempt_count: int = 0
     created_at: float = field(default_factory=time.monotonic)
     params_hash: str = ""
+    _idle_cache_hit: bool = field(default=False, init=False, repr=False)
+    reused_chart_inputs: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def automatic_chart_read(self) -> bool:
+        if self.task_type == "analysis":
+            return self.reason in {"analysis_bundle_read_refresh", "analysis_bundle_read"}
+        if self.task_type == "structure":
+            # Parent charts reuse only their own timeframe, under the same
+            # freshness and history checks as a foreground chart.
+            return self.reason in {
+                "structure_bundle_read",
+                "structure_cold_read",
+                "structure_larger_timeframe",
+            }
+        return False
+
+    @property
+    def manual_chart_refresh(self) -> bool:
+        return self.task_type in {"analysis", "structure"} and self.reason in {
+            "analysis_manual_reload",
+            "structure_manual_refresh",
+            "structure_refresh",
+        }
+
+    @property
+    def idle_analysis(self) -> bool:
+        return (
+            self.task_type == "analysis"
+            and not self.visible
+            and self.reason == "analysis_matrix_idle_warmup"
+        )
+
+    @property
+    def reuse_fresh_analysis(self) -> bool:
+        return self.idle_analysis or self.reason in {
+            "startup_critical_snapshot",
+            "daily_first_page_access",
+        }
+
+    def can_skip_analysis_refresh(self, bundle: Any) -> bool:
+        # A visible reload may have joined while the read was in flight.
+        if not self.reuse_fresh_analysis:
+            return False
+        if bundle.cache_state != "fresh" or bundle.freshness_state != "fresh":
+            return False
+        self._idle_cache_hit = self.idle_analysis
+        return True
 
     def as_status_dict(self) -> dict:
         payload = asdict(self)
+        payload.pop("_idle_cache_hit")
+        payload.pop("reused_chart_inputs")
         payload["created_at"] = round(self.created_at, 3)
         return payload
 
@@ -186,6 +237,11 @@ class PrecomputeTaskPlanner:
         if page not in PAGE_PRIORITY_MATRIX:
             return []
         instrument_id = payload.instrument_id or "btc-usdt-perp"
+        reference_only = instrument_id.strip().lower() in US_STOCK_IDS
+        if reference_only:
+            if page not in {"analysis", "structure"}:
+                return []
+            instrument_id = instrument_id.strip().lower()
         timeframe = normalize_timeframe(payload.timeframe)
         view_window = payload.view_window or "default"
         selected_candidates = set(payload.candidates or [])
@@ -249,6 +305,10 @@ class PrecomputeTaskPlanner:
             )
             tasks.extend(expanded)
             planned_types.update(task.task_type for task in expanded)
+        if reference_only:
+            # Both default related hints and explicit candidates can fan out
+            # to alerts, unified strategy or market-wide context.
+            tasks = [task for task in tasks if task.page_type in {"analysis", "structure"}]
         # Public hint priorities are intentionally constrained to 1..9, with
         # smaller numbers meaning more urgent work. Fold that signal into the
         # existing page/task score so a visible or manually refreshed target
@@ -281,7 +341,7 @@ class PrecomputeTaskPlanner:
                 self._build_task(
                     task_type=task_type,
                     page_type="analysis",
-                    cache_key=analysis_cache_key(instrument_id, timeframe, limit),
+                    cache_key=analysis_publication_key(instrument_id, timeframe, limit),
                     instrument_id=instrument_id,
                     timeframe=timeframe,
                     view_window=view_window,
@@ -298,7 +358,7 @@ class PrecomputeTaskPlanner:
                     self._build_task(
                         task_type=task_type,
                         page_type="analysis",
-                        cache_key=analysis_cache_key(instrument_id, neighbor, limit),
+                        cache_key=analysis_publication_key(instrument_id, neighbor, limit),
                         instrument_id=instrument_id,
                         timeframe=neighbor,
                         view_window=view_window,
@@ -598,12 +658,15 @@ class PrecomputeService:
     def __init__(self) -> None:
         self._queue: list[PrecomputeTask] = []
         self._queued: dict[str, PrecomputeTask] = {}
-        self._running_by_lane: dict[str, PrecomputeTask] = {}
+        self._running_by_key: dict[str, PrecomputeTask] = {}
         self._last_seen_at: dict[str, float] = {}
         self._recent_failures: list[dict] = []
         self._recent_results: list[dict] = []
         self._lock = asyncio.Lock()
+        self._completion_events: dict[str, asyncio.Event] = {}
         self._wakeup = asyncio.Event()
+        self._visible_chart = asyncio.Event()
+        self._structure_pair: tuple[PrecomputeTask, PrecomputeTask, asyncio.Event] | None = None
         self._planner = PrecomputeTaskPlanner()
 
     async def enqueue_hint(self, payload: PrecomputeHintRequest) -> PrecomputeHintResponse:
@@ -629,6 +692,9 @@ class PrecomputeService:
                 if state in {"accepted", "deduped"} and task.cache_key not in queued_keys:
                     queued_keys.append(task.cache_key)
             queue_depth = len(self._queue)
+            # An already queued warmup can become the visible selection.
+            if payload.visible and self._running_by_key:
+                self._visible_chart.set()
         if accepted:
             self._wakeup.set()
             return PrecomputeHintResponse(
@@ -650,7 +716,7 @@ class PrecomputeService:
 
     async def status(self) -> PrecomputeStatusRead:
         async with self._lock:
-            running_task = next(iter(self._running_by_lane.values()), None)
+            running_task = next(iter(self._running_by_key.values()), None)
             lane_counters: dict[str, int] = {}
             for task in self._queue:
                 lane_counters[task.lane] = lane_counters.get(task.lane, 0) + 1
@@ -661,40 +727,45 @@ class PrecomputeService:
                 recent_failures=list(self._recent_failures[-10:]),
             )
 
-    async def task_status(self, task_key: str) -> PrecomputeTaskRead:
+    def _active_task_locked(self, task_key: str) -> tuple[PrecomputeTask, str] | None:
+        for status, tasks in (("queued", self._queue), ("running", self._running_by_key.values())):
+            for task in tasks:
+                if task_key in (task.dedupe_key, task.cache_key):
+                    return task, status
+        return None
+
+    async def task_status(self, task_key: str, *, wait_ms: int = 0) -> PrecomputeTaskRead:
+        # Subscribe under the same lock as completion, then release it before
+        # waiting. Unknown keys and terminal results never allocate events.
+        if wait_ms > 0:
+            async with self._lock:
+                active = self._active_task_locked(task_key)
+                if active:
+                    done = self._completion_events.setdefault(active[0].dedupe_key, asyncio.Event())
+            if active:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(done.wait(), timeout=min(wait_ms, 1500) / 1000)
+
+        # A wakeup is not proof of publication. Return the current state, even
+        # if a newer job for the same key has already been queued.
         async with self._lock:
-            for task in self._queue:
-                if task.dedupe_key == task_key or task.cache_key == task_key:
-                    return PrecomputeTaskRead(
-                        task_key=task_key,
-                        status="queued",
-                        lane=task.lane,
-                        priority_level=task.priority_level,
-                        score=task.score,
-                        cache_key=task.cache_key,
-                        task_type=task.task_type,
-                        instrument_id=task.instrument_id,
-                        timeframe=task.timeframe,
-                        reason=task.reason,
-                        visible=task.visible,
-                        current_page=task.current_page,
-                    )
-            for task in self._running_by_lane.values():
-                if task.dedupe_key == task_key or task.cache_key == task_key:
-                    return PrecomputeTaskRead(
-                        task_key=task_key,
-                        status="running",
-                        lane=task.lane,
-                        priority_level=task.priority_level,
-                        score=task.score,
-                        cache_key=task.cache_key,
-                        task_type=task.task_type,
-                        instrument_id=task.instrument_id,
-                        timeframe=task.timeframe,
-                        reason=task.reason,
-                        visible=task.visible,
-                        current_page=task.current_page,
-                    )
+            active = self._active_task_locked(task_key)
+            if active:
+                task, status = active
+                return PrecomputeTaskRead(
+                    task_key=task_key,
+                    status=status,
+                    lane=task.lane,
+                    priority_level=task.priority_level,
+                    score=task.score,
+                    cache_key=task.cache_key,
+                    task_type=task.task_type,
+                    instrument_id=task.instrument_id,
+                    timeframe=task.timeframe,
+                    reason=task.reason,
+                    visible=task.visible,
+                    current_page=task.current_page,
+                )
             result = next(
                 (
                     item
@@ -732,12 +803,74 @@ class PrecomputeService:
             self._recent_failures.append(result)
             del self._recent_failures[:-MAX_RECENT_TASK_RESULTS]
 
+    @staticmethod
+    def _selected_stock_chart(task: PrecomputeTask) -> bool:
+        return (
+            task.visible
+            and task.task_type == "structure"
+            and task.instrument_id in US_STOCK_IDS
+            and task.reason in {"structure_bundle_read", "structure_cold_read"}
+        )
+
+    def _visible_index_locked(self) -> int | None:
+        # The second reader normally runs a visible chart alongside an idle matrix.
+        # Different windows for the same instrument and period can still
+        # write identical candle rows, even when their cache keys differ.
+        if len(self._running_by_key) != 1:
+            return None
+        warm = next(iter(self._running_by_key.values()))
+        if not warm.idle_analysis:
+            if not self._queue or not self._selected_stock_chart(warm):
+                return None
+            from app.services.structure.higher_timeframe import NEXT_TIMEFRAME
+
+            # Only borrow the reader for the next scheduled job. Never jump
+            # over a manual refresh or speculate on another instrument.
+            parent = self._queue[0]
+            if (
+                parent.visible
+                and parent.task_type == "structure"
+                and parent.reason == "structure_larger_timeframe"
+                and parent.instrument_id == warm.instrument_id
+                and parent.timeframe == NEXT_TIMEFRAME.get(warm.timeframe)
+                and parent.timeframe
+                and not parent.attempt_count
+            ):
+                return 0
+            return None
+        for index, task in enumerate(self._queue):
+            if (
+                task.visible
+                and task.task_type in {"analysis", "structure"}
+                and task.cache_key != warm.cache_key
+                and (task.instrument_id, task.timeframe) != (warm.instrument_id, warm.timeframe)
+            ):
+                return index
+        return None
+
+    async def wait_for_selected_structure(self, task: PrecomputeTask) -> bool:
+        """Called outside either DB session. A manual join may have changed the reason."""
+        pair = self._structure_pair
+        if not pair or pair[1] is not task:
+            return False
+        await pair[2].wait()
+        return True
+
+    async def wait_for_visible_chart(self) -> None:
+        while True:
+            async with self._lock:
+                if self._visible_index_locked() is not None:
+                    return
+                self._visible_chart.clear()
+            await self._visible_chart.wait()
+
     async def process_next(
         self,
         repository: MarketRepository | None,
         *,
         run_task: Callable[[PrecomputeTask], Awaitable[None]] | None = None,
         save_failure: Callable[[PrecomputeTask, str], Awaitable[None]] | None = None,
+        visible_during_warmup: bool = False,
     ) -> bool:
         if not settings.precompute_enabled or not self._cpu_is_idle():
             return False
@@ -751,19 +884,52 @@ class PrecomputeService:
         async with self._lock:
             if not self._queue:
                 return False
-            task = self._queue.pop(0)
-            self._queued.pop(task.dedupe_key, None)
-            self._running_by_lane[task.lane] = task
-        try:
-            if run_task is None:
-                if repository is None:
-                    raise ValueError("precompute_repository_required")
-                await self._execute_task(repository, task)
+            if visible_during_warmup:
+                index = self._visible_index_locked()
+                if index is None:
+                    return False
+                selected = next(iter(self._running_by_key.values()))
+                if not selected.idle_analysis:
+                    # The worker separates acquisition from publication. Direct
+                    # repository execution cannot honor this ordering.
+                    if run_task is None:
+                        return False
+                    self._structure_pair = selected, self._queue[index], asyncio.Event()
             else:
-                await run_task(task)
-            async with self._lock:
-                self._remember_result(task, "completed")
-            return True
+                if self._running_by_key:
+                    return False
+                index = 0
+            task = self._queue.pop(index)
+            self._queued.pop(task.dedupe_key, None)
+            self._running_by_key[task.dedupe_key] = task
+            if task.idle_analysis or self._selected_stock_chart(task):
+                self._visible_chart.set()
+        try:
+            while True:
+                if run_task is None:
+                    if repository is None:
+                        raise ValueError("precompute_repository_required")
+                    await self._execute_task(repository, task)
+                else:
+                    await run_task(task)
+                async with self._lock:
+                    if task.reused_chart_inputs:
+                        # A manual request can join during local calculation or
+                        # commit. Keep the same tracked job until it fetches.
+                        task.reused_chart_inputs = False
+                        if task.manual_chart_refresh:
+                            continue
+                        self._last_seen_at.pop(task.dedupe_key, None)
+                    if task._idle_cache_hit:
+                        # Session cleanup can yield after a cache hit. A foreground
+                        # request joining then still needs one real publication.
+                        task._idle_cache_hit = False
+                        if task.visible:
+                            continue
+                        # A read alone must not consume the refresh cooldown.
+                        self._last_seen_at.pop(task.dedupe_key, None)
+                    self._remember_result(task, "completed")
+                    return True
         except asyncio.CancelledError:
             # A cancelled or timed-out task must be retryable and observable.
             async with self._lock:
@@ -803,7 +969,19 @@ class PrecomputeService:
             return False
         finally:
             async with self._lock:
-                self._running_by_lane.pop(task.lane, None)
+                self._running_by_key.pop(task.dedupe_key, None)
+                pair = self._structure_pair
+                if pair and pair[0] is task:
+                    # Release this attempt even when a lock retry is requeued.
+                    # Waiting for the public completion would block the retry.
+                    pair[2].set()
+                if pair and pair[1] is task:
+                    self._structure_pair = None
+                # A lock retry keeps the same key and has not finished yet.
+                if task.dedupe_key not in self._queued:
+                    done = self._completion_events.pop(task.dedupe_key, None)
+                    if done is not None:
+                        done.set()
                 if self._queue:
                     self._wakeup.set()
 
@@ -837,7 +1015,7 @@ class PrecomputeService:
 
     async def wait_for_work(self, timeout_seconds: float) -> bool:
         async with self._lock:
-            if self._queue:
+            if self._queue and not self._running_by_key:
                 return True
             self._wakeup.clear()
         try:
@@ -846,15 +1024,44 @@ class PrecomputeService:
         except TimeoutError:
             return False
 
+    def _has_new_band_history(self, task: PrecomputeTask) -> bool:
+        """One completed lower-window read can justify one new parent publication."""
+        if task.task_type != "structure" or task.reason != "neckline_history":
+            return False
+        from app.services.structure.neckline import NECKLINE_LOWER
+
+        lower = NECKLINE_LOWER.get(task.timeframe)
+        if not lower or not task.instrument_id:
+            return False
+        key = analysis_publication_key(task.instrument_id, lower, limit_for_view_window(lower))
+        # Preserve active dedupe and the normal cooldown when the lower read
+        # failed or was already available at the last parent publication.
+        for row in reversed(self._recent_results):
+            if row["cache_key"] == task.cache_key:
+                return False
+            if row["cache_key"] == key:
+                return row["status"] == "completed"
+        return False
+
     def _enqueue_task_locked(self, task: PrecomputeTask) -> str:
         now = time.monotonic()
-        running = self._running_by_lane.get(task.lane)
-        if running and running.dedupe_key == task.dedupe_key:
+        active = self._running_by_key.get(task.dedupe_key)
+        if active is not None:
+            if (active.idle_analysis and task.visible) or task.manual_chart_refresh:
+                active.visible = True
+                active.reason = task.reason
+                active.score = max(active.score, task.score)
             return "deduped"
         existing = self._queued.get(task.dedupe_key)
         if existing is not None:
+            # A speculative read must not turn a visible refresh into a
+            # cache-only check or relabel a critical startup refresh.
+            if existing.manual_chart_refresh or (task.idle_analysis and not existing.idle_analysis):
+                return "deduped"
             existing.score = max(existing.score, task.score)
-            if task.reason:
+            # A higher-timeframe lookup must not relabel a queued foreground
+            # request or make a scheduled acquisition eligible for local reuse.
+            if task.reason and task.reason != "structure_larger_timeframe":
                 existing.reason = task.reason
             if task.visible:
                 existing.visible = True
@@ -863,18 +1070,35 @@ class PrecomputeService:
         if len(self._queue) >= settings.precompute_max_queue_size:
             return "skipped"
         last_seen = self._last_seen_at.get(task.dedupe_key, 0.0)
+        # A stock 1h read started before the UTC boundary cannot confirm the
+        # new close. Keep queued/running dedupe above and the full cooldown
+        # for a job already admitted in this hour. Compare elapsed durations,
+        # since the queue clock is monotonic and the bar clock uses UTC.
+        previous_hour = (
+            task.task_type == "analysis"
+            and task.instrument_id in US_STOCK_IDS
+            and task.timeframe == "1h"
+            and task.visible
+            and task.automatic_chart_read
+            and now - last_seen > time.time() % 3600
+        )
         bypass_recent_dedupe = (
-            task.task_type == "strategy_unified"
-            and task.reason == "startup_strategy_snapshot_finalize"
-        ) or (
-            # A malformed published row is new evidence of a failed repair.
-            # Active/queued work was deduped above; a completed old task must
-            # not masquerade as a fresh repair of this row.
-            task.task_type == "strategy" and task.reason == "bundle_shape_guard"
+            previous_hour
+            or (
+                task.task_type == "strategy_unified"
+                and task.reason == "startup_strategy_snapshot_finalize"
+            )
+            or (
+                # A malformed published row is new evidence of a failed repair.
+                # Active/queued work was deduped above; a completed old task must
+                # not masquerade as a fresh repair of this row.
+                task.task_type == "strategy" and task.reason == "bundle_shape_guard"
+            )
         )
         if (
             not bypass_recent_dedupe
             and now - last_seen < settings.precompute_min_seconds_between_same_key
+            and not self._has_new_band_history(task)
         ):
             return "deduped"
         self._last_seen_at[task.dedupe_key] = now
@@ -896,13 +1120,13 @@ class PrecomputeService:
     ) -> None:
         if task.page_type == "analysis" and task.instrument_id and task.timeframe:
             service = AnalysisBundleService(repository)
-            if task.reason in {"startup_critical_snapshot", "daily_first_page_access"}:
+            if task.reuse_fresh_analysis:
                 existing = await service.get_bundle(
                     task.instrument_id,
                     task.timeframe,
                     task.view_window or "default",
                 )
-                if existing.cache_state == "fresh" and existing.freshness_state == "fresh":
+                if task.can_skip_analysis_refresh(existing):
                     return
             kwargs = {"prepared_inputs": analysis_inputs} if analysis_inputs is not None else {}
             await service.refresh_bundle(

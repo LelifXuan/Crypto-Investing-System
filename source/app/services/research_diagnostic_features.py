@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
 from app.schemas.research_diagnostic import DiagnosticFeature, DiagnosticFormation
+from app.schemas.research_price import PRICE_EMA_PROFILES, TREND_EMA_PROFILES
 from app.services.research_compression import _CompressionSeries
-
-PERIODS = (12, 30, 60, 90, 144, 169, 576, 676)
+from app.services.research_price import FORMULA_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,14 +65,14 @@ class PrefixPoint:
         )
 
 
-def _alignment(values, count):
-    """Same mature EMA/VEGAS arrangement as ema-vegas-arrangement-v3.
+def _alignment(values, count, trend_periods):
+    """Combine the mature EMA and VEGAS arrangements for this diagnostic profile.
 
     Seed sensitivity and current price position do not become extra votes.
     """
     if count < 676:
         return "unavailable"
-    a, b, c = (values[p] for p in (30, 60, 90))
+    a, b, c = (values[p] for p in trend_periods)
     ema = "bullish_alignment" if a > b > c else "bearish_alignment" if a < b < c else "mixed"
     fast_low, fast_high = min(values[144], values[169]), max(values[144], values[169])
     slow_low, slow_high = min(values[576], values[676]), max(values[576], values[676])
@@ -84,18 +84,22 @@ def _alignment(values, count):
     return ema if ema == vegas else "mixed" if "mixed" in {ema, vegas} else "conflict"
 
 
-def _ema_points(rows):
+def _ema_points(rows, formula_version=FORMULA_VERSION):
+    # Historical diagnostics applied the v2 arrangement to both v1 and v2 archives.
+    profile = "crypto-price-v2" if formula_version == "crypto-price-v1" else formula_version
+    periods = PRICE_EMA_PROFILES[profile]
+    trend_periods = TREND_EMA_PROFILES[profile]
     values, results = {}, []
     with localcontext() as context:
         context.prec = 34
-        alpha = {p: Decimal(2) / (p + 1) for p in PERIODS}
+        alpha = {p: Decimal(2) / (p + 1) for p in periods}
         for i, row in enumerate(rows):
-            for p in PERIODS:
+            for p in periods:
                 if not i:
                     values[p] = row.close
                 else:
                     values[p] += alpha[p] * (row.close - values[p])
-            results.append(_alignment(values, i + 1))
+            results.append(_alignment(values, i + 1, trend_periods))
     return results
 
 
@@ -154,12 +158,17 @@ def prefix_features(source, window_days):
                     if len(digits) > 64 or abs(exponent) > 64:
                         raise ValueError("diagnostic_source_precision_unsupported")
             compression = _CompressionSeries(segment, history.series, window_days)
-            alignments, atrs = _ema_points(segment), _original_atr(segment)
+            alignments, atrs = (
+                _ema_points(segment, source.price_formula_version),
+                _original_atr(segment),
+            )
             digest = hashlib.sha256(
                 json.dumps(
                     {
                         "series": history.series.model_dump(),
-                        "version": "diagnostic-price-prefix-v1",
+                        "version": "diagnostic-price-prefix-v2"
+                        if source.price_formula_version == "crypto-price-v3"
+                        else "diagnostic-price-prefix-v1",
                     },
                     sort_keys=True,
                     separators=(",", ":"),

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Iterable, Sequence
@@ -33,7 +34,8 @@ from app.services.trading_workspace.setups import (
     SetupType,
 )
 
-PROJECTION_VERSION = "trading-workspace-projection-v1"
+TRIGGER_PROJECTION_VERSION = "trading-workspace-projection-v2"
+PROJECTION_VERSION = "trading-workspace-projection-v3"
 
 
 class ProjectionError(ValueError):
@@ -180,6 +182,8 @@ def project_opportunity(
         expires_at=expires_at,
         blocked_reasons=_blocked_reasons(evaluation, sizing),
         attempts=attempts,
+        triggered_at=getattr(evaluation, "triggered_at", None),
+        trigger_review=getattr(evaluation, "trigger_review", None),
     )
 
 
@@ -224,6 +228,7 @@ def build_published_view(
     as_of: Any,
     source_refs: Sequence[str] = (),
     system_availability: AvailabilityState = AvailabilityState.READY,
+    projection_version: str = PROJECTION_VERSION,
 ) -> PublishedView:
     """为一组评测生成**同一份**发布视图（扫描与详情共用）。
 
@@ -244,7 +249,13 @@ def build_published_view(
             item[3].direction.value if hasattr(item[3].direction, "value") else "",
         )
     )
-    parts: list[str] = [PROJECTION_VERSION]
+    if projection_version not in {
+        "trading-workspace-projection-v1",
+        TRIGGER_PROJECTION_VERSION,
+        PROJECTION_VERSION,
+    }:
+        raise ProjectionError("unsupported projection identity version")
+    parts: list[str] = [projection_version]
     for instrument_id, horizon, setup_key, evaluation in rows:
         provenance = evaluation.provenance
         geometry = evaluation.geometry
@@ -276,11 +287,20 @@ def build_published_view(
                 str(evaluation.state) if evaluation.state else "none",
             ]
         )
+        if projection_version in {TRIGGER_PROJECTION_VERSION, PROJECTION_VERSION}:
+            parts.extend(
+                [
+                    str(getattr(evaluation, "triggered_at", None) or ""),
+                    json.dumps(getattr(evaluation, "trigger_review", None), sort_keys=True),
+                ]
+            )
+        if projection_version == PROJECTION_VERSION:
+            parts.append(json.dumps(getattr(evaluation, "review_anchor", None), sort_keys=True))
     snapshot_id = _content_snapshot_id(parts)
     return PublishedView(
         snapshot_id=snapshot_id,
         as_of=as_of,
-        opportunity_version=f"{PROJECTION_VERSION}@{snapshot_id[-8:]}",
+        opportunity_version=f"{projection_version}@{snapshot_id[-8:]}",
         source_refs=list(source_refs),
         system_availability=system_availability.value
         if hasattr(system_availability, "value")

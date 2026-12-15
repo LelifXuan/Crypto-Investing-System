@@ -9,7 +9,9 @@ from app.schemas.research_price import ResearchLevel
 
 
 class ResearchWeeklyContext(ResearchModel):
-    formula_version: Literal["complete-utc-week-ema-v1"] = "complete-utc-week-ema-v1"
+    formula_version: Literal["complete-utc-week-ema-v1", "complete-utc-week-ema-v2"] = (
+        "complete-utc-week-ema-v1"
+    )
     source_snapshot_id: str = Field(pattern=r"^research-price:[0-9a-f]{64}$")
     source_input_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_series: ResearchSeries

@@ -33,6 +33,7 @@ from app.schemas.market import (
     PrecomputeHintRequest,
     RiskEvaluationRead,
     RiskEvaluationRequest,
+    VixQuoteRead,
 )
 from app.services.alerts_bundle import AlertsBundleService
 from app.services.cache_registry import (
@@ -42,6 +43,7 @@ from app.services.cache_registry import (
 from app.services.final_decision import FinalDecisionService
 from app.services.indicator_monitoring import IndicatorMonitoringService
 from app.services.macro.sync_pipeline import run_macro_sync
+from app.services.macro.vix_quote import read_vix_quote
 from app.services.monitoring_dashboard import MonitoringDashboardService
 from app.services.precompute import precompute_service
 from app.services.risk import RiskEngine, RiskInput
@@ -186,8 +188,17 @@ async def list_indicator_catalog(
     )
 
 
+@indicators_catalog_router.get("/vix/quote", response_model=VixQuoteRead)
+async def vix_quote(
+    _: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+):
+    """VIX 现期指数报价。以行情源时间计龄，超过 12 小时仅作历史参考。"""
+    return await read_vix_quote()
+
+
 @indicators_catalog_router.get("/observations", response_model=list[IndicatorObservationRead])
 async def list_indicator_observations(
+    source_ref: str | None = Query(default=None, description="精确来源序列，如 fred:VIXCLS"),
     indicator_key: str | None = Query(default=None),
     instrument_id: str | None = Query(default=None),
     asset_code: str | None = Query(default=None),
@@ -209,6 +220,7 @@ async def list_indicator_observations(
             start_ts=datetime.fromtimestamp(start_ts, tz=timezone.utc) if start_ts else None,
             end_ts=datetime.fromtimestamp(end_ts, tz=timezone.utc) if end_ts else None,
             limit=limit,
+            source_ref=source_ref,
         )
         return [
             IndicatorObservationRead.model_validate(item).model_dump(mode="json") for item in items
@@ -217,7 +229,8 @@ async def list_indicator_observations(
     cache_key = (
         "monitoring:observations:"
         f"{indicator_key or '-'}:{instrument_id or '-'}:{asset_code or '-'}:"
-        f"{timeframe or '-'}:{category or '-'}:{start_ts or '-'}:{end_ts or '-'}:{limit}"
+        f"{timeframe or '-'}:{category or '-'}:{start_ts or '-'}:{end_ts or '-'}:{limit}:"
+        f"{source_ref!r}"
     )
     cached = await shared_query_cache.get_or_set(
         cache_key, settings.shared_query_cache_seconds, producer

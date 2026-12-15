@@ -64,6 +64,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, localcontext
 from enum import Enum
+from typing import Any
 
 from app.schemas.trading_workspace import (
     Direction,
@@ -581,6 +582,10 @@ class SetupEvaluation:
     trigger_bar_index: int | None = None
     confirmation_close: Decimal | None = None
     path_uncertain: bool = False
+    # Populated by the service from the source bar's explicit close clock.
+    triggered_at: datetime | None = None
+    trigger_review: dict[str, Any] | None = None
+    review_anchor: dict[str, str] | None = None
 
     @property
     def produced(self) -> bool:

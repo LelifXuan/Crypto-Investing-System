@@ -6,13 +6,12 @@ from decimal import Decimal, localcontext
 
 from app.schemas.research import ResearchCandle
 from app.schemas.research_horizons import ResearchWeeklyContext
-from app.schemas.research_price import ResearchLevel
+from app.schemas.research_price import PRICE_EMA_PROFILES, TREND_EMA_PROFILES, ResearchLevel
 from app.services.research_price import _ema, _pivots
 
 DAY = 86_400_000
 WEEK = 7 * DAY
 MONDAY = 4 * DAY  # Unix epoch was Thursday; UTC weeks start on Monday.
-PERIODS = (12, 30, 60, 90, 144, 169, 576, 676)
 
 
 def weekly_context(snapshot, history, *, closed_by_ms):
@@ -58,9 +57,14 @@ def weekly_context(snapshot, history, *, closed_by_ms):
             )
     gapped |= any(b.ts_open - a.ts_open != WEEK for a, b in zip(weeks, weeks[1:], strict=False))
     values = [b.close for b in weeks] if not gapped else []
-    rows = {str(p): _ema(values, p) for p in PERIODS}
+    # Earlier weekly projections used the v2 profile even for v1 day archives.
+    profile = (
+        "crypto-price-v3" if analysis.formula_version == "crypto-price-v3" else "crypto-price-v2"
+    )
+    trend_periods = TREND_EMA_PROFILES[profile]
+    rows = {str(p): _ema(values, p) for p in PRICE_EMA_PROFILES[profile]}
     ema = {p: Decimal(r["value"]) if r["value"] is not None else None for p, r in rows.items()}
-    fast = [ema[str(p)] for p in (30, 60, 90)]
+    fast = [ema[str(p)] for p in trend_periods]
     ema_side = (
         "unknown"
         if None in fast
@@ -99,13 +103,16 @@ def weekly_context(snapshot, history, *, closed_by_ms):
         if (row := next((p for p in reversed(pivots) if p["role"] == role), None))
     ]
     return ResearchWeeklyContext(
+        formula_version="complete-utc-week-ema-v2"
+        if profile == "crypto-price-v3"
+        else "complete-utc-week-ema-v1",
         source_snapshot_id=snapshot.snapshot_id,
         source_input_hash=analysis.input_hash,
         source_series=history.series,
         status="history_gapped"
         if gapped
         else "ready"
-        if len(weeks) >= 90
+        if len(weeks) >= max(trend_periods)
         else "insufficient_history",
         closed_by_ms=cutoff,
         event_time_ms=weeks[-1].ts_open + WEEK if weeks else None,

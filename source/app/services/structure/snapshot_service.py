@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from dataclasses import replace
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ from app.schemas.structure import (
     StructureGeometryRead,
     StructureOverallJudgementRead,
     StructureRefreshResponse,
+    StructureRetiredPatternRead,
     StructureSystemJudgementRead,
     StructureTabBundleRead,
     StructureTabSnapshotRead,
@@ -34,6 +36,7 @@ from app.services.cache_registry import (
     expires_at_for_page,
     structure_bundle_cache_key,
 )
+from app.services.closed_candles import chart_calendar_matches, has_okx_daily_calendars, utc
 from app.services.data_freshness import bar_close_freshness
 from app.services.market_candle_refresh import (
     CandleRefreshUnavailable,
@@ -47,17 +50,21 @@ from .classic import ClassicScorer
 from .common import LOOKBACK_BY_TIMEFRAME, STRUCTURE_DETECTOR_VERSION, ScoringConfig
 from .diagnostics import bundle_status_message, empty_diagnostics
 from .fusion import StructureFusionEngine
+from .neckline import NECKLINE_LOWER, refine_neckline_band
 from .pivots import detect_pivots, detect_pivots_adaptive
 from .profile import ProfileScorer
 from .profile_math import PROFILE_FORMULA_VERSION
+from .reversals import reversal_observations, reversal_scenarios
 from .swing import SwingScorer
 from .swing_math import SWING_FORMULA_VERSION, candle_close_at
+from .target_progress import retire_cached_primary, retired_pattern, target_progress
 from .text_logic import resolve_structure_text
 
 UTC = timezone.utc
 
 REFERENCE_DETECTOR_VERSION = (
-    f"{STRUCTURE_DETECTOR_VERSION}:{PROFILE_FORMULA_VERSION}:{SWING_FORMULA_VERSION}:closed-utc-v1"
+    f"{STRUCTURE_DETECTOR_VERSION}:{PROFILE_FORMULA_VERSION}:{SWING_FORMULA_VERSION}"
+    ":classic-retirement-v1:mw-prefix-v2:vcp-1:mw-band-v2"
 )
 
 FRESHNESS_LIMIT_SECONDS = {
@@ -67,6 +74,12 @@ FRESHNESS_LIMIT_SECONDS = {
     "1w": 8 * 24 * 60 * 60,
     "30d": 45 * 24 * 60 * 60,
 }
+
+
+def _detector_version(timeframe: str) -> str:
+    if timeframe in {"30d", "1M"}:
+        return REFERENCE_DETECTOR_VERSION + ":calendar-month-pivots-v1"
+    return REFERENCE_DETECTOR_VERSION
 
 
 def _closed_candles(candles, timeframe, *, as_of=None):
@@ -331,6 +344,11 @@ class StructureSnapshotService:
             include_geometry=include_geometry,
             candles_limit=candles_limit,
         )
+        if cache is not None and not chart_calendar_matches(
+            instrument_id, normalized, cache.payload_json.get("candles"), local=candles
+        ):
+            # Geometry indices refer to the original daily sequence only.
+            cache = None
         if not candles:
             if cache is not None:
                 return self._bundle_from_cache(cache, candles=[], timeframe=normalized)
@@ -370,7 +388,7 @@ class StructureSnapshotService:
             latest_candle_ts and generated_at and latest_candle_ts > generated_at
         )
         rules_stale = bool(
-            bundle.snapshot and bundle.snapshot.detector_version != REFERENCE_DETECTOR_VERSION
+            bundle.snapshot and bundle.snapshot.detector_version != _detector_version(normalized)
         )
         if source_data_stale or rules_stale:
             bundle.cache_state = "stale"
@@ -421,13 +439,12 @@ class StructureSnapshotService:
             raise ValueError("structure snapshot missing")
         # PERF-P0b: 结构快照构建（摆动几何/结构识别）是纯 CPU 重活，
         # 必须让出事件循环，避免后台构建把全服务请求拖入秒级停摆。
-        bundle = await asyncio.to_thread(
-            self._build_bundle_from_candles,
+        bundle = await self._build_for_publication(
             instrument_id,
             normalized,
             candles,
-            cache_state="fresh",
             include_geometry=include_geometry,
+            candles_limit=None,
         )
         await self._persist_bundle(
             instrument_id,
@@ -526,13 +543,12 @@ class StructureSnapshotService:
                 include_geometry=include_geometry,
                 candles_limit=candles_limit,
             )
-        bundle = await asyncio.to_thread(
-            self._build_bundle_from_candles,
+        bundle = await self._build_for_publication(
             instrument_id,
             normalized,
             candles,
-            cache_state="fresh",
             include_geometry=include_geometry,
+            candles_limit=candles_limit,
         )
         await self._persist_bundle(
             instrument_id,
@@ -542,6 +558,169 @@ class StructureSnapshotService:
             candles_limit=candles_limit,
         )
         return bundle
+
+    async def persist_bundle_from_published(
+        self,
+        instrument_id: str,
+        timeframe: str,
+        *,
+        include_geometry: bool = True,
+        candles_limit: int | None = None,
+    ) -> StructureTabBundleRead | None:
+        """Rebuild one parent chart from its own fresh publication, without provider I/O.
+
+        After adjacent-timeframe history arrives, only the parent band refinement
+        changes. The published anchors, outer band and confirmation clocks must
+        stay on the same candle window, so reuse that window; otherwise return
+        None and let the worker keep the normal provider acquisition path.
+        """
+        normalized = normalize_timeframe_for_cache(timeframe)
+        normalized_id = normalize_instrument_id(instrument_id)
+        cache = await self._get_cached_bundle(
+            instrument_id,
+            normalized,
+            include_geometry=include_geometry,
+            candles_limit=candles_limit,
+        )
+        if cache is None:
+            return None
+        try:
+            prior = self._bundle_from_cache(cache, candles=[], timeframe=normalized)
+        except (TypeError, ValueError):
+            return None
+        if (
+            prior.snapshot is None
+            or not prior.candles
+            or prior.cache_state != "fresh"
+            or prior.is_stale
+            or prior.freshness_state != "fresh"
+            or prior.snapshot.detector_version != _detector_version(normalized)
+            or normalize_instrument_id(prior.snapshot.instrument_id) != normalized_id
+            or normalize_timeframe_for_cache(prior.snapshot.timeframe) != normalized
+        ):
+            return None
+        candles = [
+            candle.model_copy(update={"ts_open": utc(candle.ts_open)}) for candle in prior.candles
+        ]
+        if len(_closed_candles(candles, normalized)) != len(candles):
+            return None
+        if (
+            any(
+                normalize_instrument_id(candle.instrument_id) != normalized_id
+                or normalize_timeframe_for_cache(candle.timeframe) != normalized
+                for candle in candles
+            )
+            or len({candle.source for candle in candles}) != 1
+            or not chart_calendar_matches(instrument_id, normalized, candles)
+        ):
+            return None
+        bundle = await self._build_for_publication(
+            instrument_id,
+            normalized,
+            candles,
+            include_geometry=include_geometry,
+            candles_limit=candles_limit,
+        )
+        if bundle.snapshot is None or bundle.snapshot.detector_version != _detector_version(
+            normalized
+        ):
+            return None
+        await self._persist_bundle(
+            instrument_id,
+            normalized,
+            bundle,
+            include_geometry=include_geometry,
+            candles_limit=candles_limit,
+        )
+        return bundle
+
+    async def _build_for_publication(
+        self, instrument_id, timeframe, candles, *, include_geometry, candles_limit
+    ):
+        prior = await self._get_cached_bundle(
+            instrument_id, timeframe, include_geometry=include_geometry, candles_limit=candles_limit
+        )
+        retirement = None
+        if prior:
+            previous = self._bundle_from_cache(prior, candles=[], timeframe=timeframe)
+            retirement = previous.retired_pattern
+            # A new candle can complete the previously published primary even
+            # if a different shape now wins the full-window ranking.
+            if previous.snapshot and previous.candles and previous.snapshot.classic_patterns:
+                tail = [c for c in candles if c.ts_open > previous.candles[-1].ts_open]
+                if tail:
+                    progress = target_progress(
+                        previous.snapshot, previous.candles + tail, as_of=datetime.now(UTC)
+                    )
+                    retirement = retired_pattern(previous.snapshot, progress) or retirement
+        bundle = await asyncio.to_thread(
+            self._build_bundle_from_candles,
+            instrument_id,
+            timeframe,
+            candles,
+            include_geometry=include_geometry,
+            cache_state="fresh",
+            retirement=retirement,
+        )
+        patterns = bundle.snapshot.classic_patterns if bundle.snapshot else None
+        observations = (patterns or {}).get("reversal_observations")
+        lower = NECKLINE_LOWER.get(timeframe)
+        if lower and observations and callable(getattr(self.repository, "list_candles", None)):
+            for item in observations:
+                await self._refine_from_archive(item, lower)
+        return bundle
+
+    async def _refine_from_archive(self, item, lower):
+        # Read only verified local closes. Neither page reads nor publication
+        # may start a secondary fetch or use an unfinished lower bar.
+        left, _, right = item["anchors"]
+        # The original band excludes both anchor bars. Their internal order
+        # relative to the two extremes is not known at parent resolution.
+        start = candle_close_at(datetime.fromisoformat(left["time"]), item["timeframe"])
+        end = datetime.fromisoformat(right["time"])
+        cutoff = datetime.fromisoformat(item["latest_closed_at"])
+        instrument = item["instrument_id"]
+        filtered = getattr(self.repository, "list_candles_filtered", None)
+        # At most 120 parent bars x 7 children plus the inclusive end.
+        if callable(filtered):
+            archived = await filtered(
+                instrument,
+                lower,
+                limit=841,
+                from_ts=start,
+                to_ts=end,
+                source=item["source"],
+                verified_only=True,
+            )
+        else:
+            archived = await self.repository.list_candles(
+                instrument, lower, limit=841, verified_only=True
+            )
+        try:
+            rows = _closed_candles(
+                [CandleRead.model_validate(row) for row in archived or ()],
+                lower,
+                as_of=cutoff,
+            )
+        except ValueError:
+            # A malformed optional archive cannot invalidate the parent chart.
+            return
+        band = item["neckline_band"]
+        item["refinement"] = {
+            "timeframe": lower,
+            **refine_neckline_band(
+                rows,
+                instrument_id=instrument,
+                source=item["source"],
+                timeframe=lower,
+                pattern_type=item["pattern_type"],
+                left_at=start,
+                right_at=end,
+                as_of=cutoff,
+                outer_low=band["low"],
+                outer_high=band["high"],
+            ),
+        }
 
     async def _get_cached_bundle(
         self,
@@ -570,11 +749,22 @@ class StructureSnapshotService:
         if candles:
             payload["candles"] = candles
         bundle = StructureTabBundleRead.model_validate(payload)
+        # Old publications already contain the frozen levels and their paired bars.
+        # Derive the same reading without rewriting the snapshot or running detectors.
+        published_at = getattr(cache, "snapshot_at", None)
+        if published_at is not None and (
+            bundle.target_progress is None
+            or not bundle.target_progress.confirmed_levels
+            or bundle.target_progress.confirmation_closed_at is None
+        ):
+            cutoff = published_at if published_at.tzinfo else published_at.replace(tzinfo=UTC)
+            bundle.target_progress = target_progress(bundle.snapshot, bundle.candles, as_of=cutoff)
+        retire_cached_primary(bundle)
         state = cache_status(cache)
         bundle.cache_state = state
         bundle.is_stale = state == "stale"
         bundle.status_message = bundle_status_message(state)
-        if bundle.snapshot and bundle.snapshot.detector_version != REFERENCE_DETECTOR_VERSION:
+        if bundle.snapshot and bundle.snapshot.detector_version != _detector_version(timeframe):
             bundle.cache_state = "stale"
             bundle.is_stale = True
             bundle.status_message = "结构计算规则已更新，后台正在重建；当前保留上次图表。"
@@ -589,6 +779,7 @@ class StructureSnapshotService:
         *,
         cache_state: str,
         include_geometry: bool,
+        retirement: StructureRetiredPatternRead | None = None,
     ) -> StructureTabBundleRead:
         # No current/forming candle may establish a closed-bar observation.
         candles = _closed_candles(candles, timeframe)
@@ -605,9 +796,35 @@ class StructureSnapshotService:
                 **self._freshness_fields(timeframe, []),
             )
         # include_geometry kept for API compatibility; geometry is always included.
-        snapshot, events, alerts = self._build_snapshot(instrument_id, timeframe, candles)
+        as_of = datetime.now(UTC)
+        while True:
+            snapshot, events, alerts = self._build_snapshot(
+                instrument_id,
+                timeframe,
+                candles,
+                classic_since=retirement.ended_at if retirement else None,
+            )
+            progress = target_progress(snapshot, candles, as_of=as_of)
+            completed = retired_pattern(snapshot, progress)
+            if completed is None:
+                break
+            # Each completion advances the first eligible bar to the close of
+            # the retired pattern; every subsequent formation has new anchors.
+            retirement = completed
+        # A completed channel retires only its own region. A reversal may
+        # already be testing its second extreme across that retirement clock.
+        active, recent = reversal_scenarios(instrument_id, timeframe, candles)
+        # Empty arrays distinguish a screened window from a legacy publication.
+        snapshot.classic_patterns = {
+            **(snapshot.classic_patterns or {"primary": None, "candidates": []}),
+            "reversals": active,
+            "recent_reversals": recent,
+            "reversal_observations": reversal_observations(instrument_id, timeframe, candles),
+        }
         return StructureTabBundleRead(
             snapshot=snapshot,
+            target_progress=progress,
+            retired_pattern=retirement,
             candles=candles,
             events=events,
             alerts=alerts,
@@ -711,9 +928,11 @@ class StructureSnapshotService:
                 **source_options,
             )
             data = getattr(bundle, "data", None)
-            raw_candles = (
-                data.get("candles", []) if isinstance(data, dict) else bundle.get("candles", [])
-            )
+            payload = data if isinstance(data, dict) else bundle
+            if has_okx_daily_calendars(instrument_id, timeframe) and payload.get("refresh_error"):
+                # A failed acquisition must not republish a previous chart as fresh.
+                return []
+            raw_candles = payload.get("candles", [])
         except SQLAlchemyError:
             raise
         except Exception:
@@ -723,6 +942,7 @@ class StructureSnapshotService:
                 instrument_id,
                 timeframe,
                 limit=fetch_limit + 1,
+                verified_only=True,
             )
         candles: list[CandleRead] = []
         for item in raw_candles or []:
@@ -808,6 +1028,8 @@ class StructureSnapshotService:
         instrument_id: str,
         timeframe: str,
         candles: list[CandleRead],
+        *,
+        classic_since: datetime | None = None,
     ) -> StructureTabSnapshotRead:
         generated_at = candles[-1].ts_open if candles else datetime.now(timezone.utc)
         # Rebuilding within the same candle still publishes a new snapshot.
@@ -823,7 +1045,18 @@ class StructureSnapshotService:
             pivots = []
 
         swing_bundle = SwingScorer(config).detect(instrument_id, timeframe, candles, pivots=pivots)
-        classic_bundle = ClassicScorer().detect(instrument_id, timeframe, candles, pivots)
+        classic_pivots = pivots
+        if classic_since is not None:
+            start = next(
+                (i for i, bar in enumerate(candles) if bar.ts_open >= classic_since), len(candles)
+            )
+            # Find pivots in the new formation only; translate indices back to
+            # the full chart so swing/profile and classic share one price axis.
+            fresh = detect_pivots_adaptive(candles[start:], timeframe=timeframe)
+            classic_pivots = [replace(pivot, index=start + pivot.index) for pivot in fresh]
+        classic_bundle = ClassicScorer().detect(
+            instrument_id, timeframe, candles, classic_pivots, contraction_pivots=pivots
+        )
         profile_bundle = ProfileScorer().detect(instrument_id, timeframe, candles)
 
         score_bundles = {
@@ -954,7 +1187,7 @@ class StructureSnapshotService:
             )
 
         diagnostics = StructureDiagnosticsRead(
-            detector_version=REFERENCE_DETECTOR_VERSION,
+            detector_version=_detector_version(timeframe),
             compute_mode="snapshot",
             candles_loaded=len(candles),
             profile_precision="ohlcv_approx",
@@ -1000,7 +1233,7 @@ class StructureSnapshotService:
                 instrument_id=instrument_id,
                 timeframe=timeframe,
                 snapshot_version=snapshot_version,
-                detector_version=REFERENCE_DETECTOR_VERSION,
+                detector_version=_detector_version(timeframe),
                 generated_at=generated_at,
                 overall=overall,
                 systems=systems,

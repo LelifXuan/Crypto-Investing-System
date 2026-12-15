@@ -5,8 +5,6 @@ import contextlib
 import logging
 import time
 
-import httpx
-
 from app.core.config import settings
 from app.core.db import db_manager
 from app.db.models.market import MarketEvent
@@ -113,10 +111,11 @@ class MarketEventTranslationWorker:
                 if batch:
                     translated = await self._translate_event_ids(batch)
                     logger.info("market event translations processed %s items", translated)
-                    if translated == 0:
+                    remaining = MarketEventTranslationService().backoff_remaining()
+                    if remaining or translated == 0:
                         # No progress during rate backoff must not turn the
                         # immediate backlog drain into a tight database loop.
-                        await asyncio.sleep(1)
+                        await asyncio.sleep(max(1, remaining))
                 self._failure_streak = 0
             except asyncio.CancelledError:
                 raise
@@ -230,9 +229,7 @@ class MarketEventTranslationWorker:
                     )
                     return event, bundle
 
-            async with httpx.AsyncClient(
-                timeout=settings.market_events_translation_timeout_seconds
-            ) as shared_client:
+            async with translator.http_client() as shared_client:
                 await translator.prefetch_segments(
                     [value for event in events for value in (event.title, event.summary) if value],
                     client=shared_client,

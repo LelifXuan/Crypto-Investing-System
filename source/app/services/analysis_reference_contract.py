@@ -4,6 +4,8 @@ import re
 
 from app.quant.directional import DMI_FORMULA_VERSION
 from app.services.closed_candles import (
+    CORE_EMA_PROFILE_VERSION,
+    LEGACY_CORE_EMA_PROFILE,
     REFERENCE_INPUT_CONTRACT,
     REFERENCE_NUMERIC_CODEC,
     candle_close_at,
@@ -50,7 +52,21 @@ def claims_closed(payload):
     )
 
 
-def current_payload(payload, instrument_id, timeframe, *, as_of):
+def verified_ema_profile(payload, instrument_id, timeframe, *, as_of):
+    core = payload.get("core_indicator_series")
+    if not isinstance(core, dict):
+        return None
+    profile = core.get("_ema_profile_version", LEGACY_CORE_EMA_PROFILE)
+    if profile not in (CORE_EMA_PROFILE_VERSION, LEGACY_CORE_EMA_PROFILE):
+        return None
+    if current_payload(payload, instrument_id, timeframe, as_of=as_of, ema_profile=profile):
+        return profile
+    return None
+
+
+def current_payload(
+    payload, instrument_id, timeframe, *, as_of, ema_profile=CORE_EMA_PROFILE_VERSION
+):
     """Check identity/shape only; GET must never recalculate indicators."""
     try:
         meta = payload.get("_closed_input") or {}
@@ -83,11 +99,27 @@ def current_payload(payload, instrument_id, timeframe, *, as_of):
         ):
             return False
         core, secondary = payload["core_indicator_series"], payload["secondary_indicator_series"]
-        if (
-            not {
+        if ema_profile == CORE_EMA_PROFILE_VERSION:
+            periods = (6, 24, 52)
+            if core.get("_ema_profile_version") != ema_profile or {
                 "ema_30",
                 "ema_60",
                 "ema_90",
+            }.intersection(core):
+                return False
+        elif ema_profile == LEGACY_CORE_EMA_PROFILE:
+            periods = (30, 60, 90)
+            if core.get("_ema_profile_version", LEGACY_CORE_EMA_PROFILE) != ema_profile or {
+                "ema_6",
+                "ema_24",
+                "ema_52",
+            }.intersection(core):
+                return False
+        else:
+            return False
+        if (
+            not {
+                *(f"ema_{period}" for period in periods),
                 "ema_12",
                 "rsi_14",
                 "macd_line",

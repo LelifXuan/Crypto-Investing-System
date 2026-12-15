@@ -61,7 +61,12 @@ class ReadingService:
                 **(
                     {"tenant_id": tenant_id}
                     if rules.reader_version
-                    in {"research-reading-v25", "research-reading-v26", "research-reading-v27"}
+                    in {
+                        "research-reading-v25",
+                        "research-reading-v26",
+                        "research-reading-v27",
+                        "research-reading-v28",
+                    }
                     else {}
                 ),
             )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy import asc, delete, desc, func, or_, select, tuple_
+from sqlalchemy import and_, asc, delete, desc, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,7 @@ from app.core.macro_provenance import (
     verified_field,
     verified_schedule,
 )
+from app.core.timeframes import utc_month_close
 from app.db.models.instrument import Instrument
 from app.db.models.market import (
     ComputedDatasetCache,
@@ -75,13 +76,51 @@ _BAR_DURATION_MS = {
 }
 
 
+def is_okx_spot(instrument: Instrument | None) -> bool:
+    return (
+        instrument is not None
+        and instrument.venue.lower() == "okx"
+        and instrument.asset_class.upper() == "SPOT"
+    )
+
+
+def okx_daily_open(column, hour: int | None = None):
+    """SQL predicate for the two OKX spot day boundaries, in archive UTC."""
+    phase = func.extract("hour", column)
+    return and_(
+        phase.in_((0, 16)) if hour is None else phase == hour,
+        func.extract("minute", column) == 0,
+        func.extract("second", column) == 0,
+    )
+
+
+def _verified_okx_day(row, now: datetime, *, sqlite: bool):
+    """Apply the 24h close proof before choosing a calendar and limiting rows."""
+    # SQLite stores UTC as text. Compare against the exact next whole hour,
+    # without rounding an observation just before close up to the next second.
+    close = func.datetime(row.ts_open, "+1 day") if sqlite else row.ts_open + timedelta(days=1)
+    return and_(
+        row.ts_open <= now - timedelta(days=1),
+        or_(row.created_at >= close, row.closed_confirmed_at >= close),
+    )
+
+
+def _archive_close_at(timeframe: str, ts_open: datetime, source: str | None) -> datetime | None:
+    opened = _utc_aware(ts_open)
+    if timeframe == "30d" and source == "okx:history-candles":
+        # OKX 1Mutc spans an actual calendar month (28–31 days).
+        return utc_month_close(opened)
+    duration = _BAR_DURATION_MS.get(str(timeframe or "").strip())
+    return opened + timedelta(milliseconds=duration) if duration is not None else None
+
+
+class CandleCloseBoundaryCrossed(ValueError):
+    """The observation cannot prove a close that occurred before its write."""
+
+
 def _bar_closed(candle: MarketCandle, *, at: datetime) -> bool:
-    """``at`` 时刻这根 K 线是否已收盘。周期未知时返回 False（不猜）。"""
-    duration = _BAR_DURATION_MS.get(str(candle.timeframe or "").strip())
-    if duration is None:
-        return False
-    opened = _utc_aware(candle.ts_open)
-    return at >= opened + timedelta(milliseconds=duration)
+    closed = _archive_close_at(candle.timeframe, candle.ts_open, candle.source)
+    return closed is not None and at >= closed
 
 
 def _confirmation_due(row: MarketCandle, candle: MarketCandle, *, at: datetime) -> bool:
@@ -103,6 +142,7 @@ def candle_is_verified_close(
     created_at: datetime | None,
     closed_confirmed_at: datetime | None,
     now: datetime,
+    source: str | None = None,
 ) -> bool:
     """这根归档行是否是**可核验的已收盘事实**（仓储层唯一出处）。
 
@@ -116,12 +156,8 @@ def candle_is_verified_close(
     同一条规则；之所以在这层再实现一份，是因为结构/分析/指标矩阵的行情都从
     仓储读，不能反向依赖 service 层。两处必须同步修改（有静态守卫钉住）。
     """
-    duration = _BAR_DURATION_MS.get(str(timeframe or "").strip())
-    if duration is None:
-        return False
-    opened = _utc_aware(ts_open)
-    close_at = opened + timedelta(milliseconds=duration)
-    if _utc_aware(now) < close_at:
+    close_at = _archive_close_at(timeframe, ts_open, source)
+    if close_at is None or _utc_aware(now) < close_at:
         return False
     clocks = [value for value in (created_at, closed_confirmed_at) if value is not None]
     if not clocks:
@@ -265,7 +301,9 @@ class MarketRepository:
         await self.session.flush()
         return candle
 
-    async def upsert_candles(self, candles: list[MarketCandle]) -> list[MarketCandle]:
+    async def upsert_candles(
+        self, candles: list[MarketCandle], *, fetched_after: datetime | None = None
+    ) -> list[MarketCandle]:
         """归档 K 线 upsert，并把「值被改写」记为新的字节版本。
 
         为什么必须更新 ``created_at``（2026-11-20 修复，C71/D1-3 合同）：
@@ -292,6 +330,13 @@ class MarketRepository:
             for row in await self._fetch_candles_by_keys(list(deduped))
         }
         revision_at = datetime.now(timezone.utc)
+        # Check at the exact revision clock, after the final database await.
+        # This includes the same-value confirmation path and first inserts.
+        if fetched_after is not None:
+            for bar in unique_candles:
+                end = _archive_close_at(bar.timeframe, bar.ts_open, bar.source)
+                if end is not None and fetched_after < end <= revision_at:
+                    raise CandleCloseBoundaryCrossed("request_started_before_close")
         changed: list[MarketCandle] = []
         # 值未变、但本次是收盘后的首次读取：只记确认时刻，不改 OHLCV/created_at。
         confirmed: list[MarketCandle] = []
@@ -474,6 +519,10 @@ class MarketRepository:
         ``closed_rows_for_workspace`` 里过滤，但同一根在结构/分析图里仍然是错的
         ——两条路径必须共用同一个判定。
         """
+        if verified_only and timeframe == "1d":
+            return await self.list_candles_filtered(
+                instrument_id, timeframe, limit, verified_only=True
+            )
         rows = list(
             reversed(
                 (
@@ -500,6 +549,7 @@ class MarketRepository:
             if candle_is_verified_close(
                 timeframe=row.timeframe,
                 ts_open=row.ts_open,
+                source=row.source,
                 created_at=row.created_at,
                 closed_confirmed_at=row.closed_confirmed_at,
                 now=now,
@@ -554,6 +604,7 @@ class MarketRepository:
         ascending: bool = False,
         source: str | None = None,
         verified_only: bool = False,
+        open_hour_utc: int | None = None,
     ) -> list[MarketCandle]:
         stmt = select(MarketCandle).where(
             MarketCandle.instrument_id == instrument_id,
@@ -565,6 +616,52 @@ class MarketRepository:
             stmt = stmt.where(MarketCandle.ts_open <= to_ts)
         if source is not None:
             stmt = stmt.where(MarketCandle.source == source)
+        if open_hour_utc is not None:
+            if timeframe == "1d" and source == "okx:history-candles":
+                stmt = stmt.where(okx_daily_open(MarketCandle.ts_open, open_hour_utc))
+            else:
+                stmt = stmt.where(func.extract("hour", MarketCandle.ts_open) == open_hour_utc)
+        elif verified_only and timeframe == "1d" and source in (None, "okx:history-candles"):
+            # Reference charts use native days where available. A legacy UTC-only
+            # archive is still readable; combining both produces overlapping candles.
+            # A forming or unconfirmed native bar cannot hide a verified UTC
+            # archive. Choose once per instrument, independent of zoom / LIMIT.
+            as_of = datetime.now(timezone.utc)
+            sqlite = self.session.get_bind().dialect.name == "sqlite"
+            native = aliased(MarketCandle)
+            native_exists = (
+                select(native.candle_id)
+                .where(
+                    native.instrument_id == instrument_id,
+                    native.timeframe == timeframe,
+                    native.source == "okx:history-candles",
+                    okx_daily_open(native.ts_open, 16),
+                    _verified_okx_day(native, as_of, sqlite=sqlite),
+                )
+                .exists()
+            )
+            # Select the source before LIMIT so an unrelated observation at
+            # the same timestamp cannot displace a valid chart candle.
+            okx_instrument = (
+                select(Instrument.instrument_id)
+                .where(
+                    Instrument.instrument_id == instrument_id,
+                    func.lower(Instrument.venue) == "okx",
+                    func.upper(Instrument.asset_class) == "SPOT",
+                )
+                .exists()
+            )
+            stmt = stmt.where(
+                or_(
+                    and_(~okx_instrument, MarketCandle.source != "okx:history-candles"),
+                    and_(
+                        MarketCandle.source == "okx:history-candles",
+                        okx_daily_open(MarketCandle.ts_open),
+                        _verified_okx_day(MarketCandle, as_of, sqlite=sqlite),
+                        or_(func.extract("hour", MarketCandle.ts_open) == 16, ~native_exists),
+                    ),
+                )
+            )
         order_by = asc(MarketCandle.ts_open) if ascending else desc(MarketCandle.ts_open)
         stmt = stmt.order_by(order_by).limit(limit)
         result = await self.session.execute(stmt)
@@ -580,6 +677,7 @@ class MarketRepository:
             if candle_is_verified_close(
                 timeframe=row.timeframe,
                 ts_open=row.ts_open,
+                source=row.source,
                 created_at=row.created_at,
                 closed_confirmed_at=row.closed_confirmed_at,
                 now=now,
@@ -651,7 +749,14 @@ class MarketRepository:
             )
         )
         await self.session.flush()
-        model = await self.get_page_snapshot_cache(cache_key)
+        # The dialect upsert bypasses ORM state. A caller can still hold the
+        # previous publication in this session. Refresh just the affected row
+        # so the returned identity, window and payload match this transaction.
+        model = await self.session.scalar(
+            select(PageSnapshotCache)
+            .where(PageSnapshotCache.cache_key == cache_key)
+            .execution_options(populate_existing=True)
+        )
         if model is None:  # pragma: no cover - defensive database contract
             raise RuntimeError(f"page snapshot upsert missing after flush: {cache_key}")
         return model
@@ -1445,10 +1550,13 @@ class MarketRepository:
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
         limit: int = 100,
+        source_ref: str | None = None,
     ) -> list[IndicatorObservation]:
         stmt = select(IndicatorObservation)
         if indicator_key:
             stmt = stmt.where(IndicatorObservation.indicator_key == indicator_key)
+        if source_ref is not None:
+            stmt = stmt.where(IndicatorObservation.source_ref == source_ref)
         if instrument_id:
             stmt = stmt.where(IndicatorObservation.instrument_id == instrument_id)
         if asset_code:

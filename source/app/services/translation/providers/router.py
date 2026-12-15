@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.services.translation.providers.mymemory import MyMemoryTranslationProvider
 from app.services.translation.providers.tencent import TencentTmtTranslationProvider
 
 
@@ -12,6 +13,8 @@ def get_translation_provider(provider_key: str):
     so the router does not need a ``local`` branch.
     """
     key = (provider_key or "none").strip().lower()
+    if key == "mymemory":
+        return MyMemoryTranslationProvider()
     if key in {"tencent_tmt", "tencent", "tmt"}:
         return TencentTmtTranslationProvider()
     return None

@@ -11,8 +11,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from app.core.timeframes import utc_month_close
 from app.schemas.market import CandleRead
 
+CORE_EMA_PROFILE_VERSION = "ema-price-decimal-v3"
+LEGACY_CORE_EMA_PROFILE = "ema-price-decimal-v2"
 REFERENCE_INPUT_CONTRACT = "analysis-closed-decimal-v1"
 REFERENCE_NUMERIC_CODEC = "decimal-text-context28-v1"
 
@@ -26,24 +29,54 @@ def utc(value):
     return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
 
 
+def has_okx_daily_calendars(instrument_id, timeframe):
+    if timeframe != "1d":
+        return False
+    # The workspace also consumes chart services. Avoid a module import cycle.
+    from app.services.trading_workspace.traditional_spot import TRADITIONAL_SPOT
+
+    return instrument_id in TRADITIONAL_SPOT
+
+
+def chart_calendar_matches(instrument_id, timeframe, candles, *, local=(), native_only=False):
+    """A published OKX chart must use one day boundary throughout its window."""
+    if not has_okx_daily_calendars(instrument_id, timeframe):
+        return True
+    if not candles or not isinstance(candles, (list, tuple)):
+        return False
+    # Old UTC-only charts are valid until the archive has verified native days.
+    # A standalone dataset cache cannot establish that, so re-read UTC from storage.
+    hour = 16 if native_only else None
+    if local:
+        hour = utc(local[-1].ts_open).hour
+    for row in candles:
+        try:
+            candle = row if isinstance(row, CandleRead) else CandleRead.model_validate(row)
+            opened = utc(candle.ts_open)
+        except (ValueError, TypeError, OverflowError):
+            return False
+        if hour is None:
+            hour = opened.hour
+        if (
+            candle.instrument_id != instrument_id
+            or candle.timeframe != timeframe
+            or candle.source != "okx:history-candles"
+            or hour not in (0, 16)
+            or opened.hour != hour
+            or opened.minute
+            or opened.second
+            or opened.microsecond
+        ):
+            return False
+    return True
+
+
 def candle_close_at(opened, timeframe):
     if not isinstance(opened, datetime) or opened.utcoffset() is None:
         return None
     opened = opened.astimezone(UTC)
     if timeframe in {"30d", "1M"}:
-        if (opened.day, opened.hour, opened.minute, opened.second, opened.microsecond) != (
-            1,
-            0,
-            0,
-            0,
-            0,
-        ):
-            return None
-        return (
-            datetime(opened.year + 1, 1, 1, tzinfo=UTC)
-            if opened.month == 12
-            else datetime(opened.year, opened.month + 1, 1, tzinfo=UTC)
-        )
+        return utc_month_close(opened)
     minutes = {"1m": 1, "5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080}.get(
         timeframe
     )

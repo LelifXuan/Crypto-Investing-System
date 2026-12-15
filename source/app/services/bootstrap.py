@@ -18,6 +18,9 @@ from app.services.indicator_monitoring import IndicatorMonitoringService
 from app.services.indicators import SUPPORTED_INDICATOR_TIMEFRAMES, IndicatorService
 from app.services.market import MarketService
 from app.services.monitoring_dashboard import MonitoringDashboardService
+from app.services.trading_workspace.gate_perpetuals import GATE_PERPETUALS
+from app.services.trading_workspace.traditional_spot import TRADITIONAL_SPOT
+from app.services.us_stock_references import seed_us_stock_references
 
 logger = logging.getLogger(__name__)
 
@@ -33,13 +36,6 @@ DEFAULT_GATEIO_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
     ("spyx-usdt-perp", "SPYX_USDT", "SPYX"),
     ("qqqx-usdt-perp", "QQQX_USDT", "QQQX"),
     ("slvon-usdt-perp", "SLVON_USDT", "SLVON"),
-)
-
-#: C71/P08 传统首批：OKX 现货代币（SPOT），7x24，不依赖 NYSE 日历。
-#: (instrument_id, OKX instId, base_ccy)
-DEFAULT_OKX_SPOT_INSTRUMENTS: tuple[tuple[str, str, str], ...] = (
-    ("xqqq-usdt", "XQQQ-USDT", "XQQQ"),
-    ("xaut-usdt", "XAUT-USDT", "XAUT"),
 )
 
 
@@ -84,6 +80,7 @@ class LocalBootstrapService:
         )
         seeded_instruments: list[Instrument] = []
         for instrument_id, symbol, base_ccy in DEFAULT_GATEIO_INSTRUMENTS:
+            contract = GATE_PERPETUALS.get(instrument_id)
             seeded_instruments.append(
                 await repo.add_instrument(
                     Instrument(
@@ -94,12 +91,17 @@ class LocalBootstrapService:
                         base_ccy=base_ccy,
                         quote_ccy="USDT",
                         settle_ccy="USDT",
-                        tick_size="0.1",
-                        lot_size="0.001",
-                        contract_multiplier="1",
+                        tick_size=contract.tick_size if contract else "0.1",
+                        lot_size=contract.lot_size if contract else "0.001",
+                        contract_multiplier=contract.contract_multiplier if contract else "1",
                         margin_model="ISOLATED",
                         metadata_json={
                             "seeded": True,
+                            **(
+                                {"trading_workspace": contract.workspace_metadata()}
+                                if contract
+                                else {}
+                            ),
                             "gateio": {
                                 "product_type": "futures",
                                 "contract": symbol,
@@ -110,7 +112,9 @@ class LocalBootstrapService:
                 )
             )
         # C71/P08 传统首批 OKX 现货：SPOT，无杠杆、无交割，metadata 标 okx 现货身份。
-        for instrument_id, inst_id, base_ccy in DEFAULT_OKX_SPOT_INSTRUMENTS:
+        for instrument_id, listing in TRADITIONAL_SPOT.items():
+            inst_id = listing.symbol
+            base_ccy = inst_id.split("-")[0]
             seeded_instruments.append(
                 await repo.add_instrument(
                     Instrument(
@@ -121,8 +125,8 @@ class LocalBootstrapService:
                         base_ccy=base_ccy,
                         quote_ccy="USDT",
                         settle_ccy="USDT",
-                        tick_size="0.01",
-                        lot_size="0.0001",
+                        tick_size=listing.tick,
+                        lot_size=listing.lot,
                         contract_multiplier="1",
                         margin_model="NONE",
                         metadata_json={
@@ -133,6 +137,7 @@ class LocalBootstrapService:
                             },
                             "trading_workspace": {
                                 "market": "traditional",
+                                "valid_from": listing.listed_at,
                                 "calendar_id": "crypto-24x7",
                             },
                         },
@@ -149,6 +154,7 @@ class LocalBootstrapService:
         await IndicatorMonitoringService(self.market_repository).seed_defaults(
             default_instrument_id=default_instrument.instrument_id
         )
+        await seed_us_stock_references(repo)
         return BootstrapSeedResult(
             tenant_id=tenant.tenant_id,
             account_id=account.account_id,

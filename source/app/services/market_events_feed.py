@@ -24,6 +24,7 @@ from app.services.market_event_sources import (
     load_market_event_normalization_rules,
     load_market_event_sources,
 )
+from app.services.network.http_client_factory import client_for_source
 from app.services.translation import MarketEventTranslationService
 from app.workers.market_event_translation import market_event_translation_worker
 
@@ -64,7 +65,10 @@ class MarketEventFeedService:
         queued_ids: set[str] = set()
         async with db_manager.session() as session:
             instruments = await MarketRepository(session).list_instruments()
-        async with httpx.AsyncClient(
+        # Use the same detected route as the public-market collectors. Relying
+        # on HTTPX environment discovery alone misses the Windows system proxy.
+        async with client_for_source(
+            "market_events",
             timeout=settings.gateio_timeout_seconds,
             follow_redirects=True,
         ) as client:
@@ -77,7 +81,9 @@ class MarketEventFeedService:
                     logger.warning(
                         "market event feed fetch failed for %s: %s",
                         source.source_id,
-                        exc,
+                        f"HTTP_{exc.response.status_code}"
+                        if isinstance(exc, httpx.HTTPStatusError)
+                        else type(exc).__name__,
                     )
                     continue
                 if not entries:

@@ -11,6 +11,7 @@ import httpx
 
 from app.core.config import settings
 from app.services.network.http_client_factory import get_proxy_state
+from app.services.network.market_tls import market_tls_verify
 
 UTC = timezone.utc
 logger = logging.getLogger(__name__)
@@ -98,6 +99,17 @@ class GateIOPublicClient:
         self._client = None
         self._proxy_clients.clear()
         await asyncio.gather(*(client.aclose() for client in clients))
+
+    @property
+    def reusable_direct_connection(self) -> bool:
+        """Only keep a healthy default route. Never carry a proxy fallback forward."""
+        return (
+            self._client is not None
+            and not self._client.is_closed
+            and not self._proxy_clients
+            and self.base_url == settings.gateio_base_url.rstrip("/")
+            and self.timeout_seconds == settings.gateio_timeout_seconds
+        )
 
     async def get_server_time(self) -> dict[str, Any]:
         return await self._get("/spot/time")
@@ -373,8 +385,13 @@ class GateIOPublicClient:
         return parsed
 
     async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._client is not None and not self._client.is_closed:
+            return self._client
+        verify = await market_tls_verify()
+        # Another caller can initialize this client while the CA load runs.
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
+                verify=verify,
                 timeout=self.timeout_seconds,
                 follow_redirects=True,
                 trust_env=False,
@@ -382,9 +399,11 @@ class GateIOPublicClient:
         return self._client
 
     async def _ensure_proxy_client(self, proxy: str) -> httpx.AsyncClient:
+        verify = await market_tls_verify()
         client = self._proxy_clients.get(proxy)
         if client is None or client.is_closed:
             client = httpx.AsyncClient(
+                verify=verify,
                 timeout=self.timeout_seconds,
                 follow_redirects=True,
                 trust_env=False,

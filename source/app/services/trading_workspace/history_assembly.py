@@ -70,6 +70,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from app.schemas import research as _research_calendar
 from app.schemas.research import ResearchCandle, ResearchHistory, ResearchSeries
 from app.schemas.trading_workspace import Instrument
 from app.services.research_swing import build_swing_frame
@@ -109,11 +110,14 @@ __all__ = [
     "closed_rows_for_workspace",
     "duration_ms_for_bar_interval",
     "history_capability",
+    "first_close_evidence",
+    "archive_window_known_by",
+    "verified_closed_row",
     "resolve_research_series",
 ]
 
 #: 装配口径版本：改变"哪些归档事实进入 ResearchHistory / 单位如何映射"必须发新版本号。
-HISTORY_ASSEMBLY_VERSION = "trading-workspace-history-assembly-v1"
+HISTORY_ASSEMBLY_VERSION = "trading-workspace-history-assembly-v2"
 
 #: provider → ResearchHistory.formula_version（C71/D1：Gate 不得沿用 okx 版本）。
 HISTORY_FORMULA_VERSIONS: Mapping[str, str] = MappingProxyType(
@@ -123,51 +127,22 @@ HISTORY_FORMULA_VERSIONS: Mapping[str, str] = MappingProxyType(
     }
 )
 
-#: K 线周期 → 时长（毫秒）的**唯一**出处。新增周期必须显式登记，禁止按时间戳差值反推。
-BAR_INTERVAL_DURATION_MS: Mapping[str, int] = MappingProxyType(
-    {
-        "4h": 14_400_000,
-        "1d": 86_400_000,
-        "1w": 604_800_000,
-    }
-)
-
-#: 每个周期允许的「开盘相位」（``ts_open_ms % duration``）。
-#:
-#: 不能用 ``ts_open_ms % duration == 0`` 判断对齐：Unix epoch 是**周四**，
-#: 因此任何以周一或周日夜为界的周线都必然落在非零相位，校验会把真实归档
-#: 全部判成 ``candle_interval_misaligned``（2026-11-18 生产周线任务失败的
-#: 根因）。相位必须按各周期的真实开市约定显式登记：
-#:
-#: - 4h / 1d：UTC 整点／零时开盘 ⇒ 相位 0。
-#: - 1w：已登记来源存在两种真实约定，均为合法相位：
-#:   * Gate 期货周线周一 00:00 UTC 开盘 ⇒ 345_600_000（= 4 天）。
-#:   * OKX 周线按东八区周一切分，即周日 16:00 UTC 开盘 ⇒ 316_800_000。
-#:
-#: 相位之外的周线（例如周三开盘）仍被拒绝，因为那与已登记来源的开市约定
-#: 不符，无法证明是同一根周 K。
-BAR_INTERVAL_ANCHOR_PHASES_MS: Mapping[str, tuple[int, ...]] = MappingProxyType(
-    {
-        "4h": (0,),
-        "1d": (0,),
-        # 345_600_000 = 4 天（epoch 为周四 ⇒ 周一 00:00 UTC 相位）；
-        # 316_800_000 = 3 天 16 小时（周日 16:00 UTC，即 OKX 的东八区周一切分）。
-        "1w": (345_600_000, 316_800_000),
-    }
-)
+#: K 线周期 → 时长（毫秒）与开盘相位的**唯一**出处已上移到
+#: ``app/schemas/research.py``（2026-11-28 B1/PD1a：``ResearchHistory`` 的对齐
+#: 校验器必须与装配层共用同一张相位表，否则周线会在这里放行、在 schema 里被
+#: 零相位假设拒绝）。本模块按既有合同从 schemas 导入并原样再导出，消费方
+#: （publication/precompute_worker/tests）的导入路径不变。
+BAR_INTERVAL_DURATION_MS = _research_calendar.BAR_INTERVAL_DURATION_MS
+BAR_INTERVAL_ANCHOR_PHASES_MS = _research_calendar.BAR_INTERVAL_ANCHOR_PHASES_MS
 
 
 def interval_phase_is_valid(ts_open_ms: int, bar_interval: str) -> bool:
-    """``ts_open_ms`` 是否落在该周期的已登记开盘相位上（唯一出处）。
+    """``ts_open_ms`` 是否落在该周期的已登记开盘相位上（委托 schemas 唯一出处）。
 
     未登记相位的周期直接拒绝（``False``），由调用方按 ``candle_interval_misaligned``
     报错——新增周期必须先登记相位，不能默认放行。
     """
-    duration = duration_ms_for_bar_interval(bar_interval)
-    phases = BAR_INTERVAL_ANCHOR_PHASES_MS.get(bar_interval)
-    if not phases:
-        return False
-    return ts_open_ms % duration in phases
+    return _research_calendar.bar_open_phase_is_valid(ts_open_ms, bar_interval)
 
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -181,7 +156,12 @@ RESEARCH_SERIES_PROVIDERS: tuple[str, ...] = ("okx", "gateio")
 # C71/P08 传统首批：XQQQ/XAUT（OKX 现货 SPOT）。合约/永续仍仅四币（G-D01）。
 RESEARCH_SERIES_ASSETS: tuple[str, ...] = ("BTC", "ETH", "HYPE", "OKB", "XQQQ", "XAUT")
 RESEARCH_SERIES_QUOTES: tuple[str, ...] = ("USDT",)
-RESEARCH_SERIES_TIMEFRAMES: tuple[str, ...] = ("4h", "1d")
+# B1/PD1a（2026-11-28）：登记 1w——P00 冻结设计要求周线视图有周结构；1w 的时长与
+# 开盘相位（Gate 周一 00:00 UTC / OKX 东八区周日 16:00 UTC）已于 2026-11-18 显式登记
+# 在 BAR_INTERVAL_ANCHOR_PHASES_MS，周 K 逐根过完整完整性校验。此前"周K聚合属
+# series_publication"的口径仅约束聚合背景（research_horizons.weekly_context），
+# 不再约束摆动结构的输入序列。
+RESEARCH_SERIES_TIMEFRAMES: tuple[str, ...] = ("4h", "1d", "1w")
 
 #: 目录 product 词 → ``ResearchSeries.product`` 的**显式**映射（其余一律拒绝）。
 _PRODUCT_TO_SERIES: Mapping[str, str] = MappingProxyType(
@@ -459,13 +439,11 @@ def resolve_research_series(identity: HistorySeriesIdentity, *, source: str) -> 
 
     timeframe = _text(identity.bar_interval)
     if timeframe not in RESEARCH_SERIES_TIMEFRAMES:
-        # 1w 的 duration 已显式登记（604800000），但 ResearchSeries 没有周线时间框；
-        # 周K聚合属 series_publication，不得在这里冒充研究序列。
         raise HistoryAssemblyError(
             "series_timeframe_not_supported",
             f"bar interval {timeframe!r} has no research series timeframe "
-            f"(supported: {RESEARCH_SERIES_TIMEFRAMES}); weekly bars are aggregated by "
-            "series_publication, not by the swing contract",
+            f"(supported: {RESEARCH_SERIES_TIMEFRAMES}); new intervals must be registered "
+            "in BAR_INTERVAL_ANCHOR_PHASES_MS and the research series contract together",
         )
 
     if contract.provider not in RESEARCH_SERIES_PROVIDERS:
@@ -803,39 +781,34 @@ def _archive_utc(name: str, value: Any) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _row_received_ms(row: Any) -> int | None:
-    """归档行自己的写入时刻（``created_at``）→ epoch ms；缺失/非法返回 None。
-
-    这是「这份 OHLC 字节版本首次入库」的证据，不是"现在"。展示路径用它判定一根
-    K 线是否真是收盘后才写入的已闭合事实；无法核验时返回 None，由调用方决定
-    是拒绝（装配链）还是仅不施加该约束（展示链）。
-    """
-    return _clock_field_ms(row, "created_at")
-
-
-def _row_confirmed_ms(row: Any) -> int | None:
-    """归档行「收盘后首次以相同值确认」的时刻 → epoch ms；缺失/非法返回 None。
-
-    与 ``created_at`` 分开：首次入库可能发生在盘中（半根），收盘后来源再以相同值
-    返回时只更新本列。老库/历史行为 None，表示"升级前没记录过该证据"，不等于已确认。
-    """
-    return _clock_field_ms(row, "closed_confirmed_at")
-
-
-def _clock_field_ms(row: Any, name: str) -> int | None:
-    """统一把 ORM/dict 时间列归一化为 **真** epoch ms（naive 按 UTC 解释）。
-
-    此前用 ``_ms()`` 直接相减 ``_EPOCH``：对 aware datetime 会把 utcoffset 误算成
-    时长（UTC+8 的行被算多 8 小时），且对 naive 直接做减法会抛 TypeError。两条
-    读取路径都要求"这根是否在收盘后"，容不得时区误差，因此统一走 epoch 换算。
-    """
-    raw = _field(row, name)
-    if not isinstance(raw, datetime):
+def first_close_evidence(
+    closed_at: datetime,
+    created: datetime | None,
+    confirmed: datetime | None,
+    *,
+    cutoff: datetime | None = None,
+) -> datetime | None:
+    """Earliest evidence for this close. Do not round receipt clocks to the bar grid."""
+    if cutoff is not None and created is not None and created > cutoff:
+        # A later revision must not inherit a confirmation of the previous bytes.
         return None
-    try:
-        return int(_archive_utc(name, raw).timestamp() * 1000)
-    except (HistoryAssemblyError, ValueError, OverflowError, OSError):
-        return None
+    return min(
+        (
+            t
+            for t in (created, confirmed)
+            if t is not None and t >= closed_at and (cutoff is None or t <= cutoff)
+        ),
+        default=None,
+    )
+
+
+def _receipt_clocks(row: Any) -> tuple[datetime | None, datetime | None]:
+    created = _field(row, "created_at")
+    confirmed = _field(row, "closed_confirmed_at")
+    return (
+        _archive_utc("created_at", created) if created is not None else None,
+        _archive_utc("closed_confirmed_at", confirmed) if confirmed is not None else None,
+    )
 
 
 def _archive_decimal(name: str, value: Any, *, minimum: Decimal, strict: bool) -> Decimal:
@@ -906,8 +879,8 @@ def assemble_archive_history(
     duration = resolution.duration_ms
     now_ms = _ms(now_utc)
 
-    # 每项：(ts_open_ms, candle|None, created_ms|None)。None 表示该根不能进入窗口。
-    classified: list[tuple[int, HistoryCandle | None, int | None]] = []
+    # Only bar boundaries use epoch milliseconds. Retain UTC receipt precision.
+    classified: list[tuple[int, HistoryCandle | None, datetime | None]] = []
     forming = 0
     unverifiable = 0
     for position, row in enumerate(loaded):
@@ -926,60 +899,22 @@ def assemble_archive_history(
             forming += 1
             classified.append((ts_open_ms, None, None))
             continue
-        created_raw = _field(row, "created_at")
-        confirmed_raw = _field(row, "closed_confirmed_at")
-        # 收盘后确认证据（2026-11-21，Codex 复核 T03）：值在盘中入库过，但收盘后
-        # 来源以**相同值**再次确认。此时 created_at 必然早于收盘，不能让这一条
-        # 单独否决——否则窄幅震荡日的那根永远进不了可核验窗口。
-        confirmed_ms: int | None = None
-        if confirmed_raw is not None:
-            confirmed = _archive_utc(f"rows[{position}].closed_confirmed_at", confirmed_raw)
-            candidate = _ms(confirmed)
-            if candidate >= close_ms:
-                confirmed_ms = candidate
-        if created_raw is None and confirmed_ms is None:
-            unverifiable += 1
-            classified.append((ts_open_ms, None, None))
-            continue
-        created_ms: int | None = None
-        if created_raw is not None:
-            created = _archive_utc(f"rows[{position}].created_at", created_raw)
-            created_ms = _ms(created)
-            if created_ms > now_ms:
-                raise HistoryAssemblyError(
-                    "history_received_at_in_future",
-                    f"rows[{position}].created_at {created.isoformat()} is after now "
-                    f"{now_utc.isoformat()}",
-                )
-        # 确认时刻**晚于 now** 不是错误：它只说明"as_of 那一刻还没做过这次确认"。
-        # 把它从可知证据里剔除即可（见下方 known_ms）；若剔除后没有别的证据，
-        # 该根在 as_of 时点确实还不可核验——按不可核验处理，而不是抛"未来时钟"。
-        #
-        # 2026-11-21 Codex 复核 T03 的第二个反例正是：05:30 入库、08:00 确认、
-        # as_of=06:00。旧实现按 confirmed_ms > now 抛 history_received_at_in_future，
-        # 使一份原本完整可回放的资料整体失败。
-        confirmed_visible = confirmed_ms is not None and confirmed_ms <= now_ms
-        # 可核验 = 「收盘后才首次入库」或「收盘后以相同值确认」至少一条成立。
-        if (created_ms is None or created_ms < close_ms) and not confirmed_visible:
-            # 收盘前就写库（形成期快照）：归档不能证明"收盘事实何时可知"。
-            unverifiable += 1
-            classified.append((ts_open_ms, None, None))
-            continue
-        # 该根"收盘事实何时可知"：在**不超过 now** 的可用时钟里取最早的那个。
-        #
-        # 2026-11-21 Codex 复核 T03 的反例：一根 05:00 收盘的 4h 在 05:30 入库、
-        # 08:00 才做同值确认。若把 08:00 直接当作 received_at，那么 as_of=06:00
-        # 的回放会因为它"晚于 now"而整批报 history_received_at_in_future——但
-        # 06:00 时这根**已经**是可核验的收盘事实，只是还没被"确认"一次。
-        # 确认时刻比 now 新不该改写历史可知性；它只是更晚的一份重复证据。
-        known_ms = [
-            value
-            for value in (
-                created_ms if created_ms is not None and created_ms >= close_ms else None,
-                confirmed_ms if confirmed_visible else None,
+        created, confirmed = _receipt_clocks(row)
+        if created is not None and created > now_utc:
+            raise HistoryAssemblyError(
+                "history_received_at_in_future",
+                f"rows[{position}].created_at {created.isoformat()} is after now "
+                f"{now_utc.isoformat()}",
             )
-            if value is not None
-        ]
+        # A future repeat confirmation is ignored. An earlier post-close
+        # receipt of this same value remains valid at the replay cutoff.
+        known_at = first_close_evidence(
+            _EPOCH + timedelta(milliseconds=close_ms), created, confirmed, cutoff=now_utc
+        )
+        if known_at is None:
+            unverifiable += 1
+            classified.append((ts_open_ms, None, None))
+            continue
         classified.append(
             (
                 ts_open_ms,
@@ -1029,13 +964,7 @@ def assemble_archive_history(
                     ),
                     closed=True,
                 ),
-                # 该根"收盘事实何时可知"：在不超过 now 的可用时钟里取**最早**者。
-                #
-                # 取最早而非最晚：可知时刻问的是"最早什么时候能确定这根收盘"。
-                # 若取最晚（此前写法），一根 05:30 就已可核验的 4h 会因为 08:00
-                # 的重复确认而被推迟到 08:00 才"可知"，使 as_of=06:00 的回放丢掉
-                # 本应可见的数据。晚于 now 的确认不参与（见 known_ms 构造）。
-                min(known_ms) if known_ms else created_ms,
+                known_at,
             )
         )
 
@@ -1064,7 +993,6 @@ def assemble_archive_history(
         start = position
     window = ordered[start:]
     kept = [candle for _ts, candle, _created in window if candle is not None]
-    received_ms = [created for _ts, candle, created in window if candle is not None]
     # 窗口之前被排除的**已收盘可核验**根（被不可核验根或缺口切掉的连续段）：计数留痕，
     # 不静默丢弃——"少用了多少根"必须是可解释的数字。
     rows_before_window = sum(1 for _ts, candle, _created in ordered[:start] if candle is not None)
@@ -1077,7 +1005,8 @@ def assemble_archive_history(
             "the current clock",
         )
 
-    received_at = _EPOCH + timedelta(milliseconds=max(received_ms))
+    # Only the retained contiguous suffix contributes to the analysis clock.
+    received_at = max(known for _, candle, known in window if candle and known is not None)
     history = assemble_research_history(
         series=resolution.series,
         candles=kept,
@@ -1128,7 +1057,7 @@ def history_capability(
     return "swing_bridge", None
 
 
-def verified_closed_row(row: Any, *, bar_interval: str) -> bool:
+def verified_closed_row(row: Any, *, bar_interval: str, cutoff: datetime | None = None) -> bool:
     """展示/时钟判定：这行归档是否是「收盘后才确认」的可核验已闭合事实。
 
     两条证据任一成立即可：
@@ -1155,24 +1084,60 @@ def verified_closed_row(row: Any, *, bar_interval: str) -> bool:
     except HistoryAssemblyError:
         return True
     raw_opened = _field(row, "ts_open")
-    opened_ms = raw_opened if isinstance(raw_opened, int) else None
-    if opened_ms is None:
-        if not isinstance(raw_opened, datetime):
-            return True
+    if raw_opened is None:
+        raw_opened = _field(row, "ts_open_ms")
+    if not isinstance(raw_opened, (int, datetime)):
+        return True
+    try:
+        opened = (
+            _EPOCH + timedelta(milliseconds=raw_opened)
+            if isinstance(raw_opened, int)
+            else _archive_utc("ts_open", raw_opened)
+        )
+        closed = opened + timedelta(milliseconds=duration)
+        if cutoff is not None and closed > cutoff:
+            return False
+        created, confirmed = _receipt_clocks(row)
+    except (HistoryAssemblyError, OverflowError):
+        return False
+    if created is None and confirmed is None:
+        return True
+    return first_close_evidence(closed, created, confirmed, cutoff=cutoff) is not None
+
+
+def archive_window_known_by(
+    rows: Sequence[Any], *, bar_interval: str, as_of: datetime, now: datetime
+) -> bool:
+    """Check an existing head against the same ascending archive window as assembly.
+
+    The input hash has always included microseconds. A matching legacy head can
+    still predate its inputs. Skip forming tails and stop at the first gap so a
+    later correction outside the retained suffix cannot cause endless refreshes.
+    """
+    step = timedelta(milliseconds=duration_ms_for_bar_interval(bar_interval))
+    newer = None
+    for row in reversed(rows):
         try:
-            opened_ms = _ms(_archive_utc("ts_open", raw_opened))
-        except HistoryAssemblyError:
-            return True
-    close_ms = opened_ms + duration
-    received_ms = _row_received_ms(row)
-    if received_ms is not None and received_ms >= close_ms:
-        return True
-    confirmed_ms = _row_confirmed_ms(row)
-    if confirmed_ms is not None and confirmed_ms >= close_ms:
-        return True
-    if received_ms is None and confirmed_ms is None:
-        return True
-    return False
+            opened = _archive_utc("ts_open", _field(row, "ts_open"))
+            closed = opened + step
+            if newer is not None and closed != newer:
+                break
+            if closed > now:
+                continue
+            created, confirmed = _receipt_clocks(row)
+        except (HistoryAssemblyError, OverflowError):
+            return False
+        if created is not None and created > now:
+            return False
+        known = first_close_evidence(closed, created, confirmed, cutoff=now)
+        if known is None:
+            if newer is not None:
+                break
+            continue
+        if known > as_of:
+            return False
+        newer = opened
+    return newer is not None
 
 
 def closed_rows_for_workspace(
@@ -1219,7 +1184,7 @@ def closed_rows_for_workspace(
             continue
         # 与 verified_closed_row 同一判定：收盘后首次入库或收盘后同值确认，
         # 任一成立即为可核验的已收盘事实。此处复用该函数避免两处口径漂移。
-        if not verified_closed_row(row, bar_interval=bar_interval):
+        if not verified_closed_row(row, bar_interval=bar_interval, cutoff=now_utc):
             continue
         parsed.append(
             (
@@ -1375,6 +1340,7 @@ def build_workspace_from_history(
     episode_prefix: str = "ep",
     source_refs: Sequence[str] = (),
     assembly: ArchiveAssembly | None = None,
+    input_bar_count: int | None = None,
 ) -> WorkspaceHistoryOutcome:
     """已装配历史 → 摆动帧 → 结构桥 → 机会（**整条链路的唯一入口**）。
 
@@ -1443,6 +1409,7 @@ def build_workspace_from_history(
             structure_degree=degree,
             episode_prefix=episode_prefix,
             source_refs=source_refs,
+            input_bar_count=input_bar_count,
         )
     except ServiceInputError as exc:
         raise HistoryAssemblyError("workspace_evaluation_rejected", str(exc)) from exc

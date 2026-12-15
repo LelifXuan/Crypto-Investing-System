@@ -6,7 +6,7 @@ from app.schemas.research_technical import ResearchVegasObservation, VegasContac
 def vegas_observation(analysis, systems, points):
     base = dict(
         formula_version="vegas-contact-observation-v2"
-        if systems.formula_version == "ema-vegas-arrangement-v3"
+        if systems.formula_version in {"ema-vegas-arrangement-v3", "ema-vegas-arrangement-v4"}
         else "vegas-contact-observation-v1",
         timeframe=analysis.series.timeframe,
         event_time_ms=analysis.event_time_ms,

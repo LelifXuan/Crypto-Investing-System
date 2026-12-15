@@ -31,7 +31,10 @@ class ResearchSeedDiagnostics(ResearchModel):
 
 class ResearchTrendSystems(ResearchModel):
     formula_version: Literal[
-        "ema-vegas-confirmation-v1", "ema-vegas-confirmation-v2", "ema-vegas-arrangement-v3"
+        "ema-vegas-confirmation-v1",
+        "ema-vegas-confirmation-v2",
+        "ema-vegas-arrangement-v3",
+        "ema-vegas-arrangement-v4",
     ] = "ema-vegas-confirmation-v2"
     ema_periods: tuple[int, int, int] = (30, 60, 90)
     vegas_reference_period: Literal[12] | None = 12
@@ -39,14 +42,14 @@ class ResearchTrendSystems(ResearchModel):
     vegas_direction: Direction
     combined_direction: Direction
     ema_maturity: Maturity = Field(
-        description="v3: period sufficiency; v1/v2: original seed policy"
+        description="v3/v4: period sufficiency; v1/v2: original seed policy"
     )
     vegas_maturity: Maturity = Field(
-        description="v3: period sufficiency; v1/v2: original seed policy"
+        description="v3/v4: period sufficiency; v1/v2: original seed policy"
     )
     confirmed: bool = Field(
         description=(
-            "v3: both arrays ordered with complete periods and contiguous history; "
+            "v3/v4: both arrays ordered with complete periods and contiguous history; "
             "no entry permission"
         )
     )
@@ -55,21 +58,24 @@ class ResearchTrendSystems(ResearchModel):
     slow_lower: Decimal | None = None
     slow_upper: Decimal | None = None
     confirmation_basis: Literal["period_complete_arrangement"] | None = None
+    price_vs_ema6: Literal["above", "below", "at", "unavailable"] = "unavailable"
     price_vs_ema30: Literal["above", "below", "at", "unavailable"] = "unavailable"
     seed_diagnostics: ResearchSeedDiagnostics | None = None
     history_contiguous: bool | None = None
 
     @model_validator(mode="after")
     def arrangement_contract(self):
-        if self.formula_version != "ema-vegas-arrangement-v3":
+        if self.formula_version not in ("ema-vegas-arrangement-v3", "ema-vegas-arrangement-v4"):
             return self
+        version = self.formula_version.rsplit("-", 1)[-1]
         if (
-            self.confirmation_basis != "period_complete_arrangement"
+            self.ema_periods != ((6, 24, 52) if version == "v4" else (30, 60, 90))
+            or self.confirmation_basis != "period_complete_arrangement"
             or self.seed_diagnostics is None
             or self.history_contiguous is None
             or "warming" in (self.ema_maturity, self.vegas_maturity)
         ):
-            raise ValueError("research_arrangement_v3_basis_invalid")
+            raise ValueError(f"research_arrangement_{version}_basis_invalid")
         combined = (
             "unavailable"
             if "unavailable" in (self.ema_direction, self.vegas_direction)
@@ -85,7 +91,7 @@ class ResearchTrendSystems(ResearchModel):
             and self.history_contiguous
         )
         if self.combined_direction != combined or self.confirmed != confirmed:
-            raise ValueError("research_arrangement_v3_direction_invalid")
+            raise ValueError(f"research_arrangement_{version}_direction_invalid")
         return self
 
 

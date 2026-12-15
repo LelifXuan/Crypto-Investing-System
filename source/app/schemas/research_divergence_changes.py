@@ -21,6 +21,7 @@ class DivergenceComparisonFrame(ResearchModel):
         "research-divergence-comparison-frame-v1"
     )
     as_of: datetime
+    price_formula_version: Literal["crypto-price-v2", "crypto-price-v3"] = "crypto-price-v2"
     frame: ResearchDivergenceFrame
     last_close: MomentumDecimal = Field(gt=0)
     samples: tuple[DivergencePriceSample, ...] = Field(min_length=1, max_length=5000)

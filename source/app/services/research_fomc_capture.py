@@ -8,7 +8,7 @@ from app.services.research_fomc_reading import fomc_reading
 from app.services.research_macro_capture import _frame_ids, _view_ids
 from app.services.research_macro_reading import at
 
-VERSION = "research-reading-v27"
+VERSIONS = {"research-reading-v27", "research-reading-v28"}
 
 
 def _need(value, code):
@@ -17,7 +17,7 @@ def _need(value, code):
 
 
 def fomc_state(request):
-    _need(request.output.get("version") == VERSION, "version_invalid")
+    _need(request.output.get("version") in VERSIONS, "version_invalid")
     state = expand_reading_inputs(request.inputs)
     # The entire new optional family may be absent in plain v27 inputs. That
     # means unavailable, exactly as the frozen JS reader represents absence.
@@ -30,7 +30,7 @@ def fomc_state(request):
 
 
 def fomc_dependencies(request):
-    if request.output.get("version") != VERSION:
+    if request.output.get("version") not in VERSIONS:
         return dict(facts=(), prices=())
     raw = fomc_state(request)["fomcContext"]
     if raw is None:
@@ -47,7 +47,7 @@ def fomc_dependencies(request):
 
 
 def prior_request(request):
-    if request.output.get("version") != VERSION:
+    if request.output.get("version") not in VERSIONS:
         return request
     state = fomc_state(request)
     state = {

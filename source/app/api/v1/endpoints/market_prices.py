@@ -4,9 +4,10 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timezone
+from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import CurrentUser, get_db_session, get_db_writer_session, require_roles
@@ -20,6 +21,7 @@ from app.core.timeframes import (
 )
 from app.db.models.market import MarketCandle, MarkPrice
 from app.integrations.gateio import GateIOPublicClient
+from app.integrations.okx_research import ResearchSourceError
 from app.repositories.event_repository import EventRepository
 from app.repositories.market_repository import MarketRepository
 from app.schemas.market import (
@@ -29,10 +31,12 @@ from app.schemas.market import (
     CandleCreate,
     CandleQueryResponse,
     CandleRead,
+    MarketQuoteRead,
     MarkPriceCreate,
     MarkPriceRead,
 )
 from app.services.market import MarketService
+from app.services.spot_quote import SpotQuoteService
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +63,7 @@ _LIVE_CANDLE_RESPONSES = {
             },
         }
     },
+    400: {"description": "Invalid venue mapping or unsupported price kind for this instrument"},
     503: {"description": "Live data unavailable and no valid retained candles exist"},
 }
 
@@ -71,6 +76,16 @@ def _candle_identity(candle: MarketCandle) -> tuple:
 
 def _candle_values(candle: MarketCandle) -> tuple:
     return candle.open, candle.high, candle.low, candle.close, candle.volume
+
+
+async def _archived_candles(repository, instrument_id, timeframe, limit, price_kind, **bounds):
+    instrument = await repository.get_instrument(instrument_id)
+    if instrument and instrument.venue.lower() == "okx":
+        reference = MarketService.resolve_candle_reference(instrument, price_kind)
+        bounds.update(source=reference.source, verified_only=True)
+        if timeframe == "1d":
+            bounds["open_hour_utc"] = 16
+    return await repository.list_candles_filtered(instrument_id, timeframe, limit=limit, **bounds)
 
 
 async def _live_candles(
@@ -88,16 +103,20 @@ async def _live_candles(
     repository = MarketRepository(session)
     service = MarketService(repository)
     instrument = await service._require_instrument(instrument_id)
-    reference = service.resolve_gate_reference(instrument)
-    source = f"gateio:{reference.product_type}.candlesticks"
-    if price_kind != "last":
-        source += f":{price_kind}"
+    reference = service.resolve_candle_reference(instrument, price_kind)
+    source = reference.source
     bounds = {
         "from_ts": datetime.fromtimestamp(from_ts, tz=UTC) if from_ts is not None else None,
         "to_ts": datetime.fromtimestamp(to_ts, tz=UTC) if to_ts is not None else None,
     }
+    is_okx = reference.product_type == "okx:spot"
+    if is_okx and timeframe == "1d":
+        bounds["open_hour_utc"] = 16
+    # A legacy OKX forming row must not displace the oldest closed
+    # identity from the pre-fetch concurrency check.
+    baseline_limit = limit + 1 if is_okx else limit
     previous = await repository.list_candles_filtered(
-        instrument_id, timeframe, limit=limit, source=source, **bounds
+        instrument_id, timeframe, limit=baseline_limit, source=source, **bounds
     )
     prior = {_candle_identity(candle): _candle_values(candle) for candle in previous}
     try:
@@ -120,7 +139,7 @@ async def _live_candles(
             for candle in fetched
         ):
             raise ValueError("provider returned candles outside the requested source")
-    except (httpx.HTTPError, OSError, TimeoutError, ValueError) as error:
+    except (httpx.HTTPError, OSError, TimeoutError, ValueError, ResearchSourceError) as error:
         logger.warning(
             "live_candles_provider_failed instrument=%s timeframe=%s reason=%s",
             instrument_id,
@@ -128,6 +147,10 @@ async def _live_candles(
             type(error).__name__,
             exc_info=True,
         )
+        if is_okx:
+            previous = await repository.list_candles_filtered(
+                instrument_id, timeframe, limit=limit, source=source, verified_only=True, **bounds
+            )
         if not previous:
             raise HTTPException(
                 status_code=503, detail="live_candles_provider_unavailable"
@@ -145,7 +168,15 @@ async def _live_candles(
         current_instrument = await MarketService(write_repository)._require_instrument(
             instrument_id
         )
-        if MarketService.resolve_gate_reference(current_instrument) != reference:
+        try:
+            current_reference = MarketService.resolve_candle_reference(
+                current_instrument, price_kind
+            )
+        except HTTPException as error:
+            raise HTTPException(
+                status_code=503, detail="live_candles_instrument_mapping_changed"
+            ) from error
+        if current_reference != reference:
             raise HTTPException(status_code=503, detail="live_candles_instrument_mapping_changed")
         keys = list(dict.fromkeys(_candle_identity(candle) for candle in fetched))
         current = {}
@@ -156,7 +187,7 @@ async def _live_candles(
                 current[_candle_identity(candle)] = _candle_values(candle)
         if any(prior.get(key) != current.get(key) for key in keys):
             retained = await write_repository.list_candles_filtered(
-                instrument_id, timeframe, limit=limit, source=source, **bounds
+                instrument_id, timeframe, limit=limit, source=source, verified_only=is_okx, **bounds
             )
             logger.info(
                 "live_candles_concurrent_update instrument=%s timeframe=%s",
@@ -286,6 +317,9 @@ async def get_latest_mark(
     # persist_live：true 落库，false 只进 WS 缓存），下次读取/自动刷新拿到新价。
     repo = MarketRepository(session)
     service = MarketService(repo, EventRepository(session))
+    instrument = await repo.get_instrument(instrument_id)
+    if instrument is not None and instrument.venue.lower() == "okx":
+        return None
     if prefer_live:
         mark = await service.get_lkg_mark(instrument_id)
         if mark is None or not is_mark_fresh({"ts_event": mark.ts_event}):
@@ -302,6 +336,47 @@ async def get_latest_mark(
     if mark is not None and mark.mark_id is None and not persist_live:
         mark.mark_id = 0
     return mark
+
+
+async def get_spot_quotes(request: Request) -> SpotQuoteService:
+    return request.app.state.spot_quotes
+
+
+@router.get("/quotes/latest", response_model=MarketQuoteRead)
+async def get_latest_quote(
+    instrument_id: str = Query(...),
+    prefer_live: bool = Query(default=True),
+    session: AsyncSession = Depends(get_db_session),
+    user: CurrentUser = Depends(require_roles("admin", "trader", "analyst", "viewer")),
+    *,
+    quotes: Annotated[SpotQuoteService, Depends(get_spot_quotes)],
+    wait_ms: Annotated[
+        int, Query(ge=0, le=3000, description="Wait only for an already running OKX spot refresh.")
+    ] = 0,
+) -> MarketQuoteRead:
+    """Read a display quote. Set prefer_live=false on follow-ups to avoid starting new work."""
+    # Wait before looking up the instrument so the catalog read does not
+    # hold a database connection while waiting for a public price.
+    if wait_ms:
+        await quotes.wait_for_spot_quote(instrument_id, wait_ms)
+    instrument = await MarketRepository(session).get_instrument(instrument_id)
+    if instrument is None:
+        raise HTTPException(404, "instrument_not_found")
+    if instrument.venue.lower() == "okx":
+        return quotes.read_spot_quote(instrument, refresh=prefer_live)
+    mark = await get_latest_mark(instrument_id, prefer_live, False, session, user)
+    return MarketQuoteRead(
+        instrument_id=instrument_id,
+        price_kind="mark",
+        state=("fresh" if is_mark_fresh({"ts_event": mark.ts_event}) else "stale")
+        if mark
+        else "updating"
+        if prefer_live
+        else "unavailable",
+        price=mark.mark_price if mark else None,
+        source=mark.source if mark else None,
+        ts_event=mark.ts_event if mark else None,
+    )
 
 
 @router.post("/candles", response_model=CandleRead)
@@ -329,7 +404,7 @@ async def list_candles(
     provider_timeframe = normalize_timeframe_for_provider(timeframe)
     cache_timeframe = normalize_timeframe_for_cache(timeframe)
     normalized_limit = bucket_limit(limit)
-    if prefer_live and settings.market_data_provider.lower() == "gateio":
+    if prefer_live and settings.market_data_provider.lower() in {"gateio", "okx"}:
         return await _live_candles(
             response=response,
             session=session,
@@ -338,10 +413,8 @@ async def list_candles(
             limit=normalized_limit,
             price_kind=price_kind,
         )
-    return await repo.list_candles(
-        instrument_id=instrument_id,
-        timeframe=cache_timeframe,
-        limit=normalized_limit,
+    return await _archived_candles(
+        repo, instrument_id, cache_timeframe, normalized_limit, price_kind
     )
 
 
@@ -435,7 +508,7 @@ async def query_marketdata_candles(
     provider_timeframe = normalize_timeframe_for_provider(timeframe)
     cache_timeframe = normalize_timeframe_for_cache(timeframe)
     normalized_limit = bucket_limit(limit)
-    if prefer_live and settings.market_data_provider.lower() == "gateio":
+    if prefer_live and settings.market_data_provider.lower() in {"gateio", "okx"}:
         candles = await _live_candles(
             response=response,
             session=session,
@@ -447,12 +520,14 @@ async def query_marketdata_candles(
             to_ts=to_ts,
         )
     else:
-        candles = await repo.list_candles_filtered(
+        candles = await _archived_candles(
+            repo,
             instrument_id=instrument_id,
             timeframe=cache_timeframe,
             limit=normalized_limit,
-            from_ts=datetime.fromtimestamp(from_ts, tz=timezone.utc) if from_ts else None,
-            to_ts=datetime.fromtimestamp(to_ts, tz=timezone.utc) if to_ts else None,
+            price_kind=price_kind,
+            from_ts=datetime.fromtimestamp(from_ts, tz=UTC) if from_ts is not None else None,
+            to_ts=datetime.fromtimestamp(to_ts, tz=UTC) if to_ts is not None else None,
         )
     return CandleQueryResponse(
         instrument_id=instrument_id,
