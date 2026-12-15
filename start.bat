@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 
 echo ============================================================
-echo   Crypto Research Terminal  V3.0
+echo   Crypto Research Terminal  V3.1
 echo ============================================================
 
 rem --- check code directory ---

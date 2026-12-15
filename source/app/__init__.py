@@ -3,4 +3,4 @@
 # Single source of truth for the application version.
 # config.py and paths.py import from here; pyproject.toml must match
 # (enforced by tests/test_version_consistency.py).
-__version__ = "3.0.0"
+__version__ = "3.1.0"

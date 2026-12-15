@@ -1,6 +1,6 @@
 # Crypto Research Terminal 源码
 
-Current product release: **V3.0**（Python 包 `trading-system-fastapi`，版本 `3.0.0`）。本目录包含 FastAPI 服务、浏览器工作区和后台采集任务。日常使用和 Windows 安装步骤见[项目首页](../README.md)。
+Current product release: **V3.1**（Python 包 `trading-system-fastapi`，版本 `3.1.0`）。本目录包含 FastAPI 服务、浏览器工作区和后台采集任务。日常使用和 Windows 安装步骤见[项目首页](../README.md)。
 
 ## 从哪里读代码
 
@@ -30,12 +30,16 @@ python -m playwright install chromium
 python scripts/run_verification.py --gate all --output "$env:TEMP\cis-verify-$(Get-Date -Format yyyyMMdd-HHmmss)"
 ```
 
+## 三组参考图表
+
+技术指标和形态结构分别共用 [analysis.js](app/static/pages/analysis.js) 与 [structure.js](app/static/pages/structure.js)。[referenceInstruments.js](app/static/pages/referenceInstruments.js) 按组保存标的、周期与历史窗口。主图、[合约订单流](docs/api/order-flow.md)和[原股资金](docs/api/equity-flows.md)各自读取数据。核对标的映射、交易时段和归档口径时请分开检查。
+
 ## 私有便携包
 
-从**仓库根目录**执行下列命令。构建前须备好 Windows 嵌入式 Python 环境和非空的 `source/.env`。最后一条检查离线冷启动。源码版本、包内容校验和实际启动分别核验。
+从**仓库根目录**执行下列命令。ZIP 未加密，内含本机密钥，仅限私下使用。输出名称须未被占用，默认轮换同目录的旧版 `CIS-*.zip`。构建前须备好 Windows 嵌入式 Python 环境和非空的 `source/.env`。第二条核对完整成员、摘要和解压清理。最后一条使用包内解释器与独立空库，检查应用和 API 版本、模块来源、工作区冷启动、日线切换及美股导航。源码版本、包内容校验和实际启动分别核验。
 
 ```powershell
-python source/scripts/build_private_portable.py --output dist/CIS-V3.0-private.zip
-python source/scripts/verify_portable_package.py --archive dist/CIS-V3.0-private.zip --extract
-python source/scripts/verify_portable_runtime.py --archive dist/CIS-V3.0-private.zip --output "$env:TEMP\cis-portable-$(Get-Date -Format yyyyMMdd-HHmmss)" --port 8008
+python source/scripts/build_private_portable.py --output dist/CIS-V3.1-private.zip
+python source/scripts/verify_portable_package.py --archive dist/CIS-V3.1-private.zip --extract
+python source/scripts/verify_portable_runtime.py --archive dist/CIS-V3.1-private.zip --output "$env:TEMP\cis-portable-$(Get-Date -Format yyyyMMdd-HHmmss)" --port 8008
 ```
