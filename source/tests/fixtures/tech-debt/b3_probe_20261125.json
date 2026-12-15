@@ -1,0 +1,27 @@
+{
+  "probed_at": "2026-11-25T08:53:05.807452+00:00",
+  "proxy": "none-configured-direct-only",
+  "sources": {
+    "crypto.theblock.rss": {
+      "status": "success",
+      "entry_url": "https://www.theblock.co/rss.xml",
+      "fetched": 20,
+      "persisted": 20,
+      "latest_source_time": "2026-11-25T07:26:57+00:00"
+    },
+    "crypto.decrypt.feed": {
+      "status": "success",
+      "entry_url": "https://decrypt.co/feed",
+      "fetched": 20,
+      "persisted": 20,
+      "latest_source_time": "2026-11-24T22:36:02+00:00"
+    },
+    "macro.federalreserve.press": {
+      "status": "success",
+      "entry_url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "fetched": 20,
+      "persisted": 20,
+      "latest_source_time": "2026-11-24T19:00:00+00:00"
+    }
+  }
+}

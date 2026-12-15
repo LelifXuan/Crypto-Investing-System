@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.market_candle_refresh import PreparedCandleRefresh
 from app.services.trading_workspace import input_refresh
 from app.services.trading_workspace.price_reference import price_reference
 
@@ -92,7 +93,15 @@ async def test_refresh_acquires_before_writer_and_commits_before_return(monkeypa
     async def prepare(*args):
         assert "writer" not in events
         events.append("fetch")
-        return SimpleNamespace(candles=(row(1),))
+        return PreparedCandleRefresh(
+            instrument_id="btc-usdt-perp",
+            timeframe="1d",
+            limit=240,
+            candles=(SimpleNamespace(**row(1)),),
+            prior={},
+            market_reference=("futures", "BTC_USDT", "usdt"),
+            fetched_after=NOW,
+        )
 
     async def apply(*args):
         assert events[-1] == "writer"

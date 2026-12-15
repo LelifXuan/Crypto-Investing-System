@@ -201,10 +201,16 @@ def test_perf001_warming_shell_with_stage_semantics() -> None:
     assert "期货与永续证据" in BTC_DERIVATIVES
     assert "期权链证据" in BTC_DERIVATIVES
     assert "保护成本" in BTC_DERIVATIVES
-    # 等待必须有界且自动完成，不许只挂无限 spinner
-    assert "首次构建通常需要数秒；完成后自动展示" in BTC_DERIVATIVES
-    # 两条 warming 路径都必须走 warming 壳
-    assert BTC_DERIVATIVES.count("setRoot(renderWarmingShell(") >= 2
+    # The shared loading path clears old charts and bounds polling. A timing
+    # promise in the heading cannot prove either behavior.
+    assert "正在更新 BTC 衍生品" in BTC_DERIVATIVES
+    assert 'role="status" aria-live="polite"' in BTC_DERIVATIVES
+    assert "setRoot(working ? renderWarmingShell()" in BTC_DERIVATIVES
+    assert BTC_DERIVATIVES.count("hideDashboard(true)") >= 2
+    assert "attempt < 80" in BTC_DERIVATIVES
+    assert 'throw new Error("刷新任务等待超时")' in BTC_DERIVATIVES
+    assert BTC_DERIVATIVES.count("await waitForRefreshJob(receipt, controller.signal)") >= 2
+    assert "await renderCurrentDashboard(" in BTC_DERIVATIVES
     hero_only_shell = 'renderHero({ banner: statusBanner("正在读取衍生品快照", "loading") })'
     assert hero_only_shell not in BTC_DERIVATIVES, "hero-only warming shell must not come back"
 

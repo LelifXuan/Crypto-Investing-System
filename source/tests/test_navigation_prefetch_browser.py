@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from test_analysis_workbench import analysis_payload, capture_errors
-from test_workbench_browser_contract import BASE_URL, capture_workbench
+from test_workbench_browser_contract import BASE_URL, _btc_payload, capture_workbench
 
 
 def install_reading_fixture(page, requests):
@@ -15,6 +15,9 @@ def install_reading_fixture(page, requests):
         requests.append((request.method, path))
         if path == "/api/v1/analysis/bundle":
             data = analysis_payload(62)
+        elif path == "/api/v1/btc-derivatives/dashboard":
+            # An empty acknowledgement triggers recovery and never renders a dashboard.
+            data = _btc_payload()
         elif path == "/api/v1/macro/calendar":
             data = []
         elif path == "/api/v1/precompute/hint":

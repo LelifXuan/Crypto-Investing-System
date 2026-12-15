@@ -54,7 +54,7 @@ def test_analysis_adapter_real_fields_stable_ids_and_missing_values():
     script = f"""
       import {{buildAnalysisInspections,CHART_OBJECTS}} from {module!r};
       import assert from 'node:assert/strict';
-      const a={{ema30:[],ema60:[],ema120:[],adxValues:{{}},macdValues:{{}},boll:{{}},
+      const a={{ema6:[],ema24:[],ema120:[],adxValues:{{}},macdValues:{{}},boll:{{}},
         vwapValues:{{}},kdjValues:{{}},rsiValues:[0]}};
       const model={{analysis:a,cards:[{{key:'rsi',title:'RSI',desc:'已有解释'}}],
         bundle:{{status:'ready',snapshot_at:'2026-08-31T00:00:00Z'}},descriptions:{{}}}};
@@ -140,6 +140,7 @@ def test_analysis_cards_are_read_only_and_sidebar_is_absent(width):
         page.goto(f"{BASE_URL}/indicators-page?keep=yes&inspect=analysis:rsi")
         rsi = page.locator('#analysis-signal-cards [data-workbench-id="analysis:rsi"]')
         expect(rsi).to_be_visible()
+        expect(page.locator("#analysis-summary")).to_have_text("趋势偏多，动量偏强。")
         expect(rsi).not_to_have_attribute("role", "button")
         assert page.locator("#analysis-inspector").count() == 0
         assert page.locator(".analysis-regime-objects").count() == 0
@@ -202,7 +203,8 @@ def test_analysis_lkg_cold_failure_and_late_recovery():
         install_fixture(page, state)
         errors = capture_errors(page)
         page.goto(f"{BASE_URL}/indicators-page?inspect=analysis:rsi")
-        expect(page.locator(".analysis-recovery-note")).to_contain_text("保留最近有效")
+        expect(page.locator(".analysis-recovery-note")).to_contain_text("暂不可用")
+        expect(page.locator(".analysis-chart-grid canvas")).to_have_count(0)
         assert "inspect=" not in page.url
         state.update(cold=True, task="running")
         page.reload()
@@ -210,7 +212,7 @@ def test_analysis_lkg_cold_failure_and_late_recovery():
         # a snapshot", not as a fake zero. The context rail that used to carry
         # this message was deleted; the statusbar and the availability flag on
         # #page-root are the surviving contract.
-        expect(page.locator("#analysis-statusbar")).to_contain_text("当前快照准备中")
+        expect(page.locator("#analysis-statusbar")).to_contain_text("正在更新分析")
         expect(page.locator("#page-root")).to_have_attribute(
             "data-analysis-availability", "pending"
         )
@@ -232,6 +234,9 @@ def test_analysis_nine_indicators_form_two_aligned_rows():
         page.goto(f"{BASE_URL}/indicators-page")
         cards = page.locator("#analysis-signal-cards > .signal-card")
         expect(cards).to_have_count(9)
+        # The first reading now paints before the plotting module loads.
+        # Measure settled rows, after each card's staggered translation ends.
+        expect(page.locator("#analysis-signal-cards.is-stagger-revealing")).to_have_count(0)
         geometry = cards.evaluate_all("""cards => cards.map(card => {
           const box = card.getBoundingClientRect();
           const offset = selector => {

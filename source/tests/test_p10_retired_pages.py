@@ -54,6 +54,10 @@ def test_retained_pages_still_have_entries() -> None:
     for page_id in (
         "market-analysis",
         "market-structure",
+        "stock-analysis",
+        "stock-structure",
+        "traditional-analysis",
+        "traditional-structure",
         "btc-derivatives",
         "knowledge-base",
         "market-context",

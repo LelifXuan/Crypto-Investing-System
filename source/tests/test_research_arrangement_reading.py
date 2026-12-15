@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 from test_research_arrangement_v3 import source
-from test_research_price import NOW
+from test_research_price import NOW, candle
 from test_research_reasoning import run
 
 from app.schemas.research import ResearchSeries
@@ -18,7 +18,11 @@ def reading_state(count=1000, reverse=False, pullback=False, version=None):
     views = []
     for tf in ("1d", "4h"):
         series = ResearchSeries(asset="BTC", timeframe=tf)
-        h = source(count, reverse, pullback and tf == "4h")
+        h = source(count, reverse)
+        if pullback and tf == "4h":
+            # Cross the fast line while keeping EMA6/24/52 strictly ordered.
+            price = h.candles[-1].close + (1 if reverse else -1)
+            h = h.model_copy(update={"candles": (*h.candles[:-1], candle(count - 1, price=price))})
         end = int(NOW.timestamp() * 1000) // series.duration_ms * series.duration_ms
         h = h.model_copy(
             update={
@@ -29,7 +33,10 @@ def reading_state(count=1000, reverse=False, pullback=False, version=None):
                 ),
             }
         )
-        analysis = ResearchPriceAnalysis.model_validate(analyze_history(h, now=NOW))
+        formula = "crypto-price-v2" if version == "ema-vegas-confirmation-v2" else "crypto-price-v3"
+        analysis = ResearchPriceAnalysis.model_validate(
+            analyze_history(h, now=NOW, formula_version=formula)
+        )
         views.append(
             {
                 "series": series.model_dump(mode="json"),
@@ -67,7 +74,7 @@ def test_price_countermove_is_explicit_and_does_not_discard_ordered_families(rev
     run(
         reading_state(1000, reverse, pullback=True),
         "assert.equal(r.regime,'aligned_pullback');"
-        "assert.match(r.title,/EMA30/);assert.doesNotMatch(r.title,/纠缠|未成熟|预热/);"
+        "assert.match(r.title,/EMA6/);assert.doesNotMatch(r.title,/纠缠|未成熟|预热/);"
         "assert.match(r.reasons.find(x=>x.id==='price_position').text,/不改写均线排列/);"
         + f"assert.equal(r.scenarios.find(s=>s.side==='{blocked_side}').status,'vegas_filtered');",
     )
@@ -90,7 +97,7 @@ def test_availability_or_inconsistent_projection_cannot_become_current_alignment
         four["status"] = "stale_revalidating"
         expected = "last_known"
     elif failure == "position_mismatch":
-        four["trend_systems"]["price_vs_ema30"] = "above"
+        four["trend_systems"]["price_vs_ema6"] = "above"
         expected = "data_quality"
     else:
         four["snapshot"]["analysis"]["gaps"] = [{"from": 1, "to": 2}]

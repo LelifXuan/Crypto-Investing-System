@@ -4,6 +4,7 @@ Browser plugin not available; repository Playwright on an owned isolated backend
 """
 
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from test_workbench_browser_contract import BASE_URL, _btc_payload, _json
 
 
 @pytest.mark.parametrize("width,height", [(2560, 1440), (2560, 1600), (390, 844)])
-def test_derivatives_keeps_context_without_metric_drawers(width, height):
+def test_derivatives_keeps_context_without_metric_drawers(width, height, tmp_path):
     payload = _btc_payload()
     payload["options"]["charts"]["options_risk_premium_history"] = {
         "status": "ok",
@@ -110,10 +111,21 @@ def test_derivatives_keeps_context_without_metric_drawers(width, height):
         assert "Funding 与 OI 未形成单边共振" in page.locator(".btc-evidence-grid").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
         page.evaluate("scrollTo(0,0)")
-        destination = Path(os.environ["WORKBENCH_SCREENSHOT_DIR"])
+        # 正式 runner 会设置 WORKBENCH_SCREENSHOT_DIR；直接 pytest 时退回 tmp_path，
+        # 不因缺少 runner 环境变量而失败（同 test_automatic_updates_browser 的模式）。
+        destination = Path(os.getenv("WORKBENCH_SCREENSHOT_DIR", str(tmp_path)))
         destination.mkdir(parents=True, exist_ok=True)
-        page.screenshot(
-            path=str(destination / f"derivatives-no-inspector-{width}x{height}.png"), full_page=True
-        )
+        # 同 capture()：返回字节后主线程写盘；对同名文件快速重写的偶发
+        # OSError EINVAL（AV/过滤驱动类瞬时错误）做有界重试。
+        png = page.screenshot(full_page=True)
+        target = destination / f"derivatives-no-inspector-{width}x{height}.png"
+        for attempt in range(5):
+            try:
+                target.write_bytes(png)
+                break
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.005 * (2**attempt))
         assert not problems
         browser.close()

@@ -16,10 +16,15 @@ from app.services import analysis_bundle, computed_dataset_cache
 from app.services.analysis_bundle import AnalysisBundleService
 from app.services.analysis_reference_contract import AnalysisInputUnavailable
 from app.services.closed_candles import (
+    CORE_EMA_PROFILE_VERSION,
+    LEGACY_CORE_EMA_PROFILE,
     REFERENCE_INPUT_CONTRACT,
     candle_close_at,
+    decimal_text,
     input_hash,
+    output_hash,
     select_closed_window,
+    series_hash,
 )
 from app.services.market_data_bundle import MarketDataBundleService
 
@@ -160,9 +165,9 @@ async def test_single_acquisition_same_closed_window_exact_series_and_current_fr
         )
     with localcontext() as context:
         context.prec = 28
-        expected = ema_series([c.close for c in rows[:-1]], 90).series[-1]
-    assert Decimal(result.core_indicator_series["ema_90"][-1]) == expected
-    assert Decimal(str(float(result.core_indicator_series["ema_90"][-1]))) != expected
+        expected = ema_series([c.close for c in rows[:-1]], 52).series[-1]
+    assert Decimal(result.core_indicator_series["ema_52"][-1]) == expected
+    assert Decimal(str(float(result.core_indicator_series["ema_52"][-1]))) != expected
     assert result.final_decision == result.contract_snapshot == {} and result.mark is None
 
 
@@ -309,7 +314,7 @@ async def test_corrupt_current_snapshot_is_not_reinterpreted_as_legacy_lkg(
         cached = await repo.get_page_snapshot_cache(key)
         payload = deepcopy(cached.payload_json)
         if corruption == "price":
-            payload["core_indicator_series"]["ema_90"][-1] = "0"
+            payload["core_indicator_series"]["ema_52"][-1] = "0"
         elif corruption == "length":
             payload["secondary_indicator_series"]["adx_14"].pop()
         elif corruption == "hash":
@@ -321,14 +326,14 @@ async def test_corrupt_current_snapshot_is_not_reinterpreted_as_legacy_lkg(
         elif corruption == "publication":
             payload["publication_id"] = "missing:analysis"
         elif corruption == "nan":
-            payload["core_indicator_series"]["ema_90"][-1] = "NaN"
+            payload["core_indicator_series"]["ema_52"][-1] = "NaN"
         elif corruption == "missing_metadata":
             payload.pop("_closed_input")
         elif corruption == "empty_metadata":
             payload["_closed_input"] = {}
         else:
-            payload["core_indicator_series"]["ema_90"][-1] = float(
-                payload["core_indicator_series"]["ema_90"][-1]
+            payload["core_indicator_series"]["ema_52"][-1] = float(
+                payload["core_indicator_series"]["ema_52"][-1]
             )
         cached.payload_json = payload
     async with evidence_db.session() as session:
@@ -343,6 +348,46 @@ async def test_corrupt_current_snapshot_is_not_reinterpreted_as_legacy_lkg(
         )
         assert result.decision_state == "pending" and result.mode is None
         assert not session.new and not session.dirty
+
+
+async def test_prior_ema_profile_stays_identifiable_until_same_window_republished(
+    evidence_db, monkeypatch
+):
+    from app.services.analysis_bundle import limit_for_view_window
+    from app.services.page_snapshot_cache import analysis_cache_key
+
+    rows = bars()
+    first, _ = await publish(evidence_db, monkeypatch, rows)
+    key = analysis_cache_key(IID, "4h", limit_for_view_window("4h"))
+    async with evidence_db.writer_session() as session:
+        cached = await MarketRepository(session).get_page_snapshot_cache(key)
+        payload = deepcopy(cached.payload_json)
+        core = payload["core_indicator_series"]
+        core.pop("_ema_profile_version")
+        for period in (6, 24, 52):
+            core.pop(f"ema_{period}")
+        for period in (30, 60, 90):
+            values = ema_series([row.close for row in rows], period).series
+            core[f"ema_{period}"] = [decimal_text(v) if v is not None else None for v in values]
+        core["_values_hash"] = series_hash(core)
+        payload["_series_hash"] = output_hash(core, payload["secondary_indicator_series"])
+        cached.payload_json = payload
+
+    async with evidence_db.session() as session:
+        service = AnalysisBundleService(repo_for_window(MarketRepository(session), rows))
+        old = await service.get_bundle(IID, "4h")
+        assert old.ema_profile_version == LEGACY_CORE_EMA_PROFILE
+        assert old.publication_id == first.publication_id and old.candles == rows
+        assert old.cache_state == "stale" and old.decision_state == "pending"
+        assert old.core_indicator_series == core and "ema_6" not in old.core_indicator_series
+        assert not session.new and not session.dirty
+
+    fresh, _ = await publish(evidence_db, monkeypatch, rows)
+    assert fresh.ema_profile_version == CORE_EMA_PROFILE_VERSION
+    assert fresh.publication_id != old.publication_id
+    assert fresh.cache_state == "fresh" and fresh.decision_state == "ready"
+    assert fresh.input_metadata["input_hash"] == old.input_metadata["input_hash"]
+    assert "ema_6" in fresh.core_indicator_series and "ema_30" not in fresh.core_indicator_series
 
 
 async def test_empty_refresh_endpoint_has_explicit_503_without_erasing_the_snapshot(
@@ -396,14 +441,14 @@ async def test_mutated_dataset_checksum_forces_rebuild_with_exact_text():
     }
     expected = await service.get_or_build_indicator_series(**kwargs)
     cached = deepcopy(repo.upsert_computed_dataset_cache.call_args.kwargs["payload_json"])
-    cached["ema_90"][-1] = 0.0
+    cached["ema_52"][-1] = 0.0
     repo.get_computed_dataset_cache.return_value = SimpleNamespace(
         payload_json=cached, cache_state="fresh"
     )
     computed_dataset_cache._INDICATOR_SERIES_CACHE.clear()
     rebuilt = await service.get_or_build_indicator_series(**kwargs)
     assert repo.upsert_computed_dataset_cache.await_count == 2
-    assert rebuilt["ema_90"] == expected["ema_90"] and isinstance(rebuilt["ema_90"][-1], str)
+    assert rebuilt["ema_52"] == expected["ema_52"] and isinstance(rebuilt["ema_52"][-1], str)
 
 
 async def test_independent_context_retains_original_clock_without_recomputing(
@@ -610,6 +655,65 @@ async def test_reference_computation_leaves_event_loop_but_database_write_stays_
     )
     assert computed and repo.upsert_computed_dataset_cache.await_count == 1
     assert isinstance(
-        result["ema_90" if group == "core" else "bbands_width"][-1],
+        result["ema_52" if group == "core" else "bbands_width"][-1],
         str if exact or group == "core" else float,
     )
+
+
+@pytest.mark.parametrize(
+    "tf,other,lengths", [("1h", "long", (720, 1000)), ("4h", "short", (480, 300))]
+)
+async def test_overlapping_provider_buckets_keep_distinct_chart_publications(
+    evidence_db, monkeypatch, tf, other, lengths
+):
+    from app.services.analysis_bundle import analysis_publication_key
+    from app.services.page_snapshot_cache import analysis_cache_key
+
+    rows = bars(max(lengths))
+    if tf == "1h":
+        rows = [
+            c.model_copy(
+                update={
+                    "timeframe": tf,
+                    "ts_open": AS_OF.replace(minute=0) - timedelta(hours=len(rows) - i),
+                }
+            )
+            for i, c in enumerate(rows)
+        ]
+    default_key = analysis_cache_key(IID, tf, lengths[0])
+    other_key = analysis_publication_key(IID, tf, lengths[1])
+    assert default_key == analysis_cache_key(IID, tf, lengths[1])
+    assert default_key != other_key
+    monkeypatch.setattr(
+        MarketDataBundleService, "get_bundle", AsyncMock(return_value={"candles": rows})
+    )
+    async with evidence_db.writer_session() as session:
+        repo = repo_for_window(MarketRepository(session), rows)
+        service = AnalysisBundleService(repo)
+        first = await service.refresh_bundle(IID, tf, other, sync_inputs=False)
+        assert not await repo.get_page_snapshot_cache(default_key)
+        # Simulate the old single-key archive. The labelled publication
+        # remains readable only for its own window and is not rewritten.
+        cached = await repo.get_page_snapshot_cache(other_key)
+        cached.cache_key = default_key
+        await session.flush()
+        legacy = await service.get_bundle(IID, tf, other)
+        assert legacy.publication_id == first.publication_id
+        cold = await service.get_bundle(IID, tf)
+        assert not cold.publication_id and cold.cache_state == "missing"
+        assert cold.candles == rows[-lengths[0] :]
+        restored = await service.refresh_bundle(IID, tf, other, sync_inputs=False)
+        default = await service.refresh_bundle(IID, tf, sync_inputs=False)
+        assert restored.publication_id != default.publication_id
+    async with evidence_db.session() as session:
+        service = AnalysisBundleService(repo_for_window(MarketRepository(session), rows))
+        for view, size, expected in (
+            ("default", lengths[0], default),
+            (other, lengths[1], restored),
+        ):
+            bundle = await service.get_bundle(IID, tf, view)
+            assert bundle.publication_id == expected.publication_id
+            assert bundle.input_metadata["requested_bars"] == size
+            assert bundle.candles == rows[-size:]
+            assert len(bundle.core_indicator_series["ema_52"]) == size
+            assert bundle.core_indicator_series == expected.core_indicator_series

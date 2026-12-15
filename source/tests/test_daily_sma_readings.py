@@ -4,7 +4,7 @@
 
 合同（CONTRACTS「当前统一边界」）要求周/日引用**日线 SMA50/200**，4h EMA 参数
 身份另存。但核心指标序列只有 EMA 族（ema_12/20/30/50/60/90/120/200），BTC 日线
-页面因此只能显示 EMA30/60——合同要求的两条均线在页面上完全不可见。
+页面因此只能显示 EMA6/24——合同要求的两条均线在页面上完全不可见。
 
 ## 修复
 
@@ -39,7 +39,7 @@ def test_core_series_include_sma_50_and_200():
 
 def test_sma_does_not_replace_ema():
     """SMA 与 EMA 并存：合同只要求周/日引用 SMA，没有废除 EMA 身份。"""
-    assert '"ema_30"' in CACHE and '"sma_50"' in CACHE
+    assert '"ema_6"' in CACHE and '"sma_50"' in CACHE
     assert '"ema_200"' in CACHE and '"sma_200"' in CACHE
 
 
@@ -85,7 +85,7 @@ def test_trend_card_reports_sma_and_its_warmup_state():
 def test_trend_chart_draws_sma_lines_only_for_daily():
     """趋势图要能核对 SMA 读数；非日线身份不画（宁可少一条，也不给假均线）。"""
     trend = ANALYSIS.split("trend: { series: [", 1)[1].split("] }", 1)[0]
-    assert 'line("EMA30"' in trend
+    assert 'line("EMA6"' in trend
     assert 'line("SMA50"' in trend
     assert 'line("SMA200"' in trend
     assert 'a.smaBasis === "daily"' in trend

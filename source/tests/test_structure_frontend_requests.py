@@ -26,10 +26,10 @@ def test_structure_page_local_filters_only_rerender() -> None:
     assert source.count("renderFromBundle(state.bundle);") >= 3
 
 
-def test_structure_page_displays_evidence_before_tracking_background_analysis() -> None:
+def test_structure_page_checks_verified_publication_before_tracking_background_analysis() -> None:
     source = STRUCTURE_PAGE.read_text(encoding="utf-8")
     flow = source[source.index("function loadData({ forceRefresh") :]
-    assert flow.index("display(bundle);") < flow.index("await waitForPrecomputeTask(")
+    assert flow.index("!display(bundle);") < flow.index("waitForPrecomputeTask(key,")
     assert "refresh_task_key" in flow
     assert 'candidates: ["structure"]' in flow
     assert "api.refreshStructure(" not in source
@@ -38,11 +38,12 @@ def test_structure_page_displays_evidence_before_tracking_background_analysis() 
     assert "signal: signal" in flow
 
 
-def test_structure_page_automatic_read_tracks_job_and_keeps_data() -> None:
+def test_structure_page_automatic_read_tracks_job_and_checks_freshness() -> None:
     source = STRUCTURE_PAGE.read_text(encoding="utf-8")
     assert 'id="structure-refresh"' not in source
     assert "mountAutomaticRead" in source
-    assert "force: forceRefresh || background" in source
+    assert "chartWindowReady(bundle, timeframe)" in source
     assert "waitForPrecomputeTask" in source
-    assert "bundles.has(requestKey)" in source
+    assert "bundles.has(requestKey)" not in source
+    assert "rejectedVersion" in source
     assert "setTimeout(r, 3000)" not in source

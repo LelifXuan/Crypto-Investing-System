@@ -3,10 +3,43 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from app.core.db import Base
-from scripts.create_verification_db import create_verification_database
+from app.db.models.instrument import Instrument
+from app.services.trading_workspace.profiles import map_catalog_instrument
+from scripts.create_verification_db import (
+    create_browser_fixture_database,
+    create_verification_database,
+)
+
+
+@pytest.mark.asyncio
+async def test_empty_browser_fixture_has_a_mappable_btc_identity_and_no_candles(tmp_path):
+    output = tmp_path / "fixture.db"
+    await create_browser_fixture_database(output)
+    with pytest.raises(FileExistsError):
+        await create_browser_fixture_database(output)
+    engine = create_engine(f"sqlite:///{output.as_posix()}")
+    try:
+        with Session(engine) as session:
+            btc = session.get(Instrument, "btc-usdt-perp")
+            assert btc is not None
+            assert (
+                btc.metadata_json["trading_workspace"]["source"] == "browser-verification-fixture"
+            )
+            assert map_catalog_instrument(btc).instrument.instrument_id == "btc-usdt-perp"
+            assert session.get(Instrument, "xaut-usdt") is not None
+            assert (
+                session.connection()
+                .exec_driver_sql("SELECT count(*) FROM market_candles")
+                .scalar_one()
+                == 0
+            )
+    finally:
+        engine.dispose()
 
 
 def _build_source(path: Path) -> None:

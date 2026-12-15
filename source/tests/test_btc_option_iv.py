@@ -28,9 +28,12 @@ from app.services.btc_derivatives.sources.normalizer import (
     normalize_okx_options,
 )
 
+# The November option chain must be observed before its fixed expiry.
+OPTION_SNAPSHOT_AT = datetime(2026, 10, 30, tzinfo=timezone.utc)
+
 
 def quote(provider="deribit", value="2.5"):
-    now = datetime.now(timezone.utc)
+    now = OPTION_SNAPSHOT_AT
     expires = datetime(2026, 11, 27, 8, tzinfo=timezone.utc)
     if provider == "deribit":
         return normalize_deribit_option(
@@ -315,7 +318,7 @@ def test_old_iv_history_cannot_be_promoted_by_new_25d_scope_contract():
 
 
 def cost_dashboard(premium, history=()):
-    now = datetime(2026, 10, 30, tzinfo=timezone.utc)
+    now = OPTION_SNAPSHOT_AT
     rows = []
     # Bracket 60D so a history comparison really has a constant-maturity basis.
     for expiry in ("2026-11-27", "2027-01-29"):

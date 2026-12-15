@@ -36,7 +36,7 @@ async def test_global_policy_and_future_forecast_are_frozen_without_changing_tra
     request, before = await with_macro(publisher, macro)
     _, state = macro
     output = request.output
-    assert output["version"] == "research-reading-v27"
+    assert output["version"] == "research-reading-v28"
     assert any("目标区间为3.75%至4%" in r["text"] for r in output["reasons"])
     assert output["macroTakeaway"] == "—"
     assert output["macroReleases"]["status"] == "unknown"

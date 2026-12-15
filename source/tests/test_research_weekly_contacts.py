@@ -47,7 +47,13 @@ def test_prefix_memo_keeps_each_touch_exact_and_never_crosses_calls(monkeypatch)
     assert len(calls) <= 6 * len(days.candles)
     by_time = {bar.ts_open: bar for bar in history.candles}
     uncached = tuple(
-        module._observation(event, by_time[event.second.open_ms], days.candles, days.series)
+        module._observation(
+            event,
+            by_time[event.second.open_ms],
+            days.candles,
+            days.series,
+            profile=day.analysis.formula_version,
+        )
         for event in frame.events
     )
     assert result.observations == uncached
@@ -58,11 +64,15 @@ def test_prefix_memo_keeps_each_touch_exact_and_never_crosses_calls(monkeypatch)
     assert 0 < len(calls) <= 6 * len(days.candles)
 
 
-def example(*, shift=200, asset="BTC", product="SPOT"):
-    price, history = history_case(shift_days=shift, asset=asset, product=product, touch=True)
+def example(*, shift=200, asset="BTC", product="SPOT", formula="crypto-price-v2"):
+    price, history = history_case(
+        shift_days=shift, asset=asset, product=product, touch=True, formula=formula
+    )
     # The archive starts at Jan 1; only complete days before the 4H close appear.
     count = (price.analysis.event_time_ms - int(START.timestamp() * 1000)) // DAY
-    day, daily_history = projection([67] * count, timeframe="1d", asset=asset, product=product)
+    day, daily_history = projection(
+        [67] * count, timeframe="1d", asset=asset, product=product, formula=formula
+    )
     frame = divergence_frame(price, history)
     as_of = max(price.published_at, day.published_at) + timedelta(seconds=1)
     return frame, price, history, day, daily_history, as_of
@@ -102,6 +112,20 @@ def test_exact_constant_weekly_ema_and_period_maturity(asset, product, shift):
     assert 676 in observation.missing_ema_periods
     assert result == ResearchWeeklyContacts.model_validate(result.model_dump(mode="json"))
     assert result == weekly_contacts(frame, price, history, day, daily_history, as_of=at)
+
+
+def test_current_weekly_contact_prices_use_the_daily_publication_profile():
+    frame, price, history, day, days, at = example(shift=1200, formula="crypto-price-v3")
+    result = weekly_contacts(frame, price, history, day, days, as_of=at)
+    observation = selected(result, frame)
+    assert result.formula_version == "research-weekly-contacts-v2"
+    assert {c.label for c in observation.contacts if c.kind == "ema"} == {
+        "EMA6",
+        "EMA12",
+        "EMA24",
+        "EMA52",
+    }
+    assert all(c.lower == c.upper == 67 for c in observation.contacts if c.kind == "ema")
 
 
 def test_monday_cutoff_excludes_current_and_partial_archive_weeks():

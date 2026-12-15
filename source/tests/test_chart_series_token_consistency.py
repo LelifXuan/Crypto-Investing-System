@@ -139,8 +139,8 @@ def test_charts_js_fallBACK_covers_expected_labels() -> None:
     src = _read(CHARTS_JS)
     expected_labels = (
         "EMA12",
-        "EMA30",
-        "EMA60",
+        "EMA6",
+        "EMA24",
         "EMA120",
         "EMA200",
         "VWAP20",

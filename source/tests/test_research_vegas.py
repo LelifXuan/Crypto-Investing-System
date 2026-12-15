@@ -26,7 +26,9 @@ def observation(
     immature=False,
     timeframe="4h",
 ):
-    analysis = snapshot(history([candle(i) for i in range(700)])).analysis
+    analysis = snapshot(
+        history([candle(i) for i in range(700)]), formula_version="crypto-price-v2"
+    ).analysis
     values = {
         12: reference,
         30: "125",

@@ -13,7 +13,7 @@ from app.schemas.research_price import ResearchPriceAnalysis
 from app.schemas.research_strategy_contract import StrategyLevels
 from app.services.research_diagnostic_engine import DiagnosticEngine
 from app.services.research_diagnostic_features import _ema_points, _original_atr, prefix_features
-from app.services.research_price import analyze_history
+from app.services.research_price import FORMULA_VERSION, analyze_history
 from app.services.research_strategy_levels import _digest
 from app.services.research_strategy_simulation import simulate_strategy
 from app.services.research_technical import trend_systems
@@ -72,6 +72,7 @@ def source(timeframe="4h", *, count=None, missing=(), tail_change_at=None, produ
     return DiagnosticSource(
         snapshot_id="research-price:" + digest,
         history_document=digest,
+        price_formula_version=FORMULA_VERSION,
         published_at=END + timedelta(minutes=1),
         ingested_at=END + timedelta(minutes=2),
         history=history,
@@ -169,6 +170,31 @@ def test_prefix_trend_and_atr_match_original_indicators_without_faking_publicati
     points = prefix_features(sources[history.series.key], 14)
     stamp = prefix.candles[-1].ts_open + history.series.duration_ms
     assert points[stamp].atr == actual.atr_14
+
+
+def test_prefix_uses_the_published_ema_formula_at_a_reversal():
+    original = source(count=760)
+    history = original.history
+    down = list(range(1000, 256, -1))
+    closes = down + [down[-1] + 4 * i for i in range(1, 17)]
+    candles = tuple(
+        bar.model_copy(update=dict(open=price, high=price + 1, low=price - 1, close=price))
+        for bar, price in zip(history.candles, map(Decimal, closes), strict=True)
+    )
+    history = history.model_copy(update={"candles": candles})
+    last = candles[-1].ts_open + history.series.duration_ms
+    points = {}
+    for formula in ("crypto-price-v2", "crypto-price-v3"):
+        root = original.model_copy(update={"history": history, "price_formula_version": formula})
+        point = prefix_features(root, 14)[last]
+        projected = ResearchPriceAnalysis.model_validate(
+            analyze_history(history, now=AT, formula_version=formula)
+        )
+        assert point.alignment == trend_systems(projected).combined_direction
+        points[formula] = point
+    assert points["crypto-price-v2"].alignment == "bearish_alignment"
+    assert points["crypto-price-v3"].alignment == "conflict"
+    assert points["crypto-price-v2"].prefix_hash != points["crypto-price-v3"].prefix_hash
 
 
 def test_public_contracts_reject_diagnostic_identity_and_pit_claim(sources):

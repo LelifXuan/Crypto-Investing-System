@@ -12,9 +12,16 @@ def test_analysis_pending_has_one_status_and_reference_toggle_is_spaced(height):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": height})
-        install_evidence(page, {})
+        state = {}
+        install_evidence(page, state)
         page.goto(f"{BASE_URL}/indicators-page")
-        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(9)
+        cards = page.locator("#analysis-signal-cards > .signal-card")
+        expect(page.locator("#analysis-statusbar")).to_contain_text("正在更新分析")
+        expect(cards).to_have_count(9)
+        expect(cards.locator(".signal-number, .signal-viz, .loading-pulse")).to_have_count(0)
+        pending_titles = cards.locator("strong").all_text_contents()
+        assert len(set(pending_titles)) == 9
+        expect(page.locator(".analysis-chart-grid canvas")).to_have_count(0)
         expect(page.locator("#analysis-statusbar .status-banner")).to_have_count(1)
         expect(page.locator("#analysis-statusbar .status-mode-badge")).to_have_count(0)
         page.get_by_role("button", name="展开配置与参考", exact=True).click()
@@ -31,6 +38,13 @@ def test_analysis_pending_has_one_status_and_reference_toggle_is_spaced(height):
         expect(page.locator("#reference-tools-body")).to_be_hidden()
         page.get_by_role("button", name="展开配置与参考", exact=True).click()
         expect(first_reference).to_be_visible()
+        state.update(task="completed", rsi=74)
+        expect(cards).to_have_count(9)
+        expect(page.locator(".analysis-skeleton-card")).to_have_count(0)
+        assert cards.locator("strong").all_text_contents() == pending_titles
+        expect(page.locator('[data-workbench-id="analysis:rsi"] .signal-value')).to_contain_text(
+            "74"
+        )
         browser.close()
 
 

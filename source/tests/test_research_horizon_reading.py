@@ -46,6 +46,12 @@ for(const v of directions) {
  }
  assert.ok(!('leverage'in h)&&!('positionSize'in h)&&!('permission'in h));
 }
+const migrated=state('up','down','down');
+for(const view of migrated.data.prices)
+  view.trend_systems.formula_version='ema-vegas-arrangement-v4';
+assert.equal(horizonHierarchy(migrated,reading).rows[0].direction,'unknown');
+migrated.observations.weekly_context.formula_version='complete-utc-week-ema-v2';
+assert.equal(horizonHierarchy(migrated,reading).rows[0].direction,'up');
 const a=horizonHierarchy(state('up','down','down'),reading);
 assert.equal(a.title,'长多短空，主多辅空');assert.equal(a.rows[1].role,'countertrend');
 assert.match(a.rows[0].next,/周线.*150.00/);assert.match(a.rows[1].next,/日线.*90.00/);

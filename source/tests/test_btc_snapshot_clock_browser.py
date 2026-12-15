@@ -91,7 +91,7 @@ def test_reassembly_keeps_original_display_clock_and_expanded_details(base_url):
         browser.close()
 
 
-def test_unknown_observation_never_displays_generation_time_or_drops_prices(base_url):
+def test_unknown_observation_hides_unverified_prices_until_recovery(base_url):
     data = reading(False)
     assert data["generated_at"] and data["data_timestamp"] is None
     state = {"payload": data}
@@ -103,14 +103,14 @@ def test_unknown_observation_never_displays_generation_time_or_drops_prices(base
         install(page, state)
         page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded")
         details = page.locator("[data-futures-details]")
+        expect(page.locator("#page-root")).to_contain_text("恢复后将自动显示")
+        expect(page.locator("#page-root")).not_to_contain_text("$80,000")
+        expect(page.locator("canvas")).to_have_count(0)
+        state["next"] = reading()
+        recover(page)
         details.locator("summary").click()
         expect(details.locator('[data-futures-field="mark_price"]')).to_have_text("$80,000")
         snapshot = reveal(page)
-        expect(snapshot.locator("strong")).to_have_text("时间待确认")
-        expect(snapshot).not_to_contain_text("实时")
-        expect(snapshot.locator("small")).to_be_empty()
-        state["next"] = reading()
-        recover(page)
         expect(snapshot.locator("strong")).to_contain_text("UTC")
         expect(snapshot).to_be_visible()
         expect(snapshot.locator("strong")).not_to_contain_text("待确认")

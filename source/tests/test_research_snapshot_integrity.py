@@ -33,8 +33,8 @@ async def published(publisher):
     "path",
     [
         ("close",),
-        ("ema", "30", "value"),
-        ("ema", "30", "seed_weight"),
+        ("ema", "6", "value"),
+        ("ema", "6", "seed_weight"),
         ("atr_14",),
         ("natr_14",),
         ("quote_volume_ratio_20",),
@@ -78,11 +78,11 @@ async def test_imported_ema_profile_is_complete_and_internally_consistent(publis
     body = snapshot.model_dump(mode="json")
     analysis = body["analysis"]
     if corruption == "missing_ema":
-        del analysis["ema"]["30"]
+        del analysis["ema"]["6"]
     elif corruption == "unknown_profile":
         analysis["formula_version"] = "unreviewed-profile"
     elif corruption == "wrong_period":
-        analysis["ema"]["30"]["period"] = 90
+        analysis["ema"]["6"]["period"] = 52
     else:
         analysis["ema"]["676"]["status"] = "ready"
     with pytest.raises(ValidationError):

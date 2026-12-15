@@ -19,12 +19,12 @@ def test_core_ema90_is_decimal_text_not_a_relabelled_ema120():
         for i in range(240)
     ]
     result = ComputedDatasetCacheService(None)._build_indicator_series(rows, "core")
-    assert len(result["ema_90"]) == 240
-    assert isinstance(result["ema_90"][-1], str)
+    assert len(result["ema_52"]) == 240
+    assert isinstance(result["ema_52"][-1], str)
     assert (
-        Decimal(result["ema_90"][-1]) == ema_series([row["close"] for row in rows], 90).series[-1]
+        Decimal(result["ema_52"][-1]) == ema_series([row["close"] for row in rows], 52).series[-1]
     )
-    assert Decimal(result["ema_90"][-1]) != Decimal(result["ema_120"][-1])
+    assert Decimal(result["ema_52"][-1]) != Decimal(result["ema_120"][-1])
 
 
 def test_secondary_indicator_series_uses_canonical_adx_keys() -> None:

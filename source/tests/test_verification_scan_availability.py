@@ -39,13 +39,15 @@ def test_scan_availability_checks_buttons_and_requires_complete_explicit_state(
         )
         # The DOM is settled. Reduce only the missing-control wait, retaining
         # actual selectors, disabled checks and the verifier's exception branch.
+        # 2026-11-25：合成等待 30ms 在负载机上抖动致 verifier 走异常分支；
+        # 提到 300ms 仍远小于生产 5000ms，断言语义不变，只消调度抖动。
         wait = page.wait_for_selector
         monkeypatch.setattr(
             page,
             "wait_for_selector",
-            lambda selector, **kw: wait(selector, **{**kw, "timeout": 30}),
+            lambda selector, **kw: wait(selector, **{**kw, "timeout": 300}),
         )
-        page.set_default_timeout(30)
+        page.set_default_timeout(300)
         valid, reason = verify_ai_strategy_data(page)
         assert valid is (expected_reason is not None), reason
         if expected_reason:
@@ -73,9 +75,9 @@ def test_failed_refresh_can_mix_disabled_published_and_unavailable_cells(monkeyp
         monkeypatch.setattr(
             page,
             "wait_for_selector",
-            lambda selector, **kw: wait(selector, **{**kw, "timeout": 30}),
+            lambda selector, **kw: wait(selector, **{**kw, "timeout": 300}),
         )
-        page.set_default_timeout(30)
+        page.set_default_timeout(300)
         assert verify_ai_strategy_data(page) == (True, "failed-refresh-shell")
         page.locator("#strategy-scan-ranked").evaluate(
             "element => { element.innerHTML = "

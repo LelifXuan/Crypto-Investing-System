@@ -5,6 +5,7 @@ Flow: derivatives cold load -> directional overview -> refresh / filter / SPA
 """
 
 import os
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -52,7 +53,9 @@ def finite_chart(page):
 
 
 def capture(page, name):
-    folder = Path(os.environ.get("WORKBENCH_SCREENSHOT_DIR", "tests/screenshots"))
+    # resolve() 固定为绝对路径：Playwright 在执行器线程里按进程 cwd 解析相对路径，
+    # 长跑中 cwd 失效曾导致 open() EINVAL（2026-11-25 全量基线）。
+    folder = Path(os.environ.get("WORKBENCH_SCREENSHOT_DIR", "tests/screenshots")).resolve()
     folder.mkdir(parents=True, exist_ok=True)
     page.locator("details").evaluate_all("els => els.forEach(el => el.open = true)")
     guide = page.locator(".page-guide-fab")
@@ -68,7 +71,19 @@ def capture(page, name):
     page.evaluate("scrollTo({top:0,behavior:'instant'})")
     page.wait_for_function("scrollY === 0")
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-    page.screenshot(path=str(folder / f"btc-overview-{name}.png"), full_page=True)
+    # 不走 playwright 的 async_writefile；返回字节后由测试进程写盘。本机对
+    # 同名 PNG 的快速连续重写偶发 OSError EINVAL（AV/过滤驱动类瞬时错误，
+    # 与 engineering-guidelines「WinError 5/32/33 重试」同族），有界重试消解。
+    png = page.screenshot(full_page=True)
+    destination = folder / f"btc-overview-{name}.png"
+    for attempt in range(5):
+        try:
+            destination.write_bytes(png)
+            break
+        except OSError:
+            if attempt == 4:
+                raise
+            time.sleep(0.005 * (2**attempt))
 
 
 def test_capture_drains_a_queued_scroll_delta_before_aligning_full_page():
@@ -117,7 +132,6 @@ def test_overview_distinguishes_all_directions_partial_and_stale_without_changin
         for index, (direction, inputs, label) in enumerate(cases):
             state["payload"] = payload_for(**inputs)
             if index == 4:
-                state["payload"]["snapshot_state"] = "stale"
                 state["payload"]["joint_analysis"]["options_direction"] = {
                     "term_states": {"near_term": "DOWNSIDE_PROTECTION"},
                 }
@@ -145,7 +159,8 @@ def test_overview_distinguishes_all_directions_partial_and_stale_without_changin
                 original = deepcopy(data)
             assert data == original
             if index == 4:
-                assert "旧快照" in overview.inner_text() and "Delta 估算" in overview.inner_text()
+                assert "旧快照" not in overview.inner_text()
+                assert "Delta 估算" in overview.inner_text()
                 assert "价仓变化数据不足" in overview.inner_text()
                 assert "证据不全" not in overview.inner_text()
                 assert "空头证据占优" not in overview.inner_text()

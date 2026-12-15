@@ -63,7 +63,7 @@ async def momentum_request(publisher):
 
 async def test_v15_captures_complete_inputs_and_same_rule_scenario_comparison(publisher):
     request, cutoff = await momentum_request(publisher)
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     assert "4H：" in request.output["momentumTakeaway"]
     assert "日线：" in request.output["momentumTakeaway"]
     assert any(r["id"] == "momentum" for r in request.output["reasons"])

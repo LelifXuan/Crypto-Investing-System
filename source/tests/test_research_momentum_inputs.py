@@ -58,7 +58,9 @@ def legacy_output(inputs, rules, folder):
     for name, source in rules.files.items():
         (folder / name).write_bytes(source.encode("utf-8"))
     entry = (
-        "reading_v27.js"
+        "reading_v28.js"
+        if rules.reader_version == "research-reading-v28"
+        else "reading_v27.js"
         if rules.reader_version == "research-reading-v27"
         else "reading_v26.js"
         if rules.reader_version == "research-reading-v26"

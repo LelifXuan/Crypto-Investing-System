@@ -1,4 +1,4 @@
-"""Prices/LKG render while a tracked structure task is still held in progress."""
+"""Only verified complete charts render once the requested snapshot is published."""
 
 from copy import deepcopy
 
@@ -24,7 +24,8 @@ def route_structure_job(page, state):
             state["reads"] = state.get("reads", 0) + 1
             payload = deepcopy(structure_payload())
             if state.get("published"):
-                payload["snapshot"]["snapshot_version"] = "published-new"
+                if not state.get("same"):
+                    payload["snapshot"]["snapshot_version"] = "published-new"
             elif state.get("stale"):
                 payload.update(cache_state="stale", is_stale=True)
             else:
@@ -33,7 +34,17 @@ def route_structure_job(page, state):
                 payload["candles"] = []
             if not state.get("published"):
                 payload["refresh_task_key"] = "structure-held-job"
+            if state.get("changed_candle"):
+                payload["candles"][-1]["close"] = "125.5"
+            if state.get("upper_pending"):
+                payload["higher_timeframe"] = {
+                    "timeframe": "1w",
+                    "status": "pending",
+                    "refresh_task_key": "upper-held",
+                }
             route.fulfill(json=payload)
+        elif "/precompute/tasks/upper-held" in url:
+            state["upper_route"] = route
         elif "/precompute/tasks/structure-held-job" in url:
             state["polls"] = state.get("polls", 0) + 1
             task_status = "completed" if state.get("finished") else "running"
@@ -54,7 +65,7 @@ def route_structure_job(page, state):
 
 
 @pytest.mark.parametrize("outcome", ["success", "error", "no-publication", "leave"])
-def test_structure_prices_render_before_slow_analysis_and_polling_settles(base_url, outcome):
+def test_structure_waits_for_slow_analysis_and_polling_settles(base_url, outcome):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -64,17 +75,14 @@ def test_structure_prices_render_before_slow_analysis_and_polling_settles(base_u
         page.on("pageerror", lambda error: errors.append(str(error)))
         response = page.goto(f"{base_url}/structure-page", wait_until="domcontentloaded")
         assert response.status == 200
-        expect(page.locator(".structure-chart-svg")).to_be_visible(timeout=2000)
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-state", "price-only"
-        )
-        expect(page.locator("#structure-summary-panel")).to_contain_text("价格数据已就绪")
-        expect(page.locator("#structure-summary-panel")).not_to_contain_text("结构分歧")
+        expect(page.locator("#structure-chart-panel .chart-skeleton")).to_be_visible()
+        expect(page.locator(".structure-chart-svg")).to_have_count(0)
+        expect(page.locator("#structure-summary-panel")).to_have_attribute("aria-busy", "true")
+        expect(page.locator("#structure-summary-panel .structure-summary-skeleton")).to_be_visible()
         assert state.get("sync_refreshes", 0) == 0
-        page.wait_for_function(
-            "document.querySelector('#structure-statusbar').textContent.includes('结构分析更新中')"
-        )
-        capture_workbench(page, f"structure-prices-first-{outcome}")
+        with page.expect_request("**/precompute/tasks/structure-held-job*"):
+            page.wait_for_timeout(1250)
+        capture_workbench(page, f"structure-pending-{outcome}")
         if outcome == "leave":
             # P10 退役（ed1f798）：「监控总览」侧栏入口与 .monitoring-summary-surface
             # 均已下线，改为 /context。本用例要验的是"SPA 离开后停止轮询"，与
@@ -91,10 +99,11 @@ def test_structure_prices_render_before_slow_analysis_and_polling_settles(base_u
                     "data-snapshot-version", "published-new"
                 )
             else:
-                expect(page.locator("#structure-statusbar")).to_contain_text(
-                    "verification source unavailable" if outcome == "error" else "本轮未取得新结构"
+                expect(page.locator("#structure-chart-panel")).to_contain_text("暂不可用")
+                expect(page.locator(".structure-chart-svg, .chart-skeleton")).to_have_count(0)
+                expect(page.locator("#structure-summary-panel")).to_have_attribute(
+                    "aria-busy", "false"
                 )
-                expect(page.locator(".structure-chart-svg")).to_be_visible()
         polls = state["polls"]
         page.wait_for_timeout(1300)
         assert state["polls"] == polls, "Polling must stop on completion, failure or SPA exit"
@@ -104,55 +113,87 @@ def test_structure_prices_render_before_slow_analysis_and_polling_settles(base_u
         browser.close()
 
 
-def test_structure_stale_and_manual_refresh_keep_lkg_visible(base_url):
+@pytest.mark.parametrize("outcome", ["failed", "same_version", "new"])
+def test_structure_stale_is_withheld_until_new_publication(base_url, outcome):
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        page = browser.new_page(viewport={"width": 2560, "height": 1440}, reduced_motion="reduce")
         state = {"stale": True}
         route_structure_job(page, state)
         page.goto(f"{base_url}/structure-page", wait_until="domcontentloaded")
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-version", "fixture-v1", timeout=2000
-        )
-        expect(page.locator(".structure-system-merge")).to_have_count(3)
-        # The stale read has already queued its deduplicated task.
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-version", "fixture-v1"
-        )
+        panel = page.locator("#structure-chart-panel")
+        expect(panel).to_have_attribute("data-snapshot-state", "pending")
+        expect(page.locator(".structure-system-merge, .structure-chart-svg")).to_have_count(0)
         expect(page.locator("#page-root")).to_have_attribute(
             "data-structure-fetch-state", "reading"
         )
-        page.wait_for_function(
-            "document.querySelector('#structure-statusbar').textContent.includes('结构分析更新中')"
-        )
+        expect(panel.locator(".chart-skeleton")).to_be_visible()
+        page.wait_for_timeout(500)
         assert not state.get("hints"), "An existing receipt must not start a second job"
         assert state["polls"] >= 1
-        state.update(finished=True, failed=True)
-        expect(page.locator("#page-root")).to_have_attribute("data-structure-fetch-state", "idle")
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-version", "fixture-v1"
+        state.update(
+            finished=True,
+            published=True,
+            failed=outcome == "failed",
+            same=outcome == "same_version",
         )
-        expect(page.locator(".structure-system-merge")).to_have_count(3)
+        expect(page.locator("#page-root")).to_have_attribute("data-structure-fetch-state", "idle")
+        expect(panel.locator(".chart-skeleton")).to_have_count(0)
+        if outcome == "new":
+            expect(panel).to_have_attribute("data-snapshot-version", "published-new")
+            expect(page.locator(".structure-system-merge")).to_have_count(3)
+        else:
+            expect(panel).to_have_attribute("data-snapshot-state", "unavailable")
+            expect(page.locator(".structure-system-merge, .structure-chart-svg")).to_have_count(0)
         assert state.get("sync_refreshes", 0) == 0
-        capture_workbench(page, "structure-stale-refresh-failure-keeps-lkg")
+        capture_workbench(page, "structure-stale-refresh-" + outcome)
         browser.close()
 
 
-def test_structure_new_prices_appear_before_task_publishes_structure(base_url):
+@pytest.mark.parametrize("changed_candle", [False, True])
+def test_current_structure_is_painted_before_slow_higher_period(base_url, changed_candle):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
-        state = {"empty": True}
+        state = {"upper_pending": True}
         route_structure_job(page, state)
-        page.goto(f"{base_url}/structure-page", wait_until="domcontentloaded")
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-state", "missing"
+        held = []
+        page.route(
+            "**/precompute/tasks/structure-held-job?wait_ms=1000", lambda route: held.append(route)
         )
-        state["prices_ready"] = True
-        expect(page.locator(".structure-chart-svg")).to_be_visible(timeout=5000)
-        expect(page.locator("#structure-chart-panel")).to_have_attribute(
-            "data-snapshot-state", "price-only"
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        assert page.goto(f"{base_url}/structure-page").status == 200
+        expect(page.locator(".chart-skeleton")).to_be_visible()
+        page.wait_for_timeout(500)
+        assert len(held) == 1 and state["upper_route"]
+        state["published"] = True
+        held.pop().fulfill(json={"status": "completed"})
+        panel = page.locator("#structure-chart-panel")
+        expect(panel).to_have_attribute("data-snapshot-version", "published-new")
+        expect(page.locator("#page-root")).to_have_attribute(
+            "data-structure-fetch-state", "reading"
         )
-        assert not state.get("published")
-        capture_workbench(page, "structure-delayed-prices-before-analysis")
+        assert state["reads"] == 2
+        chart = panel.locator(".structure-chart-svg")
+        expect(chart).to_be_visible()
+        control = panel.locator('[data-structure-price-mode="line"]')
+        control.focus()
+        chart.evaluate("svg => { window.firstStructureChart = svg; }")
+        state["changed_candle"] = changed_candle
+        state["upper_pending"] = False
+        state["upper_route"].fulfill(json={"status": "completed"})
+        expect(page.locator("#page-root")).to_have_attribute("data-structure-fetch-state", "idle")
+        expect(panel).to_have_attribute("data-snapshot-version", "published-new")
+        assert chart.evaluate("svg => svg === window.firstStructureChart") is not changed_candle
+        if not changed_candle:
+            page.evaluate("""async () => {
+                window.dispatchEvent(new Event('resize'));
+                await new Promise(requestAnimationFrame);
+            }""")
+            assert chart.evaluate("svg => svg === window.firstStructureChart")
+            expect(control).to_be_focused()
+            control.click()
+            expect(panel.locator("[data-structure-close-line]")).to_be_visible()
+        assert state["reads"] == 3 and not errors
         browser.close()

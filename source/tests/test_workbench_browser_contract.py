@@ -30,22 +30,26 @@ def capture_workbench(page, name: str) -> None:
         directory = Path(destination)
         directory.mkdir(parents=True, exist_ok=True)
         page.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
-        page.evaluate("""async () => {
-          await document.fonts.ready;
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        }""")
-        # Chromium can reject a capture while a just-mounted page changes its
-        # document bounds. Retry that CDP capture error only, never assertions,
-        # page errors or navigation failures. Persistent capture failure fails.
-        for attempt in range(3):
-            try:
-                data = page.screenshot(full_page=True)
-                (directory / f"{name}.png").write_bytes(data)
-                break
-            except PlaywrightError as error:
-                if "Unable to capture screenshot" not in str(error) or attempt == 2:
-                    raise
-                page.wait_for_timeout(100 * (attempt + 1))
+        capture_full_page(page, directory / f"{name}.png")
+
+
+def capture_full_page(page, path: Path) -> None:
+    page.evaluate("""async () => {
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }""")
+    # Chromium can reject a capture while a just-mounted page changes its
+    # document bounds. Retry that CDP capture error only, never assertions,
+    # page errors or navigation failures. Persistent capture failure fails.
+    for attempt in range(3):
+        try:
+            data = page.screenshot(full_page=True)
+            path.write_bytes(data)
+            break
+        except PlaywrightError as error:
+            if "Unable to capture screenshot" not in str(error) or attempt == 2:
+                raise
+            page.wait_for_timeout(100 * (attempt + 1))
 
 
 def _backend_running() -> bool:

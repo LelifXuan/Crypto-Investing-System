@@ -66,7 +66,14 @@ def test_analysis_switch_mounts_full_skeleton_before_debounced_request():
     assert debounce.index("beginAnalysisTransition") < debounce.index("window.setTimeout")
     assert "analysis-mark-price" in source
     assert "analysis-signal-cards" in source
-    assert "chartSkeleton()" in source
+    transition = source[
+        source.index("function beginAnalysisTransition") : source.index(
+            "function restoreAnalysisCanvas"
+        )
+    ]
+    assert "analysisLoadingCards()" in transition
+    assert 'class="chart-skeleton"' in transition
+    assert "chart-skeleton-candle" not in transition
     assert "await renderChartBatch" in source
 
 
@@ -106,7 +113,7 @@ def test_analysis_healthy_load_renders_no_status_banner():
     # so the statusbar keeps only the regime badge.
     ready_call = code[code.index("const degradedSamples = allCandles.length < minCandles;") :]
     ready_call = ready_call[: ready_call.index(");")]
-    assert 'degradedSamples ? "样本较少，已使用可用 K 线进行降级分析" : ""' in ready_call, (
+    assert 'degradedSamples ? "样本较少，仅显示已满足周期要求的读数" : ""' in ready_call, (
         "the healthy branch must pass an empty message to renderAnalysisStatus"
     )
     assert 'degradedSamples ? "warning" : "success"' in ready_call
@@ -118,7 +125,7 @@ def test_analysis_status_messages_for_non_happy_states_survive():
         Path(__file__).resolve().parents[1] / "app" / "static" / "pages" / "analysis.js"
     ).read_text(encoding="utf-8", errors="replace")
 
-    assert '"当前快照准备中"' in source
-    assert '"正在刷新当前分析快照"' in source
-    assert '"刷新失败，保留最近有效分析快照"' in source
-    assert '"正在读取缓存"' in source
+    assert '"正在更新分析"' in source
+    assert '"正在准备分析"' in source
+    assert "保留最近有效分析快照" not in source
+    assert "workbench?.failed()" in source

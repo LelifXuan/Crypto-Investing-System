@@ -129,6 +129,27 @@ def test_legacy_qualified_scan_without_snapshot_identity_is_not_tradeable(monkey
     assert body["ranked"] == []
 
 
+def test_scan_error_fallback_cannot_restore_retired_cells(monkeypatch):
+    cache = _cached_row()
+    # Legacy cache can have already updated headers but still contain old rows.
+    for key in ("matrix", "ranked"):
+        cache.payload_json[key].append({"instrument_id": "bnb-usdt-perp"})
+    app = _app(monkeypatch, cache=cache)
+
+    def fail_status(row):
+        raise RuntimeError("status unavailable")
+
+    monkeypatch.setattr("app.api.v1.endpoints.strategy.cache_status", fail_status)
+    with TestClient(app) as client:
+        response = client.get("/api/v1/strategy/scan")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cache_meta"]["source"] == "stale_revalidating"
+    assert [row["instrument_id"] for row in body["matrix"]] == ["btc-usdt-perp"]
+    assert body["ranked"] == []
+    assert len(cache.payload_json["matrix"]) == 2
+
+
 def test_stale_read_keeps_last_known_good_but_disables_signal(monkeypatch):
     app = _app(monkeypatch, cache=_cached_row(stale=True))
     with TestClient(app) as client:

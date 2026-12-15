@@ -3,35 +3,25 @@
 from copy import deepcopy
 
 import pytest
+from research_ema_rule_archive import archived_rules
 from test_research_indicator_context_capture import indicator_request
 from test_research_momentum_inputs import legacy_output
 from test_research_publication import publisher as publisher
 from test_research_temporal import counts
 
-from app.schemas.research_reading import ReadingRules
 from app.services.research_reading_inputs import ReadingError
 from app.services.research_reading_rules import (
-    CONTEXT_RULE_FILES,
-    content_hash,
     current_rules,
-    validate_rules,
 )
 from app.services.research_readings import ReadingService
 
 
 async def test_current_capture_keeps_original_v17_graph(publisher, tmp_path):
     request, cutoff = await indicator_request(publisher)
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     rules = current_rules()
     assert len(rules.files) == 33
-    old_files = {name: rules.files[name] for name in CONTEXT_RULE_FILES}
-    old = validate_rules(
-        ReadingRules(
-            reader_version="research-reading-v17",
-            files=old_files,
-            rule_digest=content_hash(old_files),
-        )
-    )
+    old = archived_rules("research-reading-v17")
     replay = legacy_output(request.inputs, old, tmp_path)
     assert replay["version"] == "research-reading-v17"
     assert "primaryContext" not in replay
@@ -69,7 +59,6 @@ async def test_original_v18_graph_captures_and_replays_without_weekly_projection
     publisher, monkeypatch, tmp_path
 ):
     from app.services import research_readings
-    from app.services.research_reading_rules import PRIMARY_RULE_FILES
 
     request, cutoff = await indicator_request(publisher)
     state = deepcopy(request.inputs)
@@ -86,12 +75,7 @@ async def test_original_v18_graph_captures_and_replays_without_weekly_projection
     historical = state["observations"].get("historical_research")
     if historical and historical.get("observations"):
         historical["observations"].pop("weekly_context", None)
-    files = {name: current_rules().files[name] for name in PRIMARY_RULE_FILES}
-    old = validate_rules(
-        ReadingRules(
-            reader_version="research-reading-v18", files=files, rule_digest=content_hash(files)
-        )
-    )
+    old = archived_rules("research-reading-v18")
     output = legacy_output(state, old, tmp_path)
     assert output["version"] == "research-reading-v18" and "horizonContext" not in output
     monkeypatch.setattr(research_readings, "current_rules", lambda: old)

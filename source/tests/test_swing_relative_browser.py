@@ -8,12 +8,11 @@ from decimal import Decimal
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
-from test_structure_geometry_browser import install_geometry
+from test_structure_geometry_browser import install_geometry, structure_at_close
 from test_swing_relative import sample
 from test_workbench_browser_contract import BASE_URL, capture_workbench
 
 from app.schemas.market import CandleRead
-from app.services.structure.snapshot_service import StructureSnapshotService
 
 
 @pytest.mark.parametrize("viewport", [(2560, 1440), (2560, 1600), (390, 844)])
@@ -35,13 +34,7 @@ def test_swing_observation_or_missing_state_is_visible_without_false_confirmatio
         )
         for i, c in enumerate(rows)
     ]
-    payload = (
-        StructureSnapshotService(None)
-        ._build_bundle_from_candles(
-            "hype-usdt-perp", "4h", candles, cache_state="fresh", include_geometry=True
-        )
-        .model_dump(mode="json")
-    )
+    payload = structure_at_close(candles)
     swing = next(s for s in payload["snapshot"]["systems"] if s["system"] == "swing")
     ready = kind == "ready"
     assert swing["status"] == ("observed" if ready else "unavailable")

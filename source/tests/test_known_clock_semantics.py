@@ -30,7 +30,6 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 from app.api.v1.endpoints.trading_workspace import _candle_observations
@@ -39,10 +38,6 @@ from app.services.trading_workspace.history_assembly import (
     assemble_archive_history,
     verified_closed_row,
 )
-
-ROOT = Path(__file__).resolve().parents[1]
-ENDPOINT = (ROOT / "app/api/v1/endpoints/trading_workspace.py").read_text(encoding="utf-8")
-ASSEMBLY = (ROOT / "app/services/trading_workspace/history_assembly.py").read_text(encoding="utf-8")
 
 OPEN = datetime(2026, 11, 10, 0, tzinfo=UTC)
 CLOSE = OPEN + timedelta(hours=4)
@@ -146,19 +141,22 @@ def test_confirmation_after_close_is_evidence():
 
 
 def test_available_at_uses_earliest_not_latest():
-    """可知时刻取最早可用证据：取最晚会把已可知的数据藏起来。"""
-    assert "min(known_candidates)" in ENDPOINT
-    assert "max(known_candidates)" not in ENDPOINT
+    # Independent behavior checks cover both sides of the old text guards.
+    first = CLOSE + timedelta(microseconds=3)
+    later = CLOSE + timedelta(microseconds=9)
+    row = _row(created=first, confirmed=later)
+    assert _candle_observations([row], series_id="s")[0]["available_at"] == first.isoformat()
 
 
 def test_future_confirmation_is_filtered_not_raised():
-    """晚于 now 的确认从证据里剔除，不抛未来时钟错误。"""
-    assert "confirmed_visible = confirmed_ms is not None and confirmed_ms <= now_ms" in ASSEMBLY
-    assert "closed_confirmed_at {confirmed_at.isoformat()} is after" not in ASSEMBLY
+    row = _row(created=CLOSE, confirmed=CLOSE + timedelta(microseconds=1))
+    assert _assemble([row], now=CLOSE).received_at == CLOSE
 
 
 def test_assembly_known_clock_takes_min_of_visible_evidence():
-    assert "min(known_ms) if known_ms else created_ms" in ASSEMBLY
+    first = CLOSE + timedelta(microseconds=12)
+    later = CLOSE + timedelta(microseconds=19)
+    assert _assemble([_row(first, later)], now=later).received_at == first
 
 
 # ---------------------------------------------------------------------------

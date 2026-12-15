@@ -61,18 +61,26 @@ def test_footer_severity_only_escalates():
 
 def test_workspace_declares_degraded_on_real_failure():
     """工作区取数走原生 fetch，绕过 dataQualityTracker；失败必须自己声明降级。"""
-    marker = 'if (error && error.code === "refresh_pending") {'
-    assert marker in WORKSPACE_INDEX
-    tail = WORKSPACE_INDEX.split(marker, 1)[1]
-    before_fail = tail.split("gate.fail(", 1)[0]
-    assert 'declarePageDataState("degraded")' in before_fail
+    tail = WORKSPACE_INDEX.split("if (gate.cancel(ticket)) render();", 1)[1]
+    before_fail = tail.split("gate.fail(ticket,", 1)
+    assert len(before_fail) == 2
+    assert 'declarePageDataState("degraded")' in before_fail[0]
+    assert before_fail[0].index("if (!gate.isCurrent(ticket))") < before_fail[0].index(
+        'declarePageDataState("degraded")'
+    )
 
 
-def test_workspace_declaration_does_not_pass_raw_state_through():
-    """调用点不得把 fresh/stale 原样透传，必须经归一化函数。"""
-    call = WORKSPACE_INDEX.split("declarePageDataState(", 1)[1].split(");", 1)[0]
-    assert "freshness" in call
-    assert "degraded" in call
+def test_workspace_declares_fresh_only_after_publication_is_accepted():
+    """先验证发布条件和请求身份，再重置上一次失败并声明新鲜。"""
+    accepted = WORKSPACE_INDEX.split("if (!publicationReady(loaded.payload)) throw", 1)[1]
+    success = accepted.split("const resolved = resolveWorkspaceSelection", 1)[0]
+    assert (
+        success.index("if (!gate.succeed(ticket, loaded.payload))")
+        < success.index("declarePageDataState(null)")
+        < success.index('declarePageDataState("fresh")')
+    )
+    assert WORKSPACE_INDEX.count('declarePageDataState("fresh")') == 1
+    assert "declarePageDataState(loaded." not in WORKSPACE_INDEX
 
 
 def test_endpoint_vocabulary_is_the_one_footer_normalizes():

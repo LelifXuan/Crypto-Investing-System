@@ -18,6 +18,7 @@ from app.db.models.eventing import EventOutbox, EventStore
 from app.schemas.research_reading import ReadingCaptureRequest
 from app.services.research_archive_inventory import inventory_archive
 from app.services.research_observations import ResearchObservationService
+from app.services.research_price import FORMULA_VERSION
 from app.services.research_reading_inputs import ReadingError
 from app.services.research_reading_rules import content_hash, current_rules
 from app.services.research_readings import ReadingService
@@ -26,7 +27,7 @@ from app.services.research_technical import trend_systems
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def reading_output(inputs, *, reader="reading_v27.js"):
+def reading_output(inputs, *, reader="reading_v28.js"):
     uri = (ROOT / "app/static/pages/research" / reader).as_uri()
     script = (
         f"import {{researchReading}} from {json.dumps(uri)};"
@@ -45,10 +46,12 @@ def reading_output(inputs, *, reader="reading_v27.js"):
     return json.loads(result.stdout)
 
 
-async def capture_request(publisher, *, product="SPOT", observed=True, asset="BTC"):
+async def capture_request(
+    publisher, *, product="SPOT", observed=True, asset="BTC", formula=FORMULA_VERSION
+):
     # Synthetic, already published UTC histories with no live/network reads.
-    day, _ = await publish(publisher, timeframe="1d", asset=asset)
-    four, _ = await publish(publisher, asset=asset)
+    day, _ = await publish(publisher, timeframe="1d", asset=asset, formula=formula)
+    four, _ = await publish(publisher, asset=asset, formula=formula)
     cutoff = BASE + timedelta(minutes=2)
     views = [
         {
@@ -167,7 +170,7 @@ async def test_forged_identity_clock_projection_references_rejected(publisher, c
     elif change == "price_change":
         s["data"]["prices"][0]["snapshot"]["analysis"]["close"] = "99"
     elif change == "trend_change":
-        s["data"]["prices"][0]["trend_systems"]["price_vs_ema30"] = "above"
+        s["data"]["prices"][0]["trend_systems"]["price_vs_ema6"] = "above"
     elif change == "unknown_ref":
         body["output"]["inputIds"].append("not-known")
     elif change == "rules":

@@ -9,8 +9,10 @@ from itertools import product
 from uuid import uuid4
 
 import pytest
+from research_ema_rule_archive import archived_rules
 from test_research_divergence import history_case
 from test_research_dynamic_horizons import dynamic_request
+from test_research_momentum_inputs import legacy_output
 from test_research_publication import publisher as publisher
 from test_research_readings import reading_output
 from test_research_temporal import CLOSE, counts, publish
@@ -25,10 +27,7 @@ from app.services.research_observations import ResearchObservationService
 from app.services.research_reading_inputs import ReadingError
 from app.services.research_reading_rules import (
     RULE_ROOT,
-    content_hash,
     current_rules,
-    rule_files,
-    validate_rules,
 )
 from app.services.research_readings import ReadingService
 from app.services.research_technical import trend_systems
@@ -106,7 +105,7 @@ async def test_independent_semantics_capture_and_full_origin_trace(publisher, mi
     receipt = await service.capture(request, tenant_id="local", actor_id="qa")
     detail = await service.get(receipt.reading_id, "local")
     assert (
-        receipt.reader_version == "research-reading-v27" and len(detail.artifact.rules.files) == 33
+        receipt.reader_version == "research-reading-v28" and len(detail.artifact.rules.files) == 33
     )
     assert detail.artifact.request == request and reading_output(request.inputs) == request.output
 
@@ -144,8 +143,9 @@ async def test_tampered_inputs_and_text_never_append(publisher, fault):
     assert await counts(publisher) == before
 
 
-async def test_old_v22_exact_graph_still_replays_without_new_fields(publisher, monkeypatch):
-    from app.schemas.research_reading import ReadingRules
+async def test_old_v22_exact_graph_still_replays_without_new_fields(
+    publisher, monkeypatch, tmp_path
+):
     from app.services import research_readings
 
     request, at = await divergent_request(publisher)
@@ -161,33 +161,13 @@ async def test_old_v22_exact_graph_still_replays_without_new_fields(publisher, m
         state.pop(key, None)
     for k in ("divergences", "divergenceErrors"):
         state.pop(k)
-    script = (
-        f"import {{researchReading}} from {json.dumps((RULE_ROOT / 'reading_v22.js').as_uri())};"
-        'import{readFileSync}from"node:fs";'
-        'process.stdout.write(JSON.stringify(researchReading(JSON.parse(readFileSync(0,"utf8")))));'
-    )
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
-        input=json.dumps(state),
-        text=True,
-        encoding="utf-8",
-        capture_output=True,
-        check=True,
-    )
-    files = {
-        name: (RULE_ROOT / name).read_bytes().decode("utf-8")
-        for name in rule_files("research-reading-v22")
-    }
+    rules = archived_rules("research-reading-v22")
     old = ReadingCaptureRequest(
         request_id=uuid4(),
-        rule_digest=content_hash(files),
+        rule_digest=rules.rule_digest,
         inputs=state,
-        output=json.loads(result.stdout),
+        output=legacy_output(state, rules, tmp_path),
     )
-    rules = ReadingRules(
-        reader_version="research-reading-v22", rule_digest=content_hash(files), files=files
-    )
-    validate_rules(rules)
     service = ReadingService(publisher, clock=lambda: at + timedelta(minutes=1))
     with monkeypatch.context() as historical:
         historical.setattr(research_readings, "current_rules", lambda: rules)

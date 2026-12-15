@@ -25,8 +25,8 @@ from app.services.research_reading_rules import validate_artifact
 from app.services.research_readings import ReadingService
 
 
-async def candidate(pub, registered):
-    original = await capture_request(pub, observed=False)
+async def candidate(pub, registered, *, formula="crypto-price-v3"):
+    original = await capture_request(pub, observed=False, formula=formula)
     await store_registered(pub, registered)
     state = deepcopy(original.inputs)
     state["data"]["generated_at"] = KNOWN.isoformat()
@@ -56,20 +56,21 @@ async def candidate(pub, registered):
     return state
 
 
+@pytest.mark.parametrize("version,formula", [(27, "crypto-price-v2"), (28, "crypto-price-v3")])
 @pytest.mark.parametrize("pooled", [False, True])
-async def test_v27_full_capture_retry_readback_and_protected_policy_sources(
-    publisher, registered, monkeypatch, pooled
+async def test_full_capture_retry_readback_and_protected_policy_sources(
+    publisher, registered, monkeypatch, pooled, version, formula
 ):
-    state = await candidate(publisher, registered)
-    rules = version_rules("research-reading-v27")
+    state = await candidate(publisher, registered, formula=formula)
+    rules = version_rules(f"research-reading-v{version}")
     # Tiny one-decision fixtures need not compress profitably. Exercise the
     # documented literal framing directly rather than fabricate more facts.
     inputs = framed_state(state["fomcContext"], source=state) if pooled else state
     if pooled:
         assert inputs["capturePool"]["schema_version"] == "research-capture-envelope-v5"
         assert expand_reading_inputs(inputs) == state
-    expected = js(state, module="reading_v27.js")
-    assert js(inputs, module="reading_v27.js") == expected
+    expected = js(state, module=f"reading_v{version}.js")
+    assert js(inputs, module=f"reading_v{version}.js") == expected
     request = ReadingCaptureRequest(
         request_id=uuid4(),
         rule_digest=rules.rule_digest,
@@ -99,7 +100,7 @@ async def test_v27_full_capture_retry_readback_and_protected_policy_sources(
 async def test_omitted_optional_family_is_unavailable_without_mutating_wire_inputs(publisher):
     current = await capture_request(publisher, observed=False)
     assert "fomcContext" not in current.inputs and "fomcContextError" not in current.inputs
-    assert current.output["version"] == "research-reading-v27"
+    assert current.output["version"] == "research-reading-v28"
     assert current.output["fomcPolicy"]["status"] == "unavailable"
     before = current.model_dump(mode="json")
     service = ReadingService(publisher)
@@ -107,7 +108,7 @@ async def test_omitted_optional_family_is_unavailable_without_mutating_wire_inpu
     detail = await service.get(receipt.reading_id, "local")
     assert detail.artifact.request.model_dump(mode="json") == before
     assert current.model_dump(mode="json") == before
-    assert js(current.inputs, module="reading_v27.js") == current.output
+    assert js(current.inputs, module="reading_v28.js") == current.output
 
 
 @pytest.mark.parametrize("field,value", [("fomcContext", None), ("fomcContextError", False)])
@@ -121,7 +122,9 @@ async def test_partial_optional_family_still_requires_an_explicit_paired_flag(
     assert str(failure.value.__cause__) == "fomc_capture_flags_invalid"
 
 
-@pytest.mark.parametrize("version", ["research-reading-v26", "research-reading-v27"])
+@pytest.mark.parametrize(
+    "version", ["research-reading-v26", "research-reading-v27", "research-reading-v28"]
+)
 @pytest.mark.parametrize("facts,prices", [(48, 4), (49, 4), (48, 5), (64, 8), (65, 8), (64, 9)])
 def test_reference_budgets_are_versioned_without_changing_legacy_receipts(version, facts, prices):
     body = dict(
@@ -142,8 +145,8 @@ def test_reference_budgets_are_versioned_without_changing_legacy_receipts(versio
         title="Fixture",
         availability="published",
     )
-    valid = facts <= (64 if version.endswith("v27") else 48) and prices <= (
-        8 if version.endswith("v27") else 4
+    valid = facts <= (64 if version != "research-reading-v26" else 48) and prices <= (
+        8 if version != "research-reading-v26" else 4
     )
     if valid:
         assert (

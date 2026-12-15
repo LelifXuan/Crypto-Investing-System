@@ -29,6 +29,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 # ruff: noqa: I001
 from playwright.sync_api import ConsoleMessage
@@ -44,7 +45,14 @@ BASELINE_DIR = SCREENSHOT_DIR / "baseline"
 BASELINE_DIR.mkdir(parents=True, exist_ok=True)
 
 # ----- 路由表(page_id → URL 路径) -----
+SPOT_REFERENCE_ROUTES = {
+    "stock-analysis": "/stocks/indicators",
+    "stock-structure": "/stocks/structure",
+    "traditional-analysis": "/traditional/indicators",
+    "traditional-structure": "/traditional/structure",
+}
 PAGE_ROUTES = {
+    **SPOT_REFERENCE_ROUTES,
     # P10 退役页（research-workbench/monitoring-overview/market-events/macro-calendar/
     # ai-strategy/ashare-etf/gold-allocation）已 307 到替代面，不再冷启验证；
     # 旧 URL 行为由重定向测试覆盖。indicators/structure/btc-derivatives 保留。
@@ -59,6 +67,7 @@ PAGE_ROUTES = {
     # P06：环境与事件合并页。
     "market-context": "/context",
 }
+WORKSPACE_PAGES = {"trading-workspace", "trading-workspace-traditional"}
 
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 
@@ -66,6 +75,8 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8002").rstrip("/")
 # Pages NOT in this set either have no link (e.g. legacy URLs) or are routed
 # to other pages. The SPA-switch test only iterates this subset.
 SPA_NAV_PAGES = {
+    *WORKSPACE_PAGES,
+    *SPOT_REFERENCE_ROUTES,
     # P10 退役页已无侧栏入口，不参与 SPA 切换。
     "market-analysis",
     "market-structure",
@@ -79,8 +90,15 @@ SPA_NAV_PAGES = {
 # (至少一个出现 = 真内容; 只出现 skeleton-card = 还是骨架;
 # 出现 render-fatal / error-state = 错误)
 REAL_CONTENT_SELECTORS = {
-    "trading-workspace": [".tws-root", "[data-region='chart']"],
-    "trading-workspace-traditional": [".tws-root", "[data-region='chart']"],
+    **{
+        key: [
+            f'body[data-page="{key}"] '
+            + ("#analysis-price-chart" if key.endswith("-analysis") else ".structure-chart-svg")
+        ]
+        for key in SPOT_REFERENCE_ROUTES
+    },
+    "trading-workspace": [".tws-reading-grid"],
+    "trading-workspace-traditional": [".tws-reading-grid"],
     # P06：环境与事件页真实内容标记。
     "market-context": [".mc-root", ".mc-group"],
     # P10 退役页 selector 已移除；保留页如下。
@@ -149,6 +167,19 @@ def wait_for_real_content(page: Page, page_id: str, timeout_ms: int = 10_000):
         for sel in real_selectors:
             try:
                 if page.locator(sel).count() > 0:
+                    if page_id in WORKSPACE_PAGES:
+                        market = "traditional" if page_id.endswith("traditional") else "crypto"
+                        matches = page.evaluate(
+                            """market => {
+                              const value = document.querySelector('[data-ws-condition-fold]')
+                                ?.getAttribute('data-ws-condition-fold');
+                              try { return JSON.parse(value)?.[0] === market; }
+                              catch { return false; }
+                            }""",
+                            market,
+                        )
+                        if not matches:
+                            continue
                     return True, (time.monotonic() - start) * 1000.0, f"found:{sel}"
             except Exception:
                 pass
@@ -172,6 +203,102 @@ def install_btc_verification_fixture(page: Page) -> None:
         route.fulfill(json=payload)
 
     page.route("**/api/v1/btc-derivatives/dashboard**", respond)
+
+
+def prepare_cold_page(page: Page, page_id: str, *, fixtures: bool) -> tuple[str, str]:
+    """Use existing rendered-data fixtures only when explicitly requested."""
+    route = PAGE_ROUTES[page_id]
+    if not fixtures:
+        return route, "server-data"
+    if page_id == "btc-derivatives":
+        install_btc_verification_fixture(page)
+    elif page_id in SPOT_REFERENCE_ROUTES:
+        from reference_fixtures import install_spot_fixtures
+
+        install_spot_fixtures(page)
+    elif page_id in WORKSPACE_PAGES:
+        sys.path.insert(0, str(REPO_ROOT / "tests"))
+        from test_workspace_chart_zoom_browser import install_payloads
+
+        market = "traditional" if page_id == "trading-workspace-traditional" else "crypto"
+        install_payloads(page, market)
+        # This fixture is a weekly publication; do not label it as a daily view.
+        route += "?horizon=weekly"
+    else:
+        return route, "server-data"
+    return route, "deterministic-fixture"
+
+
+def install_workspace_spa_fixtures(page: Page) -> None:
+    """One dispatcher keeps both market identities and leaves reference pages live."""
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    from test_workspace_chart_zoom_browser import install_payloads
+
+    handlers = {}
+
+    class CaptureRoutes:
+        def __init__(self, market):
+            self.market = market
+
+        def route(self, _pattern, handler):
+            handlers[self.market] = handler
+
+    for market in ("crypto", "traditional"):
+        install_payloads(CaptureRoutes(market), market)
+
+    def dispatch(route):
+        path = urlsplit(page.url).path
+        request = urlsplit(route.request.url)
+        if path not in {"/crypto", "/traditional"} or not any(
+            part in request.path
+            for part in ("/trading-workspace/", "/analysis/bundle", "/structure/tab/bundle")
+        ):
+            route.fallback()
+            return
+        market = parse_qs(request.query).get("market", [None])[0]
+        market = market or ("traditional" if path == "/traditional" else "crypto")
+        if market not in handlers:
+            route.fallback()
+            return
+        handlers[market](route)
+
+    page.route("**/api/v1/**", dispatch)
+
+
+def verify_workspace_data(page: Page, timeout_ms: int = 15000) -> tuple[bool, str]:
+    """Require populated readings and painted data, then expose screenshot details."""
+    try:
+        page.wait_for_function(
+            """() => {
+              const figures = [...document.querySelectorAll('[data-ws-mini-chart]')];
+              const painted = figure => [...figure.querySelectorAll('.tws-mini-line')]
+                .some(path => (path.getAttribute('d') || '').includes('L'))
+                || figure.querySelectorAll('.tws-mini-bar').length > 1;
+              const readings = [...document.querySelectorAll('.tws-technical-readings article p')];
+              const candles = document.querySelectorAll(
+                '[data-ws-structure-chart] .tws-reference-candle');
+              return figures.length === 6 && figures.every(painted)
+                && readings.length >= 6 && readings.every(p => p.textContent.trim())
+                && candles.length > 1;
+            }""",
+            timeout=timeout_ms,
+        )
+        for selector in ("details[data-ws-condition-fold]", "details[data-ws-chart-fold]"):
+            details = page.locator(selector)
+            if details.count() and not details.evaluate("node => node.open"):
+                details.locator(":scope > summary").click()
+        page.wait_for_function(
+            """() => {
+              const chart = document.querySelector('[data-ws-chart-svg]');
+              return chart && chart.getBoundingClientRect().height > 0
+                && chart.querySelectorAll('.tws-candle').length > 1;
+            }""",
+            timeout=timeout_ms,
+        )
+        page.evaluate("window.scrollTo(0, 0)")
+        return True, "rendered-workspace-data:6-indicators+structure-candles+price-candles"
+    except Exception as exc:
+        return False, f"no-rendered-workspace-data:{type(exc).__name__}"
 
 
 def verify_btc_derivatives_data(page: Page, timeout_ms: int = 15000) -> tuple[bool, str]:
@@ -372,6 +499,11 @@ def verify_one_page(page: Page, page_id: str, route: str, baseline: bool) -> dic
         result["data_integrity_ok"] = integrity_ok
         result["data_integrity_state"] = integrity_state
 
+    if ok and page_id in WORKSPACE_PAGES:
+        integrity_ok, integrity_state = verify_workspace_data(page)
+        result["data_integrity_ok"] = integrity_ok
+        result["data_integrity_state"] = integrity_state
+
     # 截图
     out_dir = BASELINE_DIR if baseline else SCREENSHOT_DIR
     out_path = out_dir / f"{page_id}.png"
@@ -449,6 +581,10 @@ def verify_spa_switch(page: Page, page_ids: list[str]) -> list[dict]:
         ok, dur, state = wait_for_real_content(page, pid, timeout_ms=5_000)
         if ok and pid == "btc-derivatives":
             data_ok, data_state = verify_btc_derivatives_data(page)
+            ok = ok and data_ok
+            state += ";" + data_state
+        if ok and pid in WORKSPACE_PAGES:
+            data_ok, data_state = verify_workspace_data(page)
             ok = ok and data_ok
             state += ";" + data_state
         rows.append(
@@ -602,7 +738,7 @@ def main(argv: list[str]) -> int:
     p.add_argument(
         "--fixtures",
         action="store_true",
-        help="Use explicit synthetic BTC UI data; this does not verify public-source availability",
+        help="Use BTC/workspace/spot UI fixtures without testing public sources",
     )
     args = p.parse_args(argv)
 
@@ -630,6 +766,7 @@ def main(argv: list[str]) -> int:
             "a11y": args.a11y,
             "perf": args.perf,
             "btc_data_mode": "deterministic-fixture" if args.fixtures else "server-data",
+            "workspace_data_mode": "deterministic-fixture" if args.fixtures else "server-data",
         },
     }
     with sync_playwright() as pw:
@@ -642,14 +779,9 @@ def main(argv: list[str]) -> int:
                 # 同一 Chromium 进程对多个 page module 的资源竞争
                 ctx = browser.new_context(viewport=viewport)
                 page = ctx.new_page()
-                if args.fixtures:
-                    install_btc_verification_fixture(page)
-                r = verify_one_page(page, pid, PAGE_ROUTES[pid], args.baseline)
-                r["data_mode"] = (
-                    "deterministic-fixture"
-                    if args.fixtures and pid == "btc-derivatives"
-                    else "server-data"
-                )
+                route, data_mode = prepare_cold_page(page, pid, fixtures=args.fixtures)
+                r = verify_one_page(page, pid, route, args.baseline)
+                r["data_mode"] = data_mode
 
                 # --- a11y checks ---
                 if args.a11y:
@@ -705,7 +837,19 @@ def main(argv: list[str]) -> int:
                 page = ctx.new_page()
                 if args.fixtures:
                     install_btc_verification_fixture(page)
+                    from reference_fixtures import install_spot_fixtures
+
+                    install_workspace_spa_fixtures(page)
+                    install_spot_fixtures(page)
                 report["spa_switches"] = verify_spa_switch(page, spa_pages)
+                for row in report["spa_switches"]:
+                    row["data_mode"] = (
+                        "deterministic-fixture"
+                        if args.fixtures
+                        and row["page_id"]
+                        in WORKSPACE_PAGES | set(SPOT_REFERENCE_ROUTES) | {"btc-derivatives"}
+                        else "server-data"
+                    )
             for r in report["spa_switches"]:
                 if r["ok"] and r["duration_ms"] < 3000.0:
                     tag = "OK"

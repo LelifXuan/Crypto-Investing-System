@@ -52,6 +52,7 @@ from app.services.trading_workspace.history_assembly import (
     closed_rows_for_workspace,
     duration_ms_for_bar_interval,
     history_capability,
+    interval_phase_is_valid,
     resolve_research_series,
 )
 from app.services.trading_workspace.profiles import get_profile
@@ -70,6 +71,7 @@ MODULE_PATH = (
     / "trading_workspace"
     / "history_assembly.py"
 )
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "app" / "schemas" / "research.py"
 
 
 # ---------------------------------------------------------------------------
@@ -209,20 +211,32 @@ def test_duration_ms_is_derived_from_bar_interval(interval, expected):
 
 
 def test_duration_table_is_the_only_source_of_truth():
-    """三档时长只作为**整数字面量**出现在 ``BAR_INTERVAL_DURATION_MS`` 里。
+    """三档时长只作为**整数字面量**出现在 schemas 的 ``BAR_INTERVAL_DURATION_MS`` 里。
 
-    用 AST 统计整数字面量，因此模块文档字符串里提到这些数字不算复制口径；真要在
-    代码里再写一次换算（例如 ``if interval == "4h": return 14400000``）就会命中两次。
+    2026-11-28 B1/PD1a：时长/相位表的唯一出处上移到 ``app/schemas/research.py``
+    （``ResearchHistory`` 的对齐校验器必须与装配层共用同一张相位表）。用 AST 统计
+    两个模块的整数字面量：schemas 定义一次；history_assembly 转发引用，不得再写
+    第二份字面量表（文档字符串里提到数字不算复制口径）。
     """
-    tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
+    schema_tree = ast.parse(SCHEMA_PATH.read_text(encoding="utf-8"))
     wanted = {14_400_000, 86_400_000, 604_800_000}
     occurrences: dict[int, list[int]] = {value: [] for value in wanted}
-    for node in ast.walk(tree):
+    for node in ast.walk(schema_tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, int):
             if not isinstance(node.value, bool) and node.value in wanted:
                 occurrences[node.value].append(node.lineno)
     for value, lines in occurrences.items():
-        assert len(lines) == 1, f"{value} 作为代码字面量出现 {len(lines)} 次（行 {lines}）"
+        assert len(lines) == 1, (
+            f"{value} 在 schemas 里作为代码字面量出现 {len(lines)} 次（行 {lines}）"
+        )
+    module_tree = ast.parse(MODULE_PATH.read_text(encoding="utf-8"))
+    for node in ast.walk(module_tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, int):
+            if not isinstance(node.value, bool) and node.value in wanted:
+                pytest.fail(
+                    f"时长字面量 {node.value} 不得在 history_assembly 里再写一次"
+                    f"（唯一出处已上移 schemas，行 {node.lineno}）"
+                )
     assert BAR_INTERVAL_DURATION_MS == {
         "4h": 14_400_000,
         "1d": 86_400_000,
@@ -239,7 +253,7 @@ def test_unknown_or_blank_bar_interval_is_refused(interval):
 
 def test_research_series_duration_is_cross_checked():
     """官方时间框：推导值必须与 ``ResearchSeries.duration_ms`` 一致。"""
-    for interval, product in (("4h", "linear_perp"), ("1d", "linear_perp")):
+    for interval, product in (("4h", "linear_perp"), ("1d", "linear_perp"), ("1w", "linear_perp")):
         resolution = resolve_research_series(
             identity(bar_interval=interval, product=product), source=SOURCE_KEY
         )
@@ -247,13 +261,28 @@ def test_research_series_duration_is_cross_checked():
         assert resolution.duration_ms == resolution.series.duration_ms
 
 
-def test_weekly_has_duration_but_no_research_series_timeframe():
-    """1w 有显式时长（604800000），但研究序列没有周线时间框——不得冒充。"""
+def test_weekly_research_series_resolves_with_registered_anchor_phase():
+    """B1/PD1a（2026-11-28）：1w 是正式研究序列时间框，不得回退。
+
+    P00 冻结设计要求周线视图有周结构；1w 的时长与开盘相位（Gate 周一 00:00 UTC =
+    345_600_000 / OKX 东八区周日 16:00 UTC = 316_800_000）早在 2026-11-18 就已登记，
+    缺的只是研究序列合同。周 K 聚合（周一 UTC 口径）仍属 series_publication，
+    摆动结构消费已登记来源的原生周 K，逐根过完整完整性校验。
+    """
     assert duration_ms_for_bar_interval("1w") == 604_800_000
+    resolution = resolve_research_series(identity(bar_interval="1w"), source=SOURCE_KEY)
+    assert resolution.series.timeframe == "1w"
+    assert resolution.duration_ms == resolution.series.duration_ms == 604_800_000
+    # 相位守卫：已登记的两个周相位放行，其他相位（如周三开盘）仍拒绝。
+    monday_utc_ms = int(datetime(2026, 11, 23, tzinfo=timezone.utc).timestamp() * 1000)
+    assert monday_utc_ms % 604_800_000 == 345_600_000
+    assert interval_phase_is_valid(monday_utc_ms, "1w") is True
+    assert interval_phase_is_valid(monday_utc_ms + 2 * 86_400_000, "1w") is False
+    # 未登记时长的时间框仍被拒绝（1M 无登记，先报 bar_interval_unsupported）。
     with pytest.raises(HistoryAssemblyError) as exc:
-        resolve_research_series(identity(bar_interval="1w"), source=SOURCE_KEY)
-    assert exc.value.code == "series_timeframe_not_supported"
-    assert exc.value.code in CAPABILITY_REASON_CODES
+        resolve_research_series(identity(bar_interval="1M"), source=SOURCE_KEY)
+    assert exc.value.code == "bar_interval_unsupported"
+    assert exc.value.code in INTEGRITY_REASON_CODES
 
 
 # ---------------------------------------------------------------------------

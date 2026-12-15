@@ -82,7 +82,7 @@ def test_range_mode_badge_visible(base_url):
         assert badge.is_visible()
         link = badge.locator("a.regime-action")
         assert link.count() == 1
-        assert link.get_attribute("href") == "/structure-page"
+        assert link.get_attribute("href") == "/structure-page?instrument=btc-usdt-perp&timeframe=1d"
 
         ctx.close()
         browser.close()

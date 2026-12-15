@@ -1,11 +1,9 @@
 """Browser plugin unavailable; owned Playwright backend and explicit fixtures."""
 
-from datetime import datetime, timezone
-
-from automatic_read_support import wake_reader
+from automatic_read_support import recover_stale_options, wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_derivatives_overview_browser import install
-from test_btc_option_iv import quote, set_quote_prices
+from test_btc_option_iv import OPTION_SNAPSHOT_AT, quote, set_quote_prices
 from test_workbench_browser_contract import capture_workbench
 
 from app.schemas.btc_derivatives_sources import LiveSnapshotEnvelope
@@ -15,7 +13,7 @@ from app.services.btc_derivatives.snapshot_clock import SNAPSHOT_CLOCK_VERSION
 
 
 def reading(put_delta=-0.25):
-    now = datetime.now(timezone.utc)
+    now = OPTION_SNAPSHOT_AT
     rows = []
     for side, delta in (("call", 0.25), ("put", put_delta)):
         row = quote(value="50")
@@ -58,6 +56,9 @@ def run_recovery(base_url, old, name):
             page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded").status
             == 200
         )
+        if old["snapshot_state"] == "stale":
+            # A new reading with native zero delta still cannot supply a protection cost.
+            recover_stale_options(page, state, reading(0))
         button = page.locator(".btc-audit-toggle")
         button.click()
         row = page.locator(".btc-maturity-table tbody tr").filter(has_text="2026-11-27")
@@ -100,4 +101,10 @@ def test_legacy_cost_recovers_without_losing_iv_or_oi(base_url):
         term["protection_cost"].pop("contract_version")
     projected, changed = project_cached_protection(raw)
     assert changed
+    term = projected["options"]["maturity_ladder"][0]
+    assert projected["snapshot_state"] == "stale"
+    assert term["protection_cost"]["put_protection_cost_pct"] is None
+    assert term["protection_cost"]["call_protection_cost_pct"] is None
+    assert term["atm_iv"] == 0.5 and term["total_oi"] == "200"
+    assert term["max_pain"] == "80000"
     run_recovery(base_url, projected, "btc-protection-legacy")

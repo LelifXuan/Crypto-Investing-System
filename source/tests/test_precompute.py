@@ -542,3 +542,40 @@ def test_strategy_hint_does_not_fan_out_six_stack() -> None:
     )
     bundle_frames = {task.timeframe for task in tasks if task.task_type == "strategy"}
     assert bundle_frames == {"4h"}, f"strategy fan-out leaked: {bundle_frames}"
+
+
+async def test_neckline_republish_only_for_new_adjacent_history(monkeypatch):
+    service = PrecomputeService()
+    monkeypatch.setattr(service, "_cpu_is_idle", lambda: True)
+    monkeypatch.setattr(settings, "precompute_enabled", True)
+    monkeypatch.setattr(settings, "precompute_min_seconds_between_same_key", 120)
+
+    async def schedule(page, tf, reason="neckline_history"):
+        return (
+            await service.enqueue_hint(
+                PrecomputeHintRequest(
+                    current_page=page,
+                    instrument_id="xmu-usdt",
+                    timeframe=tf,
+                    reason=reason,
+                    candidates=[page],
+                    priority=6,
+                )
+            )
+        ).status
+
+    async def complete():
+        assert await service.process_next(None, run_task=AsyncMock())
+
+    assert await schedule("structure", "1d", "structure_cold_read") == "accepted"
+    await complete()
+    assert await schedule("analysis", "1h") == "accepted"
+    await complete()
+    assert await schedule("structure", "1d") == "deduped"
+    assert await schedule("analysis", "4h") == "accepted"
+    await complete()
+    assert await schedule("structure", "1d", "structure_cold_read") == "deduped"
+    assert await schedule("structure", "1d") == "accepted"
+    assert await schedule("structure", "1d") == "deduped"
+    await complete()
+    assert await schedule("structure", "1d") == "deduped"

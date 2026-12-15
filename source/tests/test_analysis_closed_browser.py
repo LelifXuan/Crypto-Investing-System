@@ -64,8 +64,15 @@ def install(page, state):
             state.setdefault("reads", []).append(state["current"]["publication_id"])
             route.fulfill(json=state["current"])
         elif "/precompute/hint" in url:
-            state["hint_count"] = state.get("hint_count", 0) + 1
-            assert 1 <= route.request.post_data_json["priority"] <= 9
+            hint = route.request.post_data_json
+            assert 1 <= hint["priority"] <= 9
+            # Only count refreshes for the visible bundle. Slow screenshots
+            # may also catch idle jobs for the other symbols and intervals.
+            if hint["reason"] == "analysis_matrix_idle_warmup":
+                assert not hint["visible"]
+                assert (hint["instrument_id"], hint["timeframe"]) != ("btc-usdt-perp", "4h")
+            else:
+                state["hint_count"] = state.get("hint_count", 0) + 1
             route.fulfill(json={"status": "queued", "queued_keys": ["closed-browser-job"]})
         elif "/precompute/tasks/" in url:
             if state.get("mode") == "new":
@@ -185,7 +192,7 @@ def test_empty_indicator_charts_recover_when_full_history_arrives():
 
 
 @pytest.mark.parametrize("mode", ["new", "unchanged", "error", "unknown"])
-def test_completed_task_requires_a_new_publication_and_failure_retains_lkg(mode):
+def test_completed_task_requires_a_new_publication_and_failure_hides_old_charts(mode):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -211,13 +218,12 @@ def test_completed_task_requires_a_new_publication_and_failure_retains_lkg(mode)
             assert state["current"]["publication_id"] != state["original"]
             expect(page.locator(".analysis-recovery-note")).to_have_count(0)
         else:
-            expect(page.locator(".analysis-recovery-note")).to_contain_text("保留最近有效")
-            expect(value).to_have_text("100")
+            expect(page.locator(".analysis-recovery-note")).to_contain_text("暂不可用")
+            expect(value).to_have_count(0)
+            expect(page.locator(".analysis-chart-grid canvas, .chart-skeleton")).to_have_count(0)
             if mode == "unchanged":
                 assert state["current"]["publication_id"] == state["original"]
                 assert state["current"]["core_indicator_series"]["rsi_14"][-1] == "0"
-                # The new data with the old ID was rejected; only the original
-                # RSI100 remains visible, with a concise user-facing failure.
 
         expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
         assert state.get("hint_count") == 1

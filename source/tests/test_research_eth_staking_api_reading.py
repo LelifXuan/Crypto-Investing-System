@@ -121,7 +121,7 @@ async def test_state_context_frozen_and_replayed_without_altering_price_conditio
 ):
     request, before = await with_context(publisher, staking)
     service, state = staking
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     assert "不能据此给当前空头条件加确认" in request.output["ethStakingTakeaway"]
     for key in ["regime", "tone", "title", "next", "scenarios", "availability"]:
         assert before[key] == request.output[key]

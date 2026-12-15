@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from automatic_read_support import wake_reader
+from automatic_read_support import recover_stale_options, wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_derivatives_overview_browser import install
 from test_btc_okx_option_quantity import dashboard as make_dashboard
@@ -12,7 +12,7 @@ from test_workbench_browser_contract import capture_workbench
 from app.services.btc_derivatives.cached_option_quantity import project_cached_option_quantity
 
 
-def reading():
+def reading(*, with_oi=True):
     raw, receipts = inputs()
     for name in ("option_instruments", "option_tickers", "option_summary", "option_open_interest"):
         item = deepcopy(raw[name]["data"][0])
@@ -22,6 +22,8 @@ def reading():
         if name == "option_summary":
             item["deltaBS"] = "0.25"
         raw[name]["data"].append(item)
+    if not with_oi:
+        raw["option_open_interest"]["data"] = []
     return make_dashboard(normalize(raw, receipts)).model_dump(mode="json")
 
 
@@ -30,6 +32,10 @@ def test_native_btc_oi_recovers_without_replacing_iv_cost_or_reading_state(base_
     old["data_quality"].pop("option_quantity")
     old, changed = project_cached_option_quantity(old)
     assert changed
+    projected = old["options"]["maturity_ladder"][0]
+    assert projected["max_pain"] is None and projected["total_oi"] is None
+    assert projected["atm_iv"] == 0.5
+    assert projected["protection_cost"]["put_protection_cost_pct"] == 0.0101
     state = {"payload": old}
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -45,14 +51,16 @@ def test_native_btc_oi_recovers_without_replacing_iv_cost_or_reading_state(base_
             page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded").status
             == 200
         )
+        recover_stale_options(page, state, reading(with_oi=False))
         button = page.locator(".btc-audit-toggle")
         button.click()
         row = page.locator(".btc-maturity-table tbody tr").filter(has_text="2026-11-27")
         expect(row.locator("td").nth(5)).to_have_text("—")
         expect(row.locator("td").nth(8)).to_have_text("50%")
-        expect(row.locator("td").nth(9)).to_have_text("1.01%")
-        capture_workbench(page, "okx-option-quantity-legacy")
-        page.set_viewport_size({"width": 1280, "height": 800})
+        expect(row.locator("td").nth(9)).to_contain_text("1.01%")
+        expect(row.locator("td").nth(9)).to_contain_text("流动性可用")
+        capture_workbench(page, "okx-option-quantity-awaiting-oi")
+        narrow = page.add_style_tag(content="#page-root { max-width: 1100px; }")
         table = page.locator(".btc-maturity-table-wrap")
         table.evaluate("el=>el.scrollLeft=120")
         scroll = table.evaluate("el=>el.scrollLeft")
@@ -85,9 +93,11 @@ def test_native_btc_oi_recovers_without_replacing_iv_cost_or_reading_state(base_
             )
             == "BTC"
         )
-        capture_workbench(page, "okx-option-quantity-recovered-1280")
-        page.set_viewport_size({"width": 2560, "height": 1440})
+        capture_workbench(page, "okx-option-quantity-recovered-narrow")
+        assert page.locator("#page-root").evaluate("el => el.scrollWidth <= el.clientWidth")
+        narrow.evaluate("el => el.remove()")
         capture_workbench(page, "okx-option-quantity-recovered")
         assert not page.evaluate("document.documentElement.scrollWidth>innerWidth")
-        assert not errors and not state.get("refreshes")
+        assert state["refreshes"] == 1
+        assert not errors
         browser.close()

@@ -3,13 +3,17 @@
 from decimal import Decimal, localcontext
 
 import pytest
-from test_research_chart import snapshot
+from test_research_chart import snapshot as price_snapshot
 from test_research_price import candle, history
 
 from app.schemas.research_price import ResearchPriceAnalysis
 from app.schemas.research_technical import ResearchTrendSystems
 from app.services.research_price import analyze_history
 from app.services.research_technical import trend_systems
+
+
+def snapshot(source):
+    return price_snapshot(source, formula_version="crypto-price-v2")
 
 
 def source(count, reverse=False, pullback=False):

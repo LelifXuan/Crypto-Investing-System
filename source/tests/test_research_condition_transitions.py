@@ -182,6 +182,27 @@ def test_cross_market_gap_profile_source_and_future_clocks_stop_comparison(mutat
     run("const p=pair();" + mutation + ";assert.equal(compare(p).status,'unavailable');")
 
 
+def test_new_ema_positions_require_matching_formula_in_both_frames_and_timeframes():
+    run("""
+      const p=pair();
+      function migrate(f) {
+        f.price_formula_version='crypto-price-v3';
+        Object.assign(f.trend_systems,{formula_version:'ema-vegas-arrangement-v4',
+          ema_periods:[6,24,52]});
+        f.ema_6='105';
+      }
+      migrate(p.current.four_hour);
+      assert.equal(compare(p).status,'unavailable');
+      migrate(p.previous.four_hour);
+      assert.equal(compare(p).status,'four_hour_only');
+      migrate(p.current.daily);migrate(p.previous.daily);
+      const r=compare(p);
+      assert.equal(r.status,'comparable');
+      assert.equal(r.position.scope,'close_relative_to_own_ema6');
+      assert.equal(r.position.after,-1);
+    """)
+
+
 def test_daily_must_already_be_closed_for_its_4h_without_blocking_valid_4h():
     run("""
       let p=pair();p.previous.daily.event_time_ms+=D;

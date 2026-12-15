@@ -458,10 +458,16 @@ async def test_new_listing_refetches_one_catalogue_and_failure_does_not_clear_pr
     raw, receipts = inputs()
     now = datetime.now(timezone.utc)
     shift = now - NOW
+    # Move the listed contract with the receipts so it is still active at collection.
+    expiry = (now + timedelta(days=28)).replace(hour=8, minute=0, second=0, microsecond=0)
+    active_symbol = f"BTC-USD-{expiry:%y%m%d}-80000-P"
     for payload in raw.values():
         for row in payload["data"]:
+            if row["instId"] == SYMBOL:
+                row["instId"] = active_symbol
             if "ts" in row:
                 row["ts"] = ms(datetime.fromtimestamp(int(row["ts"]) / 1000, timezone.utc) + shift)
+    raw["option_instruments"]["data"][0]["expTime"] = ms(expiry)
     receipts = {name: at + shift for name, at in receipts.items()}
     complete = deepcopy(raw["option_instruments"])
     raw["option_instruments"]["data"] = []

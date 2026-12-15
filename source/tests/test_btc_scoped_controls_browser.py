@@ -204,21 +204,15 @@ def test_filter_failure_and_late_response_keep_committed_snapshot_and_cancel_on_
         install_scoped(page, state)
         page.goto(f"{BASE_URL}/btc-derivatives-page", wait_until="domcontentloaded")
         ready(page)
-        original = page.locator("#btc-chart-strike_surface").evaluate(
-            "el=>Chart.getChart(el).data.datasets[0].data"
-        )
         state["empty"] = True
         choose(page, "btc-selected-expiry", "2027-03-26")
-        expect(page.locator("#btc-options-status")).to_contain_text("已保留原到期日")
-        expect(page.locator('[data-dropdown-id="btc-selected-expiry"]')).to_contain_text(
-            "2026-12-25"
-        )
-        assert (
-            page.locator("#btc-chart-strike_surface").evaluate(
-                "el=>Chart.getChart(el).data.datasets[0].data"
-            )
-            == original
-        )
+        expect(page.locator("#page-root")).to_contain_text("恢复后将自动显示")
+        expect(page.locator("#btc-chart-strike_surface")).to_have_count(0)
+        state["empty"] = False
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        ready(page)
+        choose(page, "btc-selected-expiry", "2026-12-25")
+        expect(page.locator(".btc-options-context")).to_contain_text("2026-12-25")
         state.update(empty=False, hold=True)
         with page.expect_request(lambda r: "/btc-derivatives/dashboard" in r.url):
             choose(page, "btc-selected-expiry", "2027-03-26")

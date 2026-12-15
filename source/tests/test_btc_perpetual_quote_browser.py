@@ -86,13 +86,15 @@ def test_three_provider_quote_units_side_and_partial_recovery_keep_reading_state
             mode="json"
         )
         wake_reader(page)
-        expect(usdt).to_contain_text("已覆盖 1/4")
-        expect(bybit).to_contain_text("含旧值")
-        expect(bybit.locator('[data-futures-field="open_interest_quote"]')).to_have_text("—")
-        assert details.evaluate("e=>e.open")
+        expect(page.locator(".btc-warming-panel")).to_contain_text("暂无可展示")
+        expect(details).to_have_count(0)
+        expect(usdt).to_have_count(0)
+        expect(page.locator(".btc-derivatives-page")).not_to_contain_text("999,999,999")
         state["next"] = payload()
         wake_reader(page)
         expect(usdt).to_contain_text("已覆盖 2/4")
+        if not details.evaluate("e=>e.open"):
+            details.locator("summary").click()
         expect(bybit.locator('[data-futures-field="open_interest_quote"]')).to_have_text(
             "1,600,000.12 USDT"
         )
@@ -107,7 +109,7 @@ def test_three_provider_quote_units_side_and_partial_recovery_keep_reading_state
 
 
 @pytest.mark.parametrize("kind", ["quote", "pair"])
-def test_readable_facts_without_any_chart_survive_transport_failure(base_url, kind):
+def test_readable_facts_without_charts_hide_on_transport_failure_and_recover(base_url, kind):
     from test_btc_price_oi_browser import paired_payload
 
     data = payload()
@@ -167,10 +169,15 @@ def test_readable_facts_without_any_chart_survive_transport_failure(base_url, ki
         before = target.text_content()
         state["fail"] = True
         wake_reader(page)
-        expect(page.locator(".btc-operation-status")).to_contain_text("已保留上一份")
-        expect(target).to_have_text(before)
+        expect(page.locator(".btc-warming-panel")).to_contain_text("暂无可展示")
+        expect(target).to_have_count(0)
         assert state.get("failures", 0) and not state.get("refreshes", 0)
-        assert details.evaluate("e=>e.open")
-        capture_workbench(page, f"readable-{kind}-without-charts-lkg")
+        state["fail"] = False
+        wake_reader(page)
+        expect(details).to_be_visible()
+        if not details.evaluate("e=>e.open"):
+            details.locator("summary").click()
+        expect(target).to_have_text(before)
+        capture_workbench(page, f"readable-{kind}-without-charts-recovered")
         assert not errors
         browser.close()

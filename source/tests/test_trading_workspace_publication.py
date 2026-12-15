@@ -48,6 +48,7 @@ from app.services.trading_workspace.publication import (
     ACTIVE_JOB_STATUSES,
     CONTRACT_VERSION,
     PUBLICATION_SCHEMA_VERSION,
+    ComputedWorkspace,
     DependencyStatus,
     FailureCode,
     JobStatus,
@@ -618,6 +619,91 @@ async def test_different_scopes_do_not_share_a_job(database: DatabaseManager) ->
     assert await _count(database, "SELECT COUNT(*) FROM tw_refresh_job") == 3
     for receipt in (a, b, c):
         await service.await_job(receipt.job_id)
+
+
+async def test_refresh_receipt_records_computed_input_and_keeps_request_dedupe_key(
+    database: DatabaseManager,
+) -> None:
+    """Acquisition may advance the input after a cold request was queued."""
+    service = WorkspaceRefreshService(database=database)
+    await service.ensure_schema()
+    computed = ComputedWorkspace(_workspace(), "bars:acquired", SCOPE.input_sequence + 60_000)
+    requested = await service.request(SCOPE, lambda: _await(computed))
+    completed = await service.await_job(requested.job_id)
+    assert completed.status == JobStatus.SUCCESS.value
+    assert completed.input_version == computed.input_version
+    assert completed.input_sequence == computed.input_sequence
+    assert completed.dedupe_key == SCOPE.dedupe_key
+    record = await service.store.read_published(SCOPE.view_key)
+    assert record is not None
+    assert record.input_version == completed.input_version
+    assert record.input_sequence == completed.input_sequence
+    served = await service.served_view_for(requested.job_id)
+    assert served.is_success
+    assert served.error_code is None
+
+
+async def test_same_bar_late_revision_is_rejected_inside_writer_and_preserves_lkg(
+    database: DatabaseManager,
+) -> None:
+    """An older revision cannot replace a newer head with the same bar clock."""
+    service = WorkspaceRefreshService(database=database)
+    await service.ensure_schema()
+    async with database.writer_session() as session:
+        await session.execute(text("CREATE TABLE revision_probe (version TEXT NOT NULL)"))
+        await session.execute(text("INSERT INTO revision_probe VALUES ('old')"))
+
+    old_started = asyncio.Event()
+    release_old = asyncio.Event()
+    validated = []
+
+    def validator(expected):
+        async def validate(session):
+            assert database._writer_depth > 0
+            assert database._ambient_writer_session is session
+            actual = (
+                await session.execute(text("SELECT version FROM revision_probe"))
+            ).scalar_one()
+            validated.append((expected, actual))
+            if actual != expected:
+                raise StalePublication("archive revision changed before publication")
+
+        return validate
+
+    async def old_compute():
+        result = _workspace(level="130.0")
+        old_started.set()
+        await release_old.wait()
+        return ComputedWorkspace(result, "bars:old", SCOPE.input_sequence, validator("old"))
+
+    old = await service.request(replace(SCOPE, input_version="bars:old"), old_compute)
+    try:
+        await asyncio.wait_for(old_started.wait(), timeout=5)
+        async with database.writer_session() as session:
+            await session.execute(text("UPDATE revision_probe SET version = 'new'"))
+        newer = ComputedWorkspace(
+            _workspace(level="121.0"), "bars:new", SCOPE.input_sequence, validator("new")
+        )
+        fresh = await service.request(
+            replace(SCOPE, input_version="bars:new"), lambda: _await(newer)
+        )
+        published = await service.await_job(fresh.job_id)
+        assert published.status == JobStatus.SUCCESS.value
+        release_old.set()
+        rejected = await service.await_job(old.job_id)
+        assert rejected.status == JobStatus.FAILED.value
+        assert rejected.error_code == FailureCode.LATE_RESPONSE.value
+        assert validated == [("new", "new"), ("old", "new")]
+        assert await _count(database, "SELECT COUNT(*) FROM tw_publication") == 1
+        served = await service.served_view_for(old.job_id)
+        assert served.served_from == "lkg"
+        assert served.system_state is SystemState.STALE
+        assert served.snapshot_id == published.snapshot_id
+        assert served.error_code == FailureCode.LATE_RESPONSE.value
+        assert database._writer_depth == 0
+    finally:
+        release_old.set()
+        await service.shutdown()
 
 
 async def test_failed_job_frees_the_dedupe_key_for_a_retry(database: DatabaseManager) -> None:

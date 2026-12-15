@@ -8,7 +8,7 @@ data-availability state (§3.2) and must never read as a market direction
 2026-09-22 price-lag follow-up: a bundle's `mark` can itself be hours/days
 old; rendering it on first paint tells the user the wrong price for the
 200–800ms it takes the live fetch to return. We refuse to render a bundle-
-derived mark older than BUNDLE_MARK_STALE_AFTER_MS, and we align
+derived mark older than MARK_STALE_AFTER_MS, and we align
 MARK_STALE_AFTER_MS with the backend's LIVE_MARK_MAX_AGE_SECONDS (15s) so
 the chip and the service agree on what "fresh" means.
 """
@@ -24,12 +24,12 @@ def test_mark_chip_is_dynamic_and_starts_neutral() -> None:
     assert "chip chip-neutral" in ANALYSIS
 
 
-def test_stale_mark_shows_true_age_in_warning_tone() -> None:
+def test_stale_mark_is_withheld_in_neutral_tone() -> None:
     assert "MARK_STALE_AFTER_MS" in ANALYSIS
     assert "applyMarkFreshness" in ANALYSIS
-    assert "报价过期" in ANALYSIS
-    assert "chip chip-warning" in ANALYSIS
-    # the age label formats days/hours, not a fake "Live"
+    assert "报价过期" not in ANALYSIS
+    assert 'fresh ? formatNumber(markPayload.mark_price) : "—"' in ANALYSIS
+    assert 'fresh ? formatDateTime(markPayload.ts_event) : "等待最新报价"' in ANALYSIS
     assert '"实时"' in ANALYSIS
     assert 'statusChip("Live"' not in ANALYSIS
     start = ANALYSIS.index("applyMarkFreshness")
@@ -50,28 +50,18 @@ def test_mark_stale_threshold_aligned_with_backend() -> None:
     assert "MARK_STALE_AFTER_MS = 60 * 1000" not in ANALYSIS
 
 
-def test_bundle_mark_has_stale_cutoff_constant() -> None:
-    assert "BUNDLE_MARK_STALE_AFTER_MS" in ANALYSIS
-    # 30s is a deliberate buffer above the 15s fast path: a snapshot older
-    # than 30s clearly predates the page load and should never be shown
-    # even for one frame while the live fetch is in flight.
-    assert "BUNDLE_MARK_STALE_AFTER_MS = 30 * 1000" in ANALYSIS
-
-
 def test_display_latest_mark_refuses_overaged_bundle_payload() -> None:
-    # The function must inspect options.fromBundle and refuse to write
-    # latestDisplayedMark when the bundle payload exceeds the cutoff. The
-    # placeholder "等待最新报价" copy is the user-visible signal.
     start = ANALYSIS.index("function displayLatestMark(")
-    block = ANALYSIS[start : start + 1500]
+    end = ANALYSIS.index("async function enhanceLatestMark(", start)
+    block = ANALYSIS[start:end]
     assert "fromBundle" in block
-    assert "BUNDLE_MARK_STALE_AFTER_MS" in block
-    assert "等待最新报价" in block
+    assert "if (isMarkFresh(payload)" in block
 
 
 def test_display_latest_mark_keeps_strict_newer_than_previous_guard() -> None:
     # Pre-existing invariant: never let an older payload overwrite a newer
     # display. The new bundle-too-stale branch must not have weakened this.
     start = ANALYSIS.index("function displayLatestMark(")
-    block = ANALYSIS[start : start + 1500]
+    end = ANALYSIS.index("async function enhanceLatestMark(", start)
+    block = ANALYSIS[start:end]
     assert "timestamp >= Date.parse(latestDisplayedMark.ts_event)" in block

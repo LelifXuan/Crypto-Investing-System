@@ -67,7 +67,7 @@ async def classic_request(publisher):
 
 async def test_canonical_capture_independently_checks_geometry_and_old_inputs(publisher):
     request, cutoff = await classic_request(publisher)
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     assert "通道" in request.output["classicTakeaway"]
     reader = ReadingService(publisher, clock=lambda: cutoff)
     receipt = await reader.capture(request, tenant_id="local", actor_id="a")

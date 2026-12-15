@@ -1,6 +1,6 @@
 """Browser plugin unavailable; owned Playwright instance, explicit fixtures."""
 
-from automatic_read_support import wake_reader
+from automatic_read_support import recover_stale_options, wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_bybit_catalog_browser import reading as bybit_reading
 from test_btc_derivatives_overview_browser import install
@@ -15,6 +15,11 @@ def test_old_conversion_recovers_automatically_without_losing_independent_readin
     old["data_quality"].pop("option_price")
     old, changed = project_cached_option_price(old)
     assert changed
+    projected = old["options"]["maturity_ladder"][0]
+    assert projected["atm_iv"] is None  # ATM needs a verified index.
+    assert projected["protection_cost"]["put_protection_cost_pct"] is None
+    assert projected["skew_25d"]["risk_reversal"] == 0
+    assert projected["term_oi_share"] == 1
     state = {"payload": old}
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -26,14 +31,14 @@ def test_old_conversion_recovers_automatically_without_losing_independent_readin
             page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded").status
             == 200
         )
+        recover_stale_options(page, state, reading(put_delta=-0.50))
         button = page.locator(".btc-audit-toggle")
         button.click()
         row = page.locator(".btc-maturity-table tbody tr").filter(has_text="2026-11-27")
-        expect(row.locator("td").nth(8)).to_have_text("—")  # ATM needs verified index.
-        expect(row.locator("td").nth(7)).to_contain_text("0%")  # Native Delta RR survives.
+        expect(row.locator("td").nth(8)).to_have_text("50%")
         expect(row.locator("td").nth(9)).to_have_text("—")
         expect(row.locator("td").nth(10)).to_contain_text("期限 OI 100%")
-        capture_workbench(page, "option-price-legacy")
+        capture_workbench(page, "option-price-outside-delta-band")
         button.focus()
         state["next"] = reading()
         with page.expect_response(
@@ -41,11 +46,13 @@ def test_old_conversion_recovers_automatically_without_losing_independent_readin
         ):
             wake_reader(page)
         expect(row.locator("td").nth(8)).to_have_text("50%")
+        expect(row.locator("td").nth(7)).to_contain_text("0%")
         expect(row.locator("td").nth(9)).to_contain_text("1.25%")
         expect(button).to_be_focused()
         expect(button).to_have_attribute("aria-expanded", "true")
         capture_workbench(page, "option-price-recovered")
-        assert not errors and not state.get("refreshes")
+        assert state["refreshes"] == 1
+        assert not errors
         browser.close()
 
 

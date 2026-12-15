@@ -43,7 +43,7 @@ async def indicator_request(publisher):
 
 async def test_context_capture_recomputes_both_clocks_and_archives_ten_modules(publisher):
     request, cutoff = await indicator_request(publisher)
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     assert "ADX" in request.output["indicatorContextTakeaway"]
     assert "CCI" in request.output["indicatorContextTakeaway"]
     assert (

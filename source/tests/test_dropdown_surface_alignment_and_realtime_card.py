@@ -25,7 +25,7 @@ def test_dropdown_trigger_and_popover_share_editorial_surface() -> None:
 def test_realtime_mark_metadata_uses_dividers_not_tinted_cards() -> None:
     assert ".realtime-card .status-grid {" in EDITORIAL
     assert ".realtime-card .mini-card {" in EDITORIAL
-    selector = 'body[data-page="market-analysis"] .realtime-card .mini-card {'
+    selector = 'body[data-page$="-analysis"] .realtime-card .mini-card {'
     block = EDITORIAL[EDITORIAL.index(selector) :]
     block = block[: block.index("}")]
     assert "background: transparent" in block

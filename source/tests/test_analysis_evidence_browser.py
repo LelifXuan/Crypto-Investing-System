@@ -1,4 +1,4 @@
-"""Evidence renders while judgement is queued, running or failing."""
+"""Only completed, current chart evidence may become visible."""
 
 from playwright.sync_api import expect, sync_playwright
 from test_analysis_workbench import analysis_payload, capture_errors
@@ -46,7 +46,7 @@ def install_evidence(page, state):
     page.route("**/api/v1/**", route_api)
 
 
-def test_data_renders_before_decision_and_survives_decision_failure():
+def test_unpublished_data_is_hidden_during_task_and_after_failure():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -54,23 +54,21 @@ def test_data_renders_before_decision_and_survives_decision_failure():
         install_evidence(page, state)
         errors = capture_errors(page)
         page.goto(f"{BASE_URL}/indicators-page")
-        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(9)
-        expect(page.locator("#analysis-mark-close")).to_have_text("341")
-        expect(page.locator("#analysis-statusbar")).to_contain_text("交易判断更新中")
-        expect(page.locator("#analysis-statusbar .status-banner")).to_have_count(1)
+        expect(page.locator("#analysis-statusbar")).to_contain_text("正在更新分析")
+        expect(page.locator("#analysis-mark-close")).to_have_text("—")
+        expect(page.locator(".analysis-chart-grid canvas")).to_have_count(0)
+        expect(page.locator(".chart-skeleton")).to_have_count(6)
         expect(page.locator(".status-mode-badge")).to_have_count(0)
-        expect(page.locator(".analysis-skeleton-card")).to_have_count(0)
-        expect(page.locator(".analysis-is-transitioning")).to_have_count(0)
-        assert page.locator("canvas").count() == 6
         state["task"] = "error"
-        expect(page.locator(".analysis-recovery-note")).to_contain_text("保留最近有效")
-        expect(page.locator("#analysis-mark-close")).to_have_text("341")
-        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(9)
+        expect(page.locator(".analysis-recovery-note")).to_contain_text("暂不可用")
+        expect(page.locator(".chart-skeleton, .analysis-chart-grid canvas")).to_have_count(0)
+        expect(page.locator("#analysis-mark-close")).to_have_text("—")
+        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(0)
         assert errors == []
         browser.close()
 
 
-def test_new_evidence_appears_during_task_and_completed_decision_is_reread():
+def test_only_a_completed_decision_is_reread():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -82,9 +80,9 @@ def test_new_evidence_appears_during_task_and_completed_decision_is_reread():
             "data-analysis-availability", "pending"
         )
         state["empty"] = False
-        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(9, timeout=6000)
-        expect(page.locator("#analysis-mark-close")).to_have_text("341")
-        assert state.get("task", "running") == "running"
+        expect(page.locator("#analysis-statusbar")).to_contain_text("正在更新分析")
+        expect(page.locator(".analysis-chart-grid canvas")).to_have_count(0)
+        expect(page.locator("#analysis-mark-close")).to_have_text("—")
         state.update(task="completed", rsi=74)
         expect(page.locator('[data-workbench-id="analysis:rsi"] .signal-value')).to_contain_text(
             "74"
@@ -104,8 +102,8 @@ def test_instrument_switch_and_spa_exit_cancel_progress_reads():
         install_evidence(page, state)
         errors = capture_errors(page)
         page.goto(f"{BASE_URL}/indicators-page")
-        expect(page.locator("#analysis-signal-cards > .signal-card")).to_have_count(9)
-        state["rsi"] = 78
+        expect(page.locator("#analysis-statusbar")).to_contain_text("正在更新分析")
+        state.update(task="completed", rsi=78)
         page.locator('.instrument-pill[data-instrument-id="eth-usdt-perp"]').click()
         expect(page.locator('[data-workbench-id="analysis:rsi"] .signal-value')).to_contain_text(
             "78"

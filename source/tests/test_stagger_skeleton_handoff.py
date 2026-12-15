@@ -53,16 +53,17 @@ def test_key_pages_reveal_only_when_async_content_lands() -> None:
     # V2.3: Workbench refreshes do not replay whole-panel entrance effects.
     # Analysis decorates existing leaf nodes and skips unchanged chart data.
     assert "workbench.chartConfig(key, config)" in ANALYSIS
-    assert "if (prepared) renderChart(key, canvas, prepared)" in ANALYSIS
+    assert "if (!prepared) continue;\n    renderChart(key, canvas, prepared);" in ANALYSIS
     assert 'revealStagger(canvas.closest(".chart-wrap"))' not in ANALYSIS
     # Structure: the reveal fires only AFTER the async bundle lands, never
     # from a cached quick repaint (that path renders without staggering).
-    network_render = STRUCTURE.index("renderFromBundle(bundle);")
-    chart_reveal = STRUCTURE.index(
-        'revealStagger(document.getElementById("structure-chart-panel"))'
-    )
-    assert network_render < chart_reveal
-    assert "renderFromBundle(state.bundle);\n        revealStagger" not in STRUCTURE
+    network_render = STRUCTURE.index("renderFromBundle(bundle, { fromRead: true });")
+    initial = STRUCTURE.index("if (!previous) {", network_render)
+    reveal = STRUCTURE[initial:].split("}", 1)[0]
+    assert "revealStagger(chartPanel);" in reveal
+    assert "revealStagger(summaryPanel);" in reveal
+    assert STRUCTURE.count("revealStagger(chartPanel)") == 1
+    assert STRUCTURE.count("revealStagger(summaryPanel)") == 1
 
     assert EVENTS.count('revealStagger(document.getElementById("events-feed")') == 2
     assert "calc(var(--event-row) * 28ms)" in EDITORIAL

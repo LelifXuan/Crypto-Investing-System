@@ -12,6 +12,14 @@ from app.db.models.market import MarkPrice
 from app.schemas.market import MarkPriceRead
 
 
+@pytest.fixture(autouse=True)
+def catalog(monkeypatch):
+    async def get_instrument(self, instrument_id):
+        return None
+
+    monkeypatch.setattr(market_prices.MarketRepository, "get_instrument", get_instrument)
+
+
 @pytest.mark.parametrize("stored_id", [None, 37])
 def test_read_only_live_mark_serializes_without_changing_quote(monkeypatch, stored_id):
     quote = MarkPrice(

@@ -243,7 +243,7 @@ def test_analysis_assigns_an_axis_profile_to_every_chart() -> None:
     # 2026-08-18: 改为同步渲染，不再用 setTimeout 分批。
     assert "window.setTimeout(step, 0)" not in batch
     assert "workbench.chartConfig(key, config) : config" in batch
-    assert "if (prepared) renderChart(key, canvas, prepared)" in batch
+    assert "if (!prepared) continue;\n    renderChart(key, canvas, prepared);" in batch
 
 
 def test_structure_chart_never_falls_back_to_zero_price() -> None:
@@ -265,3 +265,45 @@ def test_hidden_tooltips_do_not_create_mobile_horizontal_overflow() -> None:
 
     assert "display: none;" in tooltip
     assert "display: block;" in visible
+
+
+def test_chart_frame_budget_skips_unchanged_data_and_cancels_old_selection():
+    source = (ROOT / "app/static/pages/analysis.js").read_text(encoding="utf-8")
+    batch = source[
+        source.index("async function renderChartBatch") : source.index("async function loadAll")
+    ]
+    harness = """
+import assert from 'node:assert/strict';
+let clock = 0, frames = 0, token = 1, cost = 1;
+const performance = {now: () => clock};
+const isRunActive = id => id === token;
+const restoreAnalysisCanvas = () => ({isConnected:true});
+const workbench = {chartConfig: (_, config) => config.changed ? config : null};
+let drawn = [];
+const renderChart = (key) => { clock += cost; drawn.push([key,frames]); };
+let nextAnimationFrame = async () => { frames++; };
+const defs = Array.from({length:6}, (_,i)=>['series-'+i,null,{
+  changed:false,
+  data:{datasets:[{type:"line", data:[null, 42]}, {type:"line", data:[null, null]}]},
+}]);
+await renderChartBatch(defs, token);
+assert.equal(drawn.length,0);
+assert.equal(frames,0);
+for (const [, , config] of defs) {
+  assert.equal(config.data.datasets[0].pointRadius, 3);
+  const show = config.options.plugins.legend.labels.filter;
+  assert.equal(show({datasetIndex:0}, config.data), true);
+  assert.equal(show({datasetIndex:1}, config.data), false);
+  config.changed=true;
+}
+await renderChartBatch(defs, token);
+assert.deepEqual(drawn.map(r=>r[1]),[0,0,1,1,2,2]);
+cost=10; frames=0; drawn=[];
+await renderChartBatch(defs, token);
+assert.deepEqual(drawn.map(r=>r[1]),[0,1,2,3,4,5]);
+drawn=[];
+nextAnimationFrame = async () => { token++; };
+await renderChartBatch(defs, token);
+assert.equal(drawn.length,1);
+"""
+    subprocess.run(["node", "--input-type=module", "-e", batch + harness], check=True, timeout=10)

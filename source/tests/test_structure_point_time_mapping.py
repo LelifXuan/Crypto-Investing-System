@@ -21,6 +21,17 @@ def test_geometry_uses_candle_time_before_detection_index():
         + viewport
         + r"""
 const assert = require('node:assert/strict');
+// Resolve exact duplicate timestamps and equal distances to the first bar.
+// Repeated lookups on a chart window should parse each open time only once.
+let reads = 0;
+const times = [1000, 2000, 2000, 'invalid', 4000];
+const windowBars = times.map(ts => ({get ts_open() { reads++; return ts; }}));
+assert.equal(nearestCandleIndex(windowBars, 2000), 1);
+assert.equal(nearestCandleIndex(windowBars, 3000), 1);
+assert.equal(nearestCandleIndex(windowBars, 3999), 4);
+assert.equal(nearestCandleIndex(windowBars, 'invalid', 42), 42);
+assert.equal(reads, windowBars.length);
+assert.equal(nearestCandleIndex(windowBars.slice(2), 2000), 0);
 for (const days of [7, 1, 1/6]) {
   const start = Date.UTC(2026, 0, 1);
   const candles = Array.from({length: 12}, (_, i) => ({ts_open:start+i*days*86400000}));

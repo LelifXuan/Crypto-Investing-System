@@ -21,7 +21,7 @@ def test_layer_controls_and_snapshot_meta_share_one_footer() -> None:
 
 
 def test_chart_footer_is_one_compact_flex_row() -> None:
-    selector = 'body[data-page="market-structure"] .structure-chart-footer {'
+    selector = 'body[data-page$="-structure"] .structure-chart-footer {'
     block = CSS[CSS.index(selector) :]
     block = block[: block.index("}")]
     assert "display: flex" in block

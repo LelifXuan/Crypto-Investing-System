@@ -63,7 +63,7 @@ async def test_light_cold_start_research_jobs_share_visible_dedupe_without_legac
     async def session():
         yield None
 
-    database = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock(), session=session)
+    database = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock(), writer_session=session)
     repository = SimpleNamespace(
         list_instruments=AsyncMock(return_value=[SimpleNamespace(instrument_id="btc-usdt-perp")]),
         list_candles=AsyncMock(return_value=[]),
@@ -85,6 +85,8 @@ async def test_light_cold_start_research_jobs_share_visible_dedupe_without_legac
     workbench = SimpleNamespace(refresh=Mock())
     monkeypatch.setattr(endpoint, "get_research_workbench", lambda: workbench)
     monkeypatch.setattr(main, "db_manager", database)
+    ensure_stocks = AsyncMock()
+    monkeypatch.setattr(main, "ensure_us_stock_references", ensure_stocks)
     monkeypatch.setattr(main, "MarketRepository", lambda _: repository)
     monkeypatch.setattr(main, "bootstrap_runtime_environment", lambda: None)
     monkeypatch.setattr(main, "init_network", lambda: None)
@@ -123,6 +125,7 @@ async def test_light_cold_start_research_jobs_share_visible_dedupe_without_legac
         assert {s.product for s in series} == {"SPOT"}
         assert {s.timeframe for s in series} == {"1d", "4h"}
     legacy.assert_not_awaited()
+    ensure_stocks.assert_awaited_once_with(database)
     database.disconnect.assert_awaited_once()
 
 
@@ -156,3 +159,97 @@ async def test_legacy_periodic_producer_is_full_only_and_explicit_queue_still_ru
     await worker._run_loop()
     assert calls == ["explicit"]
     assert worker._enqueue_periodic_refresh.await_count == (3 if profile == "desktop_full" else 0)
+
+
+async def test_retired_catalog_identity_is_not_a_periodic_refresh_target(monkeypatch):
+    from app.workers import precompute_worker as module
+    from app.workers.indicator_monitor import IndicatorMonitorWorker
+
+    repository = SimpleNamespace(
+        list_instruments=AsyncMock(
+            return_value=[
+                SimpleNamespace(instrument_id="bnb-usdt-perp"),
+                SimpleNamespace(instrument_id="btc-usdt-perp"),
+            ]
+        ),
+        list_indicator_observations=AsyncMock(return_value=[]),
+    )
+    enqueue = AsyncMock()
+    monkeypatch.setattr(module.precompute_service, "enqueue_hint", enqueue)
+    await module.PrecomputeWorker()._enqueue_periodic_refresh(
+        repository, (("analysis", ["analysis"], ("1d",)),)
+    )
+    ids = [call.args[0].instrument_id for call in enqueue.await_args_list]
+    assert "btc-usdt-perp" in ids and "bnb-usdt-perp" not in ids
+    stale = await IndicatorMonitorWorker._stale_instruments(repository, datetime.now(timezone.utc))
+    assert stale == ["btc-usdt-perp"]
+    repository.list_indicator_observations.assert_awaited_once()
+
+
+async def test_desktop_startup_targets_every_reference_scope(monkeypatch):
+    from app import main
+    from app.api.v1.endpoints import trading_workspace
+    from app.services.btc_derivatives.live_service import btc_derivatives_live_service
+
+    monkeypatch.setattr(settings, "worker_profile", "desktop_light")
+    monkeypatch.setattr(settings, "btc_derivatives_live_enabled", True)
+    enqueue = AsyncMock()
+    monkeypatch.setattr(main.precompute_service, "enqueue_hint", enqueue)
+    monkeypatch.setattr(trading_workspace, "warm_workspace_views", AsyncMock())
+    monkeypatch.setattr(
+        btc_derivatives_live_service, "read_published_dashboard", AsyncMock(return_value=None)
+    )
+    derivatives = Mock()
+    monkeypatch.setattr(btc_derivatives_live_service, "enqueue_refresh", derivatives)
+    await main._warm_desktop_pages(Mock())
+    targets = [call.args[0] for call in enqueue.await_args_list]
+    assert {(t.current_page, t.instrument_id, t.timeframe) for t in targets} == {
+        (page, asset + "-usdt-perp", timeframe)
+        for page in ("analysis", "structure")
+        for asset in ("btc", "eth", "okb", "hype")
+        for timeframe in ("1d", "4h", "1h", "1w", "30d")
+    } | {
+        (page, instrument, timeframe)
+        for page in ("analysis", "structure")
+        for instrument in ("sol-usdt-perp", "xqqq-usdt", "xaut-usdt")
+        for timeframe in (("1d", "4h", "1w") if instrument == "sol-usdt-perp" else ("1d", "1w"))
+    }
+    assert all(not t.visible and t.candidates == [t.current_page] for t in targets)
+    derivatives.assert_called_once()
+
+
+async def test_workspace_startup_awaits_publication_with_three_slots(monkeypatch):
+    from app.api.v1.endpoints import trading_workspace as workspace
+
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    active = peak = 0
+    requested = set()
+
+    async def schedule(refresh, session, instrument_id, market, horizon, interval, limit, profile):
+        nonlocal active, peak
+        requested.add((instrument_id, horizon))
+        active += 1
+        peak = max(active, peak)
+        return None, [], "", SimpleNamespace(joined=False, is_terminal=False, job_id=instrument_id)
+
+    async def finish(job_id):
+        nonlocal active
+        await asyncio.sleep(0)
+        active -= 1
+        return SimpleNamespace(is_terminal=True, status="success", error_code=None)
+
+    monkeypatch.setattr(workspace, "_workspace_refresh_if_due", schedule)
+    await workspace.warm_workspace_views(
+        SimpleNamespace(await_job=finish), SimpleNamespace(session=session)
+    )
+    assert peak == 3 and active == 0
+    assert requested == {
+        (asset + "-usdt-perp", horizon)
+        for asset in ("btc", "eth", "hype", "okb", "sol")
+        for horizon in ("daily", "weekly", "h4")
+    } | {
+        (asset + "-usdt", horizon) for asset in ("xaut", "xqqq") for horizon in ("daily", "weekly")
+    }

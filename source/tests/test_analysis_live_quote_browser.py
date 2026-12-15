@@ -68,8 +68,8 @@ def test_stale_successful_quote_recovers_without_manual_refresh():
         state = {"stale": True}
         install_quotes(page, state)
         page.goto(ANALYSIS_PAGE_URL)
-        expect(page.locator("#analysis-mark-price")).to_have_text("83,024.6")
-        expect(page.locator("#analysis-mark-freshness")).to_have_text("报价过期")
+        expect(page.locator("#analysis-mark-price")).to_have_text("—")
+        expect(page.locator("#analysis-mark-freshness")).to_have_text("尚无报价")
         # Drain the bounded readback of the initial refresh before testing
         # the independent five-minute periodic timer.
         for _ in range(20):
@@ -79,15 +79,15 @@ def test_stale_successful_quote_recovers_without_manual_refresh():
             if len(live_reads) >= 13:
                 break
         assert len(live_reads) == 13
-        expect(page.locator("#analysis-mark-next")).to_contain_text("每 5 分钟重试")
+        expect(page.locator("#analysis-mark-next")).to_contain_text("稍后自动重试")
         requests_before = len(state["requests"])
         state["stale"] = False
         page.clock.fast_forward(4 * 60 * 1000)
-        expect(page.locator("#analysis-mark-price")).to_have_text("83,024.6")
+        expect(page.locator("#analysis-mark-price")).to_have_text("—")
         page.clock.fast_forward(60 * 1000)
         expect(page.locator("#analysis-mark-price")).to_have_text("103.55")
         expect(page.locator("#analysis-mark-freshness")).to_have_text("实时")
-        expect(page.locator("#analysis-mark-next")).to_have_text("每 5 分钟检查更新")
+        expect(page.locator("#analysis-mark-next")).to_have_text("自动更新")
         assert len(state["requests"]) > requests_before
         assert errors == []
         browser.close()
@@ -101,14 +101,15 @@ def test_background_readback_delivers_new_quote_and_aborts_on_spa_exit():
         state = {"stale": True}
         install_quotes(page, state)
         page.goto(ANALYSIS_PAGE_URL)
-        expect(page.locator("#analysis-mark-price")).to_have_text("83,024.6")
+        expect(page.locator("#analysis-mark-next")).to_have_text("正在获取最新报价")
+        expect(page.locator("#analysis-mark-price")).to_have_text("—")
         state["stale"] = False
         page.clock.fast_forward(1000)
         expect(page.locator("#analysis-mark-price")).to_have_text("103.55")
         expect(page.locator("#analysis-mark-freshness")).to_have_text("实时")
         state["stale"] = True
         page.locator('.instrument-pill:not([data-instrument-id="btc-usdt-perp"])').first.click()
-        expect(page.locator("#analysis-mark-price")).to_have_text("83,024.6")
+        expect(page.locator("#analysis-mark-price")).to_have_text("—")
         if page.locator("#reference-tools-body").is_hidden():
             page.locator('[data-shell-action="toggle-tools"]').click()
         page.locator('.app-sidebar [data-page-link="knowledge-base"]').click()
@@ -158,12 +159,13 @@ def test_failed_live_feed_marks_old_price_and_recovers_on_periodic_refresh():
         page.clock.install()
         install_quotes(page, state)
         page.goto(ANALYSIS_PAGE_URL)
-        # Post-fix: bundle mark older than BUNDLE_MARK_STALE_AFTER_MS (30s)
+        # Post-fix: bundle mark older than MARK_STALE_AFTER_MS (15s)
         # must NOT be rendered as the current price. The card stays empty
-        # ("—") and the freshness chip degrades to "报价过期" instead of
+        # ("—") and the freshness chip reports "尚无报价" instead of
         # falsely displaying 77.21 as if it were live.
         expect(page.locator("#analysis-mark-price")).to_have_text("—")
-        expect(page.locator("#analysis-mark-freshness")).to_have_text("报价过期")
+        expect(page.locator("#analysis-mark-freshness")).to_have_text("尚无报价")
+        expect(page.locator("#analysis-mark-next")).not_to_contain_text("历史报价")
         expect(page.locator("#analysis-mark-next")).to_contain_text("重试", timeout=12000)
         state["fail"] = False
         page.clock.fast_forward(5 * 60 * 1000)

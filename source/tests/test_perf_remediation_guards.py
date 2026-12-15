@@ -6,6 +6,7 @@
 - PERF-R4: hint 预热必须带会话级去重与任务间隔，禁止 20 连发。
 """
 
+import ast
 import re
 import threading
 from datetime import UTC, datetime, timedelta
@@ -139,7 +140,24 @@ def test_worker_cpu_kernels_use_to_thread() -> None:
     assert re.search(r"asyncio\.to_thread\(\s*jsonable_encoder", COMPUTED)
     assert re.search(r"asyncio\.to_thread\(\s*self\._build_payload", MARKET)
     assert len(re.findall(r"asyncio\.to_thread\(\s*self\._terminal_summary_payload", MON_DASH)) == 2
-    assert len(re.findall(r"asyncio\.to_thread\(\s*self\._build_bundle_from_candles", SNAP)) == 2
+    # Refresh, cached candles and published candles must each await the
+    # off-loop publisher. A call count can miss one path and double-count another.
+    publishers = {
+        method.name
+        for method in ast.walk(ast.parse(SNAP))
+        if isinstance(method, ast.AsyncFunctionDef)
+        for node in ast.walk(method)
+        if isinstance(node, ast.Await)
+        and isinstance(node.value, ast.Call)
+        and ast.unparse(node.value.func) == "self._build_for_publication"
+    }
+    assert publishers == {
+        "refresh_snapshot",
+        "persist_bundle_cache",
+        "persist_bundle_from_published",
+    }
+    assert re.search(r"asyncio\.to_thread\(\s*self\._build_bundle_from_candles", SNAP)
+    assert "self._build_bundle_from_candles(" not in SNAP
     assert re.search(r"asyncio\.to_thread\(\s*dataclasses\.asdict", WORKER)
 
 

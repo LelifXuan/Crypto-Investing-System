@@ -1,7 +1,6 @@
 """Browser plugin absent: deterministic outages, recovery and real chart objects."""
 
 import os
-import re
 from pathlib import Path
 
 from automatic_read_support import wake_reader
@@ -88,7 +87,7 @@ def test_empty_http_200_fails_gate_then_recovers_without_another_live_post():
         browser.close()
 
 
-def test_empty_update_preserves_same_filter_last_known_good():
+def test_empty_update_hides_unverified_dashboard_until_recovery():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -98,15 +97,14 @@ def test_empty_update_preserves_same_filter_last_known_good():
         page.goto(f"{BASE_URL}/btc-derivatives-page", wait_until="domcontentloaded")
         canvas = page.locator('[data-chart-id="leverage_pressure_timeline"] canvas')
         expect(canvas).to_be_visible()
-        chart_values = (
-            "el=>window.Chart.getChart(el).data.datasets.map(({label,data})=>({label,data}))"
-        )
-        original = canvas.evaluate(chart_values)
         state["available"] = False
         wake_reader(page)
-        expect(page.locator("#page-root")).to_contain_text("保留上次衍生品快照")
+        expect(page.locator("#page-root")).to_contain_text("恢复后将自动显示")
+        expect(canvas).to_have_count(0)
+        expect(page.locator(".btc-direction-overview")).to_have_count(0)
+        state["available"] = True
+        wake_reader(page)
         expect(canvas).to_be_visible()
-        assert canvas.evaluate(chart_values) == original
         assert state.get("posts", 0) == 0
         capture(page, "last-known-good")
         assert not errors, errors
@@ -135,7 +133,7 @@ def test_spa_exit_stops_empty_recovery_timer():
         browser.close()
 
 
-def test_background_empty_reads_keep_chart_without_restarting_source_refresh():
+def test_background_empty_reads_withhold_chart_without_restarting_source_refresh():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 2560, "height": 1440})
@@ -146,23 +144,43 @@ def test_background_empty_reads_keep_chart_without_restarting_source_refresh():
         canvas = page.locator('[data-chart-id="leverage_pressure_timeline"] canvas')
         expect(canvas).to_be_visible()
         state["available"] = False
-        original = canvas.evaluate(
-            "el=>window.Chart.getChart(el).data.datasets.map(({label,data})=>({label,data}))"
-        )
         wake_reader(page)
-        expect(page.locator("#page-root")).to_contain_text("保留上次衍生品快照")
+        expect(page.locator("#page-root")).to_contain_text("恢复后将自动显示")
         page.clock.run_for(1_801_000)
         page.wait_for_timeout(100)
         assert state.get("posts", 0) == 0 and not state.get("held")
         assert 2 <= state["reads"] <= 40, "Thirty minutes must not create a request storm"
-        expect(canvas).to_be_visible()
-        assert (
-            canvas.evaluate(
-                "el=>window.Chart.getChart(el).data.datasets.map(({label,data})=>({label,data}))"
-            )
-            == original
+        expect(canvas).to_have_count(0)
+        expect(page.locator("#page-root")).to_contain_text("恢复后将自动显示")
+        browser.close()
+
+
+def test_repeated_empty_reads_preserve_open_filter_and_allow_recovery():
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        page.clock.install()
+        state = {}
+        install(page, state)
+        page.goto(f"{BASE_URL}/btc-derivatives-page", wait_until="domcontentloaded")
+        page.clock.run_for(1100)
+        expect(page.locator("#page-root")).to_have_attribute("data-btc-fetch-state", "idle")
+        control = page.locator('[data-dropdown-id="btc-strike-range"]')
+        control.click()
+        page.evaluate(
+            "window.originalFilter=document.querySelector('[data-dropdown-id=\"btc-strike-range\"]')"
         )
-        # Accelerating a 30-minute virtual clock can make an intercepted read
-        # time out; both the empty-response and timeout notice preserve LKG.
-        expect(page.locator("#page-root")).to_contain_text(re.compile("保留.*衍生品快照"))
+        for delay in (6000, 11000):
+            before = state["reads"]
+            with page.expect_response(lambda r: "/btc-derivatives/dashboard?" in r.url):
+                page.clock.run_for(delay)
+            expect(page.locator("#page-root")).to_have_attribute("data-btc-fetch-state", "idle")
+            assert state["reads"] > before
+            assert page.evaluate("window.originalFilter.isConnected")
+            expect(page.get_by_role("option", name="全部", exact=True)).to_be_visible()
+        page.get_by_role("option", name="全部", exact=True).click()
+        expect(control).to_contain_text("全部")
+        state["available"] = True
+        wake_reader(page)
+        expect(page.locator('[data-chart-id="leverage_pressure_timeline"] canvas')).to_be_visible()
         browser.close()

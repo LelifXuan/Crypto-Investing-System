@@ -123,7 +123,7 @@ async def test_new_reading_independent_text_full_capture_and_old_graph_unchanged
     rules = version_rules("research-reading-v25")
     old = version_rules()
     assert len(rules.files) == 27 and all(rules.files[k] == v for k, v in old.files.items())
-    assert current_rules().reader_version == "research-reading-v27"
+    assert current_rules().reader_version == "research-reading-v28"
     before = await counts(publisher)
     monkeypatch.setattr(research_readings, "current_rules", lambda: rules)
     service = ReadingService(publisher, clock=lambda: at + timedelta(minutes=1))

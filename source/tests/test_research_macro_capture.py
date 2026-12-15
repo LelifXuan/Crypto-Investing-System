@@ -5,40 +5,40 @@ import subprocess
 from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import pytest
+from research_ema_rule_archive import archived_rules
 from test_research_macro_analysis import NOW, add_actual, add_forecast, add_prices
 from test_research_publication import publisher as publisher
 from test_research_temporal import counts
 
-from app.schemas.research_reading import ReadingCaptureRequest, ReadingRules
+from app.schemas.research_reading import ReadingCaptureRequest
 from app.services.research_archive_inventory import inventory_archive
 from app.services.research_macro_analysis import ResearchMacroAnalysisService
 from app.services.research_reading_inputs import ReadingError
 from app.services.research_reading_rules import (
-    MACRO_RULE_FILES,
-    RULE_ROOT,
-    content_hash,
     validate_artifact,
-    validate_rules,
 )
 from app.services.research_readings import ReadingService
 from app.services.research_technical import trend_systems
 
 
 def macro_rules():
-    files = {name: (RULE_ROOT / name).read_bytes().decode("utf-8") for name in MACRO_RULE_FILES}
-    return validate_rules(
-        ReadingRules(
-            reader_version="research-reading-v21", files=files, rule_digest=content_hash(files)
-        )
-    )
+    return archived_rules("research-reading-v21")
 
 
 def macro_output(state):
+    with TemporaryDirectory() as folder:
+        for name, source in macro_rules().files.items():
+            (Path(folder) / name).write_bytes(source.encode())
+        return _macro_output(state, Path(folder) / "reading_v21.js")
+
+
+def _macro_output(state, entry):
     source = (
-        f"import{{researchReading}}from{json.dumps((RULE_ROOT / 'reading_v21.js').as_uri())};"
+        f"import{{researchReading}}from{json.dumps(entry.as_uri())};"
         'import{readFileSync}from"node:fs";'
         'const s=JSON.parse(readFileSync(0,"utf8")),before=JSON.stringify(s);'
         "const result=researchReading(s);if(JSON.stringify(s)!==before)"

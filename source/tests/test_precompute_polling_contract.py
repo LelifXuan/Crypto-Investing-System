@@ -13,7 +13,8 @@ def test_polling_requires_explicit_completion_and_handles_unknown_and_abort():
 import assert from 'node:assert/strict';
 globalThis.window = globalThis;
 const {{ api }} = await import({json.dumps(api)});
-const {{ waitForPrecomputeTask }} = await import({json.dumps(polling)});
+const {{ waitForPrecomputeTask, createTaskRereader, waitForPollRemainder }} =
+    await import({json.dumps(polling)});
 let events = ['queued', 'running', 'completed'];
 api.getTaskStatus = async () => ({{ status: events.shift() }});
 let progress = [];
@@ -30,6 +31,37 @@ const controller = new AbortController();
 controller.abort();
 await assert.rejects(waitForPrecomputeTask('known', {{ signal: controller.signal }}),
                      error => error.name === 'AbortError');
+
+// The old endpoint answers immediately. Only the remainder is slept, never
+// another full poll after an already completed wait.
+const delays = [];
+const originalTimer = globalThis.setTimeout;
+globalThis.setTimeout = (callback, ms) => {{ delays.push(ms); queueMicrotask(callback); }};
+await waitForPollRemainder(performance.now() - 1600, 1500);
+assert.equal(delays.length, 0);
+await waitForPollRemainder(performance.now() - 500, 1500);
+assert.equal(delays.length, 1);
+assert(delays[0] > 0 && delays[0] <= 1000);
+globalThis.setTimeout = originalTimer;
+
+// Completions arriving during a GET cause a single follow-up read. A late
+// response must never overtake that next publication.
+let release;
+const held = new Promise(resolve => {{ release = resolve; }});
+let reads = 0;
+const reread = createTaskRereader(async () => {{
+  if (++reads === 1) await held;
+}});
+const first = reread();
+assert.equal(first, reread());
+await Promise.resolve();
+const second = reread();
+assert.equal(reads, 1);
+assert.equal(second, reread());
+assert.notEqual(first, second);
+release();
+await Promise.all([first, second]);
+assert.equal(reads, 2);
 """
     result = subprocess.run(
         ["node", "--input-type=module", "-e", script], cwd=root, capture_output=True, text=True

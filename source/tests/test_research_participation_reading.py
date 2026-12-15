@@ -106,7 +106,7 @@ async def test_candidate_exact_independent_text_and_capture(publisher, monkeypat
     assert len(rules.files) == 30 and all(rules.files[k] == v for k, v in frozen.files.items())
     # v25 的冻结摘要按全 LF 规范化核对（原因见 FROZEN_V25_DIGEST 注释）。
     assert _lf_digest(frozen.files) == FROZEN_V25_DIGEST
-    assert current_rules().reader_version == "research-reading-v27"
+    assert current_rules().reader_version == "research-reading-v28"
     monkeypatch.setattr(research_readings, "current_rules", lambda: rules)
     before = await counts(publisher)
     service = ReadingService(publisher, clock=lambda: at + timedelta(minutes=1))

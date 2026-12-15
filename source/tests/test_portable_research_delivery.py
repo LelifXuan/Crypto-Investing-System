@@ -98,7 +98,7 @@ def test_research_delivery_metadata_matches_current_pipeline():
     metadata = research_metadata(root)
     assert tuple(metadata["assets"]) == ASSETS and tuple(metadata["timeframes"]) == TIMEFRAMES
     assert metadata["home_path"] == "/research-page" and metadata["execution_authority"] == "none"
-    assert metadata["reader_version"] == "research-reading-v27"
+    assert metadata["reader_version"] == "research-reading-v28"
     assert metadata["whole_explanation_replay"] is True
     assert metadata["replay_contract"] == "research-reading-artifact-v1"
 
@@ -257,10 +257,12 @@ def test_current_package_preserves_macro_and_dynamic_replay_dependencies(tmp_pat
 
 
 def test_cold_package_validation_cannot_use_host_paths_or_paid_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("APP_VERSION", "host-version")
     monkeypatch.setenv("PYTHONPATH", "host-source")
     monkeypatch.setenv("APP_RESOURCE_ROOT", "host-resource")
     monkeypatch.setenv("COINGLASS_API_KEY", "test-host-credential")
     env = package_environment(tmp_path / "source", tmp_path / "output", 8129)
+    assert "APP_VERSION" not in env
     assert env["PYTHONPATH"] == "" and env["PYTHONHOME"] == ""
     assert env["APP_RESOURCE_ROOT"] == str(tmp_path / "source")
     assert env["COINGLASS_API_KEY"] == "" and env["RESEARCH_EXTERNAL_READS_ENABLED"] == "false"

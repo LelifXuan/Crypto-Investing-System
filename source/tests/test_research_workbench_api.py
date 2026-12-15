@@ -115,7 +115,7 @@ async def test_published_snapshot_and_display_window_are_read_only_and_lossless(
     assert chart["points"][-20:] == small_chart.json()["points"]
     assert chart["input_hash"] == a.json()["analysis"]["input_hash"]
     assert chart["points"][-1]["ema"]["676"] is None
-    assert chart["points"][-1]["ema"]["90"] == a.json()["analysis"]["ema"]["90"]["value"]
+    assert chart["points"][-1]["ema"]["52"] == a.json()["analysis"]["ema"]["52"]["value"]
     assert not service.jobs._tasks, "immutable chart reads created a refresh job"
     assert all(isinstance(row["close"], str) and row["closed"] for row in large.json())
     assert (await client.get("/api/v1/research/snapshots/absent")).status_code == 404

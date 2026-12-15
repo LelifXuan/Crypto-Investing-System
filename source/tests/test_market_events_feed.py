@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from xml.etree import ElementTree
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -12,6 +13,7 @@ from app.db.base import Base
 from app.db.models.instrument import Instrument
 from app.db.models.market import MarketEvent
 from app.repositories.market_repository import MarketRepository
+from app.services import market_events_feed as feed
 from app.services.market_event_sources import MarketEventSource, load_market_event_sources
 from app.services.market_events_feed import FeedEntry, MarketEventFeedService
 
@@ -60,6 +62,41 @@ class DummyRepo:
 
     async def add_market_event_links(self, links):
         self.links.extend(links)
+
+
+async def test_feed_uses_detected_route_and_continues_after_redacted_failures(monkeypatch, caplog):
+    @asynccontextmanager
+    async def read_session():
+        yield None
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/unreachable":
+            raise httpx.ConnectError("private-proxy-detail", request=request)
+        if request.url.path == "/restricted":
+            return httpx.Response(403)
+        if request.url.path == "/old":
+            return httpx.Response(308, headers={"location": "/new"})
+        return httpx.Response(200, text="<rss><channel/></rss>")
+
+    def factory(key, **kwargs):
+        assert key == "market_events"
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(feed.db_manager, "session", read_session)
+    monkeypatch.setattr(feed, "MarketRepository", lambda _: DummyRepo())
+    monkeypatch.setattr(feed, "client_for_source", factory)
+    service = MarketEventFeedService(DummyRepo())
+    service.sources = [
+        MarketEventSource(name, name, f"https://feed.test/{name}?key=private-key", "news")
+        for name in ("unreachable", "restricted", "old")
+    ]
+    assert await service.sync_default_feeds() == 0
+    assert seen == ["/unreachable", "/restricted", "/old", "/new"]
+    assert "ConnectError" in caplog.text and "HTTP_403" in caplog.text
+    assert "private-proxy-detail" not in caplog.text and "private-key" not in caplog.text
 
 
 async def test_match_instruments_from_keywords() -> None:

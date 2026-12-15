@@ -12,11 +12,13 @@ worker 从不回写），而 ``tw_judgment_tracking`` 记录**发布之后**按�
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from app.api.v1.endpoints import trading_workspace as endpoint
 from app.api.v1.endpoints.trading_workspace import _judgment_lifecycle
 
 JUDGMENT_ID = "tw-snap#opp:btc-usdt-perp:daily:breakout_retest:long"
@@ -46,6 +48,8 @@ def tracking_row(**overrides: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     "kind,outcome,label",
     [
+        ("path_ambiguous", "path_ambiguous", "路径歧义，先后不明"),
+        ("observation_exhausted", "observation_exhausted", "观察窗口用尽"),
         ("target_hit", "target_hit", "已到目标"),
         ("stop_hit", "stop_hit", "已触及止损"),
         ("invalidated", "invalidated", "触发前失效"),
@@ -108,6 +112,14 @@ def test_watching_statuses_report_waiting(status: str) -> None:
 
 
 # ---------------------------------------------------------------- 不可用 / 无游标
+
+
+def test_paused_is_not_watching():
+    row = _judgment_lifecycle(
+        judgment(), tracked(**tracking_row(status="paused", phase="watching"))
+    )
+    assert row["phase"] == "unknown"
+    assert "暂停" in row["label"]
 
 
 def test_unavailable_tracking_is_not_reported_as_watching() -> None:
@@ -193,26 +205,35 @@ def test_view_keeps_frozen_state_in_technical_detail() -> None:
 
 # ---------------------------------------------------------------- 未收盘 K 线
 
-ENDPOINT = (
-    Path(__file__).resolve().parents[1] / "app/api/v1/endpoints/trading_workspace.py"
-).read_text(encoding="utf-8")
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("forming", [True, False], ids=["unclosed-bar", "no-bars"])
+async def test_evolution_only_uses_closed_bars(monkeypatch, forming):
+    """A forming daily low below the stop cannot invalidate the judgment."""
+    opened = datetime.now(UTC) - timedelta(hours=1)
+    row = judgment(
+        direction="long",
+        as_of=opened.isoformat(),
+        trigger_json='{"entry_zone_low":"100","entry_zone_high":"101"}',
+        invalidation_json='{"protective_stop":"99"}',
+    )
 
-def test_evolution_only_uses_closed_bars() -> None:
-    """演变重算不得拿**未收盘**的 K 线当证据。
+    async def candles(*args):
+        if not forming:
+            return []
+        return [
+            dict(
+                ts_open=opened, source="gate", created_at=opened, high="102", low="98", close="100"
+            )
+        ]
 
-    2026-11-22 实测缺陷：日线 11-21 那根在 11-21 20:39 采集时还没收盘，
-    演变只按 ``close_at > as_of`` 过滤发布前，于是把正在形成的当根当成后续
-    证据，用它的 low 比保护止损 ⇒ 判成 ``invalidated``，而 worker 侧仍是
-    ``pending``。未收盘 K 线的 low 只是"到目前为止的最低点"，不是事实。
-    """
-    assert "if close_at > now_ms:" in ENDPOINT
-    # 断言这段守卫在 evaluate_judgment_bar 之前，而不是写在循环外当装饰
-    guard = ENDPOINT.index("if close_at > now_ms:")
-    evaluate = ENDPOINT.index("outcome = evaluate_judgment_bar(")
-    assert guard < evaluate, "未收盘守卫必须在判定之前生效"
-
-
-def test_evolution_reports_no_bars_instead_of_fabricating() -> None:
-    """没有可判 K 线时必须是 ``unknown_no_bars``，不能编一个结论。"""
-    assert 'return {"status": "unknown_no_bars", "bars_checked": 0, "states": []}' in ENDPOINT
+    monkeypatch.setattr(endpoint, "_load_candles", candles)
+    result = await endpoint._judgment_evolution(
+        None, instrument_id="btc-usdt-perp", horizon="daily", judgments=[row]
+    )
+    assert result == {
+        "status": "unknown_no_bars",
+        "bars_checked": 0,
+        "states": [],
+        "derived_only": True,
+    }

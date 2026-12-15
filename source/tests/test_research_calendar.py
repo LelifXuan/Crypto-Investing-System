@@ -107,7 +107,7 @@ async def test_frozen_calendar_source_and_explanation_survive_current_source_cha
 ):
     request, at = await calendar_request(publisher)
     result = request.output
-    assert result["version"] == "research-reading-v27"
+    assert result["version"] == "research-reading-v28"
     assert "美国非农，2026-11-06 13:30 UTC" in result["macroTakeaway"]
     assert request.inputs["calendar"]["calendar_id"] in result["inputIds"]
     reader = ReadingService(publisher, clock=lambda: at + timedelta(minutes=1))

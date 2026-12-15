@@ -1,0 +1,164 @@
+{
+  "probed_at": "2026-12-01T17:43:56.061377+00:00",
+  "evidence_type": "live_source_isolated_fetch_persist_readback",
+  "proxy": "configured-system-proxy",
+  "scope": "fetch -> isolated SQLite -> readback; no worker/publication/browser acceptance",
+  "sources": {
+    "crypto.cointelegraph.markets": {
+      "status": "success",
+      "persisted": 20,
+      "routes": {
+        "direct": {
+          "entry_url": "https://cointelegraph.com/rss/tag/markets",
+          "http": [
+            {
+              "status_code": 200,
+              "content_type": "application/xml; charset=utf-8",
+              "bytes": 53686,
+              "body_sha256": "fbe26d290c06105dcb85dbd1accbdd8bb2259ac9b409d76adf822b36b9ce427f"
+            }
+          ],
+          "route": "direct",
+          "fetched": 20,
+          "status": "success",
+          "persisted": 20,
+          "readback": 20,
+          "latest_source_time": "2026-12-01T17:09:16+00:00",
+          "sample_event_id": "feed-13783f1091b003e44bbc0813",
+          "sample_title_sha256": "f4d0f2f0028456c6c31ccef36ece5cc1a7b1f3c308a2974ac2ac74985c627127",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        },
+        "proxy": {
+          "entry_url": "https://cointelegraph.com/rss/tag/markets",
+          "http": [
+            {
+              "status_code": 200,
+              "content_type": "application/xml; charset=utf-8",
+              "bytes": 53686,
+              "body_sha256": "d058356b5525e09938316da5dc2887f424f2f1badd6058b9f0eddafe15710a53"
+            }
+          ],
+          "route": "proxy",
+          "fetched": 20,
+          "status": "success",
+          "persisted": 20,
+          "readback": 20,
+          "latest_source_time": "2026-12-01T17:09:16+00:00",
+          "sample_event_id": "feed-13783f1091b003e44bbc0813",
+          "sample_title_sha256": "f4d0f2f0028456c6c31ccef36ece5cc1a7b1f3c308a2974ac2ac74985c627127",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        }
+      }
+    },
+    "crypto.newsbtc.rss": {
+      "status": "success",
+      "persisted": 10,
+      "routes": {
+        "direct": {
+          "entry_url": "https://www.newsbtc.com/feed/",
+          "http": [
+            {
+              "status_code": 200,
+              "content_type": "application/rss+xml; charset=UTF-8",
+              "bytes": 232758,
+              "body_sha256": "bfaa91442ba61dc32b8efe597b038f578a0d5cc9c5e1d200be493e2e424af07a"
+            }
+          ],
+          "route": "direct",
+          "fetched": 10,
+          "status": "success",
+          "persisted": 10,
+          "readback": 10,
+          "latest_source_time": "2026-12-01T13:51:09+00:00",
+          "sample_event_id": "feed-0b18160475a3f1c6a8b5adf0",
+          "sample_title_sha256": "049a7924a5dac3f87bf9c511fcd20b8c590ada718f0015a66a7b949f5d2a22de",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        },
+        "proxy": {
+          "entry_url": "https://www.newsbtc.com/feed/",
+          "http": [
+            {
+              "status_code": 200,
+              "content_type": "application/rss+xml; charset=UTF-8",
+              "bytes": 232758,
+              "body_sha256": "bfaa91442ba61dc32b8efe597b038f578a0d5cc9c5e1d200be493e2e424af07a"
+            }
+          ],
+          "route": "proxy",
+          "fetched": 10,
+          "status": "success",
+          "persisted": 10,
+          "readback": 10,
+          "latest_source_time": "2026-12-01T13:51:09+00:00",
+          "sample_event_id": "feed-0b18160475a3f1c6a8b5adf0",
+          "sample_title_sha256": "049a7924a5dac3f87bf9c511fcd20b8c590ada718f0015a66a7b949f5d2a22de",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        }
+      }
+    },
+    "crypto.utoday.rss": {
+      "status": "success",
+      "persisted": 20,
+      "routes": {
+        "direct": {
+          "entry_url": "https://u.today/rss",
+          "http": [
+            {
+              "status_code": 301,
+              "content_type": "text/html; charset=utf-8",
+              "bytes": 338,
+              "body_sha256": "6ce64e123ed23018ad11fb6d209e9806c424ef4240d37e52e5401000b5b60c09"
+            },
+            {
+              "status_code": 200,
+              "content_type": "application/rss+xml; charset=utf-8",
+              "bytes": 54465,
+              "body_sha256": "ca08e59d190a7c10a31ec06a918cf21879db94beedfff0a993ef00cec8c9b480"
+            }
+          ],
+          "route": "direct",
+          "fetched": 20,
+          "status": "success",
+          "persisted": 20,
+          "readback": 20,
+          "latest_source_time": "2026-12-01T15:50:20+00:00",
+          "sample_event_id": "feed-433dfe2bfac889e1a15fac27",
+          "sample_title_sha256": "d8b56096577aba9a9f4175cf78f022930d1e14be976a33fdb7d4fa9d92353aaa",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        },
+        "proxy": {
+          "entry_url": "https://u.today/rss",
+          "http": [
+            {
+              "status_code": 301,
+              "content_type": "text/html; charset=utf-8",
+              "bytes": 338,
+              "body_sha256": "6ce64e123ed23018ad11fb6d209e9806c424ef4240d37e52e5401000b5b60c09"
+            },
+            {
+              "status_code": 200,
+              "content_type": "application/rss+xml; charset=utf-8",
+              "bytes": 54465,
+              "body_sha256": "ca08e59d190a7c10a31ec06a918cf21879db94beedfff0a993ef00cec8c9b480"
+            }
+          ],
+          "route": "proxy",
+          "fetched": 20,
+          "status": "success",
+          "persisted": 20,
+          "readback": 20,
+          "latest_source_time": "2026-12-01T15:50:20+00:00",
+          "sample_event_id": "feed-433dfe2bfac889e1a15fac27",
+          "sample_title_sha256": "d8b56096577aba9a9f4175cf78f022930d1e14be976a33fdb7d4fa9d92353aaa",
+          "source_identity_verified": true,
+          "title_and_time_nonempty": true
+        }
+      }
+    }
+  }
+}

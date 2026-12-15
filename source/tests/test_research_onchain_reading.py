@@ -37,7 +37,7 @@ async def test_whole_explanation_contains_provisional_scope_and_replays_exact_in
     request, before = await request_with_onchain(publisher, onchain)
     service, state = onchain
     after = request.output
-    assert after["version"] == "research-reading-v27"
+    assert after["version"] == "research-reading-v28"
     assert (
         "初值待复核" in after["onchainTakeaway"]
         and "不能当作投资者净买卖" in after["fundingTakeaway"]

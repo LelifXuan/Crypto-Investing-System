@@ -13,6 +13,8 @@ def test_private_bundle_source_and_runtime_cache_are_distinct():
     for name in [
         "nul",
         "source/runtime/cache/a.json",
+        "source/rt/storage_manifest.json",
+        "audit-artifacts/ui/page.png",
         "source/runtime/data/a.db",
         "source/tests/screenshots/a.png",
         "source/.env",

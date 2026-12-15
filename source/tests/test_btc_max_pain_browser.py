@@ -1,6 +1,6 @@
 """Browser plugin unavailable; verify payout gaps through repository Playwright."""
 
-from automatic_read_support import wake_reader
+from automatic_read_support import recover_stale_options, wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_derivatives_overview_browser import install
 from test_btc_max_pain_coverage import dashboard, legacy_payload, point
@@ -90,9 +90,15 @@ def test_partial_oi_withdraws_only_affected_payout_and_auto_recovers_without_mov
         browser.close()
 
 
-def test_legacy_price_is_removed_while_observed_oi_iv_and_cost_keep_rendering(base_url):
+def test_legacy_max_pain_is_withdrawn_until_a_verified_snapshot_recovers(base_url):
     view, refresh = project_cached_max_pain(legacy_payload())
     assert refresh
+    term = view["options"]["maturity_ladder"][0]
+    assert term["max_pain"] is None
+    assert term["max_pain_evidence"]["reason"] == "unverified_oi_coverage"
+    assert term["put_wall"] == "80000" and term["total_oi"] == "200"
+    assert term["atm_iv"] == 0.5
+    assert term["protection_cost"]["put_protection_cost_pct"] == 0.02
     state = {"payload": view}
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -100,13 +106,18 @@ def test_legacy_price_is_removed_while_observed_oi_iv_and_cost_keep_rendering(ba
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         install(page, state)
-        page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded")
+        assert (
+            page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded").status
+            == 200
+        )
+        recover_stale_options(page, state, dashboard(history=history()).model_dump(mode="json"))
         first = page.locator(".btc-maturity-table tbody tr").first
-        expect(first.locator(".btc-max-pain")).to_have_text("—")
         expect(first.locator("td").nth(4)).to_contain_text("$80,000")
-        expect(first.locator("td").nth(8)).not_to_have_text("—")
+        expect(first.locator("td").nth(6)).to_contain_text("$80,000")
+        expect(first.locator(".btc-max-pain")).to_have_text("$80,000")
+        expect(first.locator("td").nth(8)).to_have_text("50%")
         expect(first.locator("td").nth(9)).to_contain_text("2%")
         page.locator(".btc-audit-toggle").click()
-        capture_workbench(page, "max-pain-legacy-withdrawal")
+        capture_workbench(page, "max-pain-legacy-recovered")
         assert not errors
         browser.close()

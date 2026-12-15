@@ -1,22 +1,19 @@
 """guide-fab flaky 诊断工具（保留在仓库供专项排查复用）。
 
-完整复刻 test_knowledge_user_guides 的测试序列（含 capture_workbench 截图时序），
+复用 test_knowledge_user_guides 的在役页面和截图时序，
 挂全局事件追踪（keydown/click/pointerdown capture + hidden 属性 MutationObserver），
 循环跑到 reload 后面板未恢复展开为止，输出关闭事件的完整 trace。
 """
 
-import sys
+import os
 import time
+from pathlib import Path
 
-sys.path.insert(0, "tests")
+from playwright.sync_api import sync_playwright
+from test_knowledge_user_guides import PAGES, reveal_navigation
+from test_strategy_operator_commands import install_strategy_fixture
+from test_workbench_browser_contract import BASE_URL, capture_workbench
 
-from pathlib import Path  # noqa: E402
-
-from playwright.sync_api import sync_playwright  # noqa: E402
-from test_strategy_operator_commands import install_strategy_fixture  # noqa: E402
-
-BASE = "http://127.0.0.1:8002"
-SHOTS = Path(__file__).resolve().parents[2] / "audit-artifacts" / "perf-probe" / "shots"
 KEY = "terminal.guide.expanded"
 
 INIT = """
@@ -63,12 +60,6 @@ new MutationObserver((muts) => {
 """
 
 
-def reveal_navigation(page):
-    opener = page.get_by_role("button", name="打开导航", exact=True)
-    if opener.is_visible():
-        opener.click()
-
-
 def wait_true(fn, timeout=5.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -82,7 +73,7 @@ def run_once(browser, pid, route, width, height, attempt):
     page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion="reduce")
     install_strategy_fixture(page)
     page.add_init_script(INIT.replace("%KEY%", f"{KEY}.{pid}"))
-    page.goto(f"{BASE}{route}")
+    page.goto(f"{BASE_URL}{route}")
     fab = page.locator(".page-guide-fab")
     fab.wait_for(state="attached")
     reveal_navigation(page)
@@ -90,7 +81,7 @@ def run_once(browser, pid, route, width, height, attempt):
     assert panel.is_hidden()
     fab.click()
     assert wait_true(lambda: panel.is_visible())
-    page.screenshot(path=str(SHOTS / f"flake-{attempt}-open.png"))
+    capture_workbench(page, f"flake-{attempt}-open")
     fab.click()
     assert wait_true(lambda: panel.is_hidden())
     fab.press("Enter")
@@ -102,6 +93,7 @@ def run_once(browser, pid, route, width, height, attempt):
     reveal_navigation(page)
     fab.press("Space")
     ok_before = wait_true(lambda: panel.is_visible())
+    before_reload = page.evaluate("window.__trace")
     page.reload()
     restored = wait_true(lambda: panel.is_visible(), timeout=5.0)
     trace = page.evaluate("window.__trace")
@@ -110,27 +102,22 @@ def run_once(browser, pid, route, width, height, attempt):
         f"attempt {attempt} ({pid} {width}x{height}): before_ok={ok_before} "
         f"restored={restored} ls_after_reload={ls}"
     )
-    if not restored:
-        print("--- TRACE (failure) ---")
-        for row in trace:
-            print("   ", row)
-        page.screenshot(path=str(SHOTS / f"flake-{attempt}-FAIL.png"))
+    if not (ok_before and restored):
+        for phase, rows in (("before reload", before_reload), ("after reload", trace)):
+            print(phase, rows)
+        capture_workbench(page, f"flake-{attempt}-FAIL")
     page.close()
-    return restored
+    return ok_before and restored
 
 
-with sync_playwright() as pw:
-    browser = pw.chromium.launch()
-    cases = [
-        ("monitoring-overview", "/monitoring-page", 1100, 800),
-        ("ai-strategy", "/strategy-page", 1100, 800),
-        ("btc-derivatives", "/btc-derivatives-page", 390, 844),
-    ]
-    failures = 0
-    for attempt in range(1, 13):
-        pid, route, w, h = cases[(attempt - 1) % len(cases)]
-        if not run_once(browser, pid, route, w, h, attempt):
-            failures += 1
-            break
-    print(f"done, failures={failures}")
-    browser.close()
+if __name__ == "__main__":
+    os.environ.setdefault(
+        "WORKBENCH_SCREENSHOT_DIR", str(Path(__file__).resolve().parents[1] / "reports/guide-flake")
+    )
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        for attempt in range(1, 13):
+            for pid, route in PAGES:
+                if not run_once(browser, pid, route, 2560, 1440, attempt):
+                    raise SystemExit(1)
+        browser.close()

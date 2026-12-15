@@ -49,16 +49,27 @@ def test_display_dmi_formula_and_availability(state, viewport):
         card = page.locator('[data-workbench-id="analysis:adx"]')
         expect(card).to_be_visible()
         value = card.locator(".signal-number")
+        viz = card.locator(".signal-viz--adx")
         if state == "old_math":
             expect(value).to_have_text("100 / 25 / 0")
             expect(card).to_contain_text("正向DI高于负向DI")
+            expect(viz.locator(".viz-bar-row")).to_have_count(3)
+            expect(viz.locator('[data-viz-key="ADX"] i')).to_have_attribute("data-viz-value", "100")
+            expect(viz.locator('[data-viz-key="+DI"] i')).to_have_attribute("data-viz-value", "25")
+            expect(viz.locator('[data-viz-key="-DI"] i')).to_have_attribute("data-zero", "true")
         elif state == "undefined":
             expect(value).to_have_text("待确认 / 待确认 / 待确认")
             expect(card).to_contain_text("尚未形成可用")
             expect(card).not_to_contain_text("单向运动强度较弱")
+            expect(viz.locator(".viz-bar-row")).to_have_count(3)
+            expect(viz.locator("i")).to_have_count(0)
+            expect(viz.locator("b")).to_have_text(["—", "—", "—"])
         else:
             expect(value).to_have_text("0 / 0 / 0")
             expect(card).to_contain_text("单向运动强度较弱")
+            expect(viz.locator("i")).to_have_count(3)
+            expect(viz.locator('i[data-zero="true"]')).to_have_count(3)
+            expect(viz.locator('i[data-viz-value="0"]')).to_have_count(3)
         expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if viewport[0] == 390:

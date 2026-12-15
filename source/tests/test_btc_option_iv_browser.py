@@ -4,13 +4,13 @@ Flow: source-native IV -> percentage display -> legacy read projection -> automa
 recovery, with independent OI and reading state preserved.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 import pytest
-from automatic_read_support import wake_reader
+from automatic_read_support import recover_stale_options, wake_reader
 from playwright.sync_api import expect, sync_playwright
 from test_btc_derivatives_overview_browser import install
-from test_btc_option_iv import quote, set_quote_prices
+from test_btc_option_iv import OPTION_SNAPSHOT_AT, quote, set_quote_prices
 from test_workbench_browser_contract import capture_workbench
 
 from app.schemas.btc_derivatives_sources import LiveSnapshotEnvelope
@@ -20,7 +20,7 @@ from app.services.btc_derivatives.snapshot_clock import SNAPSHOT_CLOCK_VERSION
 
 
 def reading(provider="deribit", value="2.5"):
-    now = datetime.now(timezone.utc)
+    now = OPTION_SNAPSHOT_AT
     rows = []
     for side, delta in (("call", 0.25), ("put", -0.25)):
         row = quote(provider, value)
@@ -113,6 +113,14 @@ def test_legacy_iv_disappears_without_dropping_oi_and_recovers_automatically(bas
     raw["options"]["maturity_ladder"][0]["atm_iv"] = 2.5
     old, changed = project_cached_iv(raw)
     assert changed
+    projected = old["options"]["maturity_ladder"][0]
+    assert projected["atm_iv"] is None and projected["skew_25d"]["risk_reversal"] is None
+    assert projected["protection_cost"]["put_protection_cost_pct"] is None
+    assert projected["max_pain"] == "80000"
+    surface = old["options"]["charts"]["strike_surface"]["datasets"]
+    data = {series["label"]: series["data"] for series in surface}
+    assert data["Call OI"] == data["Put OI"] == [100]
+    assert data["Call IV"] == data["Put IV"] == [None]
     state = {"payload": old}
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -124,7 +132,11 @@ def test_legacy_iv_disappears_without_dropping_oi_and_recovers_automatically(bas
             lambda message: errors.append(message.text) if message.type == "error" else None,
         )
         install(page, state)
-        page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded")
+        assert (
+            page.goto(base_url + "/btc-derivatives-page", wait_until="domcontentloaded").status
+            == 200
+        )
+        recover_stale_options(page, state, reading(value=None))
         page.locator(".btc-audit-toggle").click()
         row = page.locator(".btc-maturity-table tbody tr").filter(has_text="2026-11-27")
         expect(row.locator("td").nth(7)).to_have_text("—")
@@ -151,7 +163,7 @@ def test_legacy_iv_disappears_without_dropping_oi_and_recovers_automatically(bas
             )
             is False
         )
-        capture_workbench(page, "btc-iv-legacy-independent-oi")
+        capture_workbench(page, "btc-iv-missing-independent-oi")
         button = page.locator(".btc-audit-toggle")
         button.focus()
         state["next"] = reading()
@@ -166,8 +178,11 @@ def test_legacy_iv_disappears_without_dropping_oi_and_recovers_automatically(bas
         chart = iv_chart_reading(page)
         assert chart["raw"] == [0.025] and "Call IV: 2.50%" in chart["tooltip"]
         capture_workbench(page, "btc-iv-unit-recovered")
-        page.set_viewport_size({"width": 1280, "height": 800})
-        capture_workbench(page, "btc-iv-unit-recovered-1280")
+        narrow = page.add_style_tag(content="#page-root { max-width: 1100px; }")
+        capture_workbench(page, "btc-iv-unit-recovered-narrow")
+        assert page.locator("#page-root").evaluate("el => el.scrollWidth <= el.clientWidth")
+        narrow.evaluate("el => el.remove()")
+        assert state["refreshes"] == 1
         assert not errors
         browser.close()
 
@@ -175,7 +190,7 @@ def test_legacy_iv_disappears_without_dropping_oi_and_recovers_automatically(bas
 def test_percent_tooltip_keeps_zero_cost_and_missing_history_distinct(base_url):
     payload = reading()
     chart = payload["options"]["charts"]["options_risk_premium_history"]
-    now = datetime.now(timezone.utc)
+    now = OPTION_SNAPSHOT_AT
     chart.update(
         status="ok",
         labels=[(now - timedelta(days=6 - i)).isoformat() for i in range(6)],

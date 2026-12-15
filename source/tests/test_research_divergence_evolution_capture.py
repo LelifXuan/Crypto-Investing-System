@@ -1,13 +1,15 @@
 """v24 exact interpretation, independent rebuild and protected roots."""
 
-import hashlib
 import json
 import subprocess
 from copy import deepcopy
 from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import pytest
+from research_ema_rule_archive import archived_rules
 from test_research_divergence_capture import divergent_request
 from test_research_publication import publisher as publisher
 from test_research_temporal import CLOSE, counts, publish
@@ -15,7 +17,7 @@ from test_research_weekly_contacts import example, selected
 
 from app.schemas.research_divergence_evolution import ResearchDivergenceEvolutionAttachment
 from app.schemas.research_divergence_evolution_reading import ResearchDivergenceEvolutionReading
-from app.schemas.research_reading import ReadingCaptureRequest, ReadingRules
+from app.schemas.research_reading import ReadingCaptureRequest
 from app.services import research_readings
 from app.services.research_archive_inventory import inventory_archive
 from app.services.research_divergence_changes import compare_divergences, comparison_frame
@@ -28,21 +30,15 @@ from app.services.research_divergence_evolution_capture import (
 from app.services.research_reading_inputs import ReadingError
 from app.services.research_reading_rules import (
     RULE_ROOT,
-    content_hash,
     current_rules,
-    rule_files,
     validate_artifact,
-    validate_rules,
 )
 from app.services.research_readings import ReadingService
 from app.services.research_weekly_contacts import weekly_contacts
 
 
 def version_rules(version="research-reading-v24"):
-    files = {name: (RULE_ROOT / name).read_bytes().decode() for name in rule_files(version)}
-    return validate_rules(
-        ReadingRules(reader_version=version, rule_digest=content_hash(files), files=files)
-    )
+    return current_rules() if version == "research-reading-v28" else archived_rules(version)
 
 
 def staged_rules():
@@ -50,8 +46,18 @@ def staged_rules():
 
 
 def js(state, *, function="researchReading", module="reading_v24.js", argument=None):
+    if module.startswith("reading_v") and module != "reading_v28.js":
+        version = "research-" + module.removesuffix(".js").replace("_", "-")
+        with TemporaryDirectory() as directory:
+            for name, source in archived_rules(version).files.items():
+                (Path(directory) / name).write_bytes(source.encode())
+            return _run_js(state, function, Path(directory) / module, argument)
+    return _run_js(state, function, RULE_ROOT / module, argument)
+
+
+def _run_js(state, function, entry, argument):
     script = (
-        f"import {{{function}}} from {json.dumps((RULE_ROOT / module).as_uri())};"
+        f"import {{{function}}} from {json.dumps(entry.as_uri())};"
         'import{readFileSync}from"node:fs";const data=JSON.parse(readFileSync(0,"utf8"));'
         f"process.stdout.write(JSON.stringify({function}({argument or 'data'})));"
     )
@@ -371,14 +377,11 @@ def test_original_graph_bytes_and_current_default_are_preserved():
     original = version_rules("research-reading-v23")
     assert len(original.files) == 22
     future = staged_rules()
-    assert current_rules() == version_rules("research-reading-v27")
+    assert current_rules().reader_version == "research-reading-v28"
+    assert current_rules().rule_digest != archived_rules("research-reading-v27").rule_digest
     assert len(future.files) == len(original.files) + 2
     for name, source in original.files.items():
         assert future.files[name].encode() == source.encode()
-        assert (
-            hashlib.sha256((RULE_ROOT / name).read_bytes()).digest()
-            == hashlib.sha256(source.encode()).digest()
-        )
 
 
 @pytest.mark.parametrize(

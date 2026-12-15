@@ -1,7 +1,7 @@
 """Browser plugin not available: own backend and repository Playwright.
 
 Open contracts -> inspect product-specific data -> automatic updates retain
-each table's scroll and focus -> old values stay distinct -> navigate away.
+each table's scroll and focus -> old values stay hidden -> navigate away.
 """
 
 from copy import deepcopy
@@ -57,11 +57,11 @@ def test_contract_groups_keep_applicable_values_and_reading_position(base_url):
             .filter(has_text="OKX")
             .locator('[data-futures-field="open_interest_usd"]')
         )
-        expect(old_cell).to_have_text("$6,000,000,000")
-        expect(old_cell).to_have_attribute("data-field-state", "stale")
-        expect(perps).to_contain_text("含旧值")
+        expect(old_cell).to_have_text("—")
+        expect(old_cell).to_have_attribute("data-field-state", "unavailable")
+        expect(perps).not_to_contain_text("旧值")
         # Only current amounts enter the comparison chart; the retained venue is
-        # still part of the coverage denominator and remains readable in details.
+        # still part of the coverage denominator but its amount stays hidden.
         expect(page.locator('[data-oi-provider="okx"]')).to_have_count(0)
         expect(page.locator('[data-oi-currency="USD"]')).to_contain_text("0/1")
         expect(page.locator('[data-oi-currency="USDT"]')).to_contain_text("1/2")
@@ -88,6 +88,7 @@ def test_contract_groups_keep_applicable_values_and_reading_position(base_url):
         state["next"]["futures"]["rows"][0]["oi_comparison"] = comparison_fixture()
         wake_reader(page)
         expect(old_cell).to_have_attribute("data-field-state", "ready")
+        expect(old_cell).to_have_text("$6,000,000,000")
         expect(perps.locator("thead")).to_contain_text("持仓量变化")
         expect(
             perps.locator("tr").filter(has_text="OKX").locator("[data-oi-change-value]")

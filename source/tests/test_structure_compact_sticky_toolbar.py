@@ -24,7 +24,7 @@ def test_status_sits_below_the_chart_annotation() -> None:
 
 
 def test_structure_context_toolbar_is_compact_and_sticky() -> None:
-    assert 'body[data-page="market-structure"] .structure-toolbar-card' in EDITORIAL
+    assert 'body[data-page$="-structure"] .structure-toolbar-card' in EDITORIAL
     assert "position: sticky" in EDITORIAL
     assert "top: calc(var(--topbar-height) + 8px)" in EDITORIAL
     assert "padding: 12px 16px" in EDITORIAL
@@ -33,12 +33,12 @@ def test_structure_context_toolbar_is_compact_and_sticky() -> None:
 
 def test_wide_structure_workspace_keeps_summary_beside_chart() -> None:
     assert (
-        'body[data-page="market-structure"]:not(.is-workbench-inspector-open) '
+        'body[data-page$="-structure"]:not(.is-workbench-inspector-open) '
         ".workbench-primary .structure-overview-grid"
     ) in EDITORIAL
     assert "minmax(0, 1.65fr) minmax(320px, 0.72fr)" in EDITORIAL
     assert (
-        'body[data-page="market-structure"].is-workbench-inspector-open '
+        'body[data-page$="-structure"].is-workbench-inspector-open '
         ".workbench-primary .structure-overview-grid"
     ) in EDITORIAL
     # 2026-09-04 (P1#3): SVG sizing is container-width aware with padding

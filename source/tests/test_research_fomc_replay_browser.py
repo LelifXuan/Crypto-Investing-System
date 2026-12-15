@@ -10,9 +10,9 @@ from test_research_fomc_capture import candidate, framed_state
 from test_research_publication import publisher as publisher
 
 
-@pytest.fixture
-async def fomc_worker_records(publisher, registered):
-    state = await candidate(publisher, registered)
+@pytest.fixture(params=["crypto-price-v2", "crypto-price-v3"])
+async def fomc_worker_records(publisher, registered, request):
+    state = await candidate(publisher, registered, formula=request.param)
     old = {k: v for k, v in state.items() if k not in {"fomcContext", "fomcContextError"}}
     return [
         dict(
@@ -27,6 +27,11 @@ async def fomc_worker_records(publisher, registered):
                 output=js(state, module="reading_v27.js"),
             )
             for value in (state, framed_state(state["fomcContext"], source=state))
+        ),
+        dict(
+            rules=version_rules("research-reading-v28").model_dump(mode="json"),
+            inputs=state,
+            output=js(state, module="reading_v28.js"),
         ),
     ]
 
@@ -103,7 +108,7 @@ def test_v27_plain_framed_and_legacy_worker_outputs_cancel_and_reclaim(
                 dict(source=source, records=fomc_worker_records),
             )
             assert result == dict(
-                outputs=[True] * 6, rejected=5, reclaimed=True, allTerminated=True
+                outputs=[True] * 8, rejected=5, reclaimed=True, allTerminated=True
             )
             assert errors == console == requests == []
         finally:

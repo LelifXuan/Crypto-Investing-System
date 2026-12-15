@@ -19,7 +19,7 @@ from app.schemas.research_plan import ResearchPlanWrite, ResearchReplayRequest
 from app.schemas.research_price import ResearchPriceSnapshot
 from app.services.research_plan_replay import replay_plan
 from app.services.research_plans import ResearchPlanError, ResearchPlanService
-from app.services.research_price import analyze_history
+from app.services.research_price import FORMULA_VERSION, analyze_history
 from app.services.research_publication import PRICE_EVENT
 
 BASE = datetime(2026, 10, 1, tzinfo=timezone.utc)
@@ -38,7 +38,9 @@ def bar(at, *, close="100", high="120", low="95"):
     )
 
 
-async def publish(publisher, *, timeframe="4h", asset="BTC", at=BASE, bars=None):
+async def publish(
+    publisher, *, timeframe="4h", asset="BTC", at=BASE, bars=None, formula=FORMULA_VERSION
+):
     series = ResearchSeries(asset=asset, product="SPOT", timeframe=timeframe)
     rows = bars or [
         bar(at - timedelta(milliseconds=series.duration_ms * (200 - i))) for i in range(200)
@@ -56,7 +58,7 @@ async def publish(publisher, *, timeframe="4h", asset="BTC", at=BASE, bars=None)
         snapshot_id=sid,
         published_at=at,
         history_document=document,
-        analysis=analyze_history(source, now=at),
+        analysis=analyze_history(source, now=at, formula_version=formula),
     )
     async with publisher.database.writer_session() as session:
         session.add(

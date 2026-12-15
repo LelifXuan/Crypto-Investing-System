@@ -24,6 +24,7 @@ ACCEPTANCE §1 要求把"必需数据缺失"如实呈现。把本地采集缺口
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,8 +80,21 @@ def test_read_failure_is_not_reported_as_true_empty():
     assert "export function timelineHtml(timeline, { failed = false } = {})" in EVIDENCE
     assert "事件日历读取失败，未能确认当前排期" in EVIDENCE
     assert "已读取，当前窗口没有已收录的事件排期。" in EVIDENCE
-    assert "export function newsHtml(news, { failed = false } = {})" in EVIDENCE
-    assert "市场动态读取失败，未能确认当前是否有新闻" in EVIDENCE
+    rendered = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import {newsHtml} from './app/static/pages/market_context/evidence.js';"
+            "console.log(newsHtml([], {failed:true}));",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    ).stdout
+    assert "市场动态读取失败，未能确认当前是否有新闻" in rendered
+    assert "窗口内暂无新闻" not in rendered
 
 
 def test_context_page_passes_failure_flags():
@@ -126,3 +140,25 @@ def test_page_renders_reference_with_pending_clock_label():
     assert "function referenceValueCell(" in EVIDENCE
     assert "data-reference-value=" in EVIDENCE
     assert "发布时间待核" in EVIDENCE
+
+
+def test_news_keeps_source_publication_update_and_local_receipt_distinct():
+    script = r"""
+    import {newsHtml} from './app/static/pages/market_context/evidence.js';
+    const base = {title:'sample', ts_event:'2026-11-20T12:00Z', ts_ingest:'2026-11-20T12:09Z'};
+    for (const payload_json of [
+      {source_event_time_kind:'updated',source_published_at:'2026-11-19T12:00Z'},
+      {source_event_time_kind:'updated'}, {},
+    ]) console.log(newsHtml([{...base,payload_json}]).match(/<footer>(.*?)<\/footer>/)[1]);
+    """
+    output = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    ).stdout.splitlines()
+    assert "来源发布 2026-11-19 12:00 UTC · 来源更新 2026-11-20 12:00 UTC" in output[0]
+    assert "首次发布时间待核 · 来源更新" in output[1]
+    assert "首次发布时间待核 · 记录时间" in output[2]
+    assert all("系统接收 2026-11-20 12:09 UTC" in row for row in output)

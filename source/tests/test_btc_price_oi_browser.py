@@ -57,8 +57,8 @@ def test_named_24h_reading_keeps_direction_scope_and_recovers_after_gaps(base_ur
         changed["futures"]["price_oi"].update(availability="stale")
         state["next"] = changed
         wake_reader(page)
-        expect(readings).to_contain_text("上次读数")
-        expect(readings).to_contain_text("2026-08-29 02:00 UTC")
+        expect(readings).to_have_count(0)
+        expect(axis).not_to_contain_text("2026-08-29 02:00 UTC")
         capture_workbench(page, "btc-paired-24h-stale")
 
         # Incompatible product, mismatched clock and absent values remain gaps.

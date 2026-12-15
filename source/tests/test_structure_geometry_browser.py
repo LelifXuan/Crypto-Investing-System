@@ -5,6 +5,8 @@ The API fixture is synthetic; detector, payload and SVG transformations are real
 """
 
 import re
+from datetime import datetime
+from unittest.mock import patch
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -15,15 +17,29 @@ from test_workbench_browser_contract import BASE_URL, capture_workbench
 from app.services.structure.snapshot_service import StructureSnapshotService
 
 
+def structure_at_close(candles):
+    """Run the real detector at the fixture close, independent of the host date."""
+    from app.services.structure.swing_math import candle_close_at
+
+    last = candles[-1]
+    closed = candle_close_at(last.ts_open, last.timeframe)
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return closed.astimezone(tz)
+
+    with patch("app.services.structure.snapshot_service.datetime", FixtureClock):
+        bundle = StructureSnapshotService(None)._build_bundle_from_candles(
+            last.instrument_id, last.timeframe, candles, cache_state="fresh", include_geometry=True
+        )
+    assert bundle.freshness_state == "fresh"
+    return bundle.model_dump(mode="json")
+
+
 def geometry_bundle(kind, scale="1", *, timeframe="4h", length=100):
     rows = candle_reads(kind, scale, timeframe=timeframe, length=length)
-    return (
-        StructureSnapshotService(None)
-        ._build_bundle_from_candles(
-            "hype-usdt-perp", timeframe, rows, cache_state="fresh", include_geometry=True
-        )
-        .model_dump(mode="json")
-    )
+    return structure_at_close(rows)
 
 
 def install_geometry(page, payload):

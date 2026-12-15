@@ -37,7 +37,7 @@ async def test_liquidity_context_preserves_price_direction_and_scopes_frozen_ref
     state, request = await input_with_liquidity(publisher, liquidity)
     original = reading_output(request.inputs)
     current = reading_output(state)
-    assert current["version"] == "research-reading-v27"
+    assert current["version"] == "research-reading-v28"
     assert current["regime"] == original["regime"] and current["scenarios"] == original["scenarios"]
     assert "尚无可比的已确认" in current["liquidityTakeaway"]
     ids = {source["record"]["fact_id"] for source in state["liquidity"]["sources"]}

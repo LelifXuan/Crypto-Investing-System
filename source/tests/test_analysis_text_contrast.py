@@ -7,7 +7,7 @@ EDITORIAL_CSS = ROOT / "app" / "static" / "editorial.css"
 def test_analysis_typography_uses_page_scoped_contrast_tokens() -> None:
     css = EDITORIAL_CSS.read_text(encoding="utf-8")
 
-    assert 'body[data-page="market-analysis"] {' in css
+    assert 'body[data-page$="-analysis"] {' in css
     assert "--analysis-text-strong: #2f2939;" in css
     assert "--analysis-text-body: #48404f;" in css
     assert "--analysis-text-muted: #5a5361;" in css

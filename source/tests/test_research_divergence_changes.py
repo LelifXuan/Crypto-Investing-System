@@ -140,6 +140,7 @@ def test_decimal_format_revision_is_not_a_changed_measurement():
     [
         ("scope", "scope_changed"),
         ("method", "method_changed"),
+        ("ema_profile", "method_changed"),
         ("same", "same_close"),
         ("gap", "nonadjacent"),
         ("late", "late_knowledge"),
@@ -153,6 +154,9 @@ def test_incomparable_inputs_never_emit_price_events(mode, expected):
         new, _, _ = observed(101, asset="ETH")
     elif mode == "method":
         new, _, _ = observed(101, expiry_bars=12)
+    elif mode == "ema_profile":
+        old = old.model_copy(update={"price_formula_version": "crypto-price-v2"})
+        new = new.model_copy(update={"price_formula_version": "crypto-price-v3"})
     elif mode == "same":
         new = old
     elif mode == "gap":

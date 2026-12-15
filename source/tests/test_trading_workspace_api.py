@@ -157,6 +157,20 @@ def _patched_client(
     return _client()
 
 
+def test_retired_crypto_instrument_cannot_schedule_a_workspace_refresh(monkeypatch):
+    params = {"market": "crypto", "instrument_id": "bnb-usdt-perp"}
+    # Simulate a historical catalog that still contains a valid identity.
+    with _patched_client(monkeypatch) as client:
+        versions = client.get("/api/v1/trading-workspace/versions", params=params).json()
+        assert params["instrument_id"] not in versions["instruments"]["crypto"]
+        crypto = versions["capabilities"]["crypto"]
+        assert crypto["reason"] == "instrument_retired"
+        assert not any(crypto[h] for h in ("weekly", "daily", "h4"))
+        response = client.get("/api/v1/trading-workspace/opportunities", params=params)
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "instrument_retired"
+
+
 def test_versions_endpoint_exposes_all_versioned_contracts():
     with _client() as client:
         response = client.get("/api/v1/trading-workspace/versions")
@@ -390,9 +404,18 @@ def test_cold_missing_without_candles_still_enqueues_with_cold_input(monkeypatch
     assert requested[0].input_version == "cold:no_closed_candles"
 
 
+def _probe_daily_rows(source=SOURCE_KEY):
+    now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = _archive_rows(3, bar_interval="1d", source=source)
+    for index, row in enumerate(rows):
+        row["ts_open"] = now - timedelta(days=3 - index)
+        row["created_at"] = row["ts_open"] + timedelta(days=1)
+    return rows
+
+
 def test_versions_reports_real_structure_source(monkeypatch):
     """`/versions` 的 `structure_source` 必须是真实值，不再是硬编码 unconfirmed。"""
-    client = _patched_client(monkeypatch, rows=_archive_rows(3))
+    client = _patched_client(monkeypatch, rows=_probe_daily_rows())
     with client:
         response = client.get(
             "/api/v1/trading-workspace/versions",
@@ -407,7 +430,7 @@ def test_versions_reports_real_structure_source(monkeypatch):
 
 def test_versions_degrades_structure_but_keeps_quotes_ready(monkeypatch):
     """来源未登记时：行情仍 ready（可显示真实数据），只有结构能力降级。"""
-    client = _patched_client(monkeypatch, rows=_archive_rows(3, source="binance:futures.klines"))
+    client = _patched_client(monkeypatch, rows=_probe_daily_rows(source="binance:futures.klines"))
     with client:
         response = client.get("/api/v1/trading-workspace/versions")
     assert response.status_code == 200, response.text
@@ -416,7 +439,7 @@ def test_versions_degrades_structure_but_keeps_quotes_ready(monkeypatch):
     assert capabilities["structure_reason"] == "archive_source_not_registered"
     # 结构能力不足不得把"有没有行情"也一票否决
     assert capabilities["daily"] is True
-    assert "reason" not in capabilities
+    assert "reason" not in capabilities["local_periods"]["daily"]
 
 
 def test_versions_stays_unconfirmed_when_no_candles(monkeypatch):
@@ -902,8 +925,22 @@ def test_judgments_endpoint_returns_retained_and_evolution(monkeypatch):
         from decimal import Decimal as D
 
         return [
-            {"high": D("105"), "low": D("100.5"), "ts_open": "2026-11-17T00:00:00+00:00"},
-            {"high": D("112"), "low": D("104"), "ts_open": "2026-11-18T00:00:00+00:00"},
+            {
+                "high": D("105"),
+                "low": D("100.5"),
+                "close": D("104"),
+                "source": "fixture",
+                "created_at": "2026-11-18T00:00:01Z",
+                "ts_open": "2026-11-17T00:00:00+00:00",
+            },
+            {
+                "high": D("112"),
+                "low": D("104"),
+                "close": D("111"),
+                "source": "fixture",
+                "created_at": "2026-11-19T00:00:01Z",
+                "ts_open": "2026-11-18T00:00:00+00:00",
+            },
         ]
 
     client = _patched_client(monkeypatch, rows=[])
@@ -1274,6 +1311,13 @@ def test_reserve_uses_explicit_amounts_and_rejects_over_budget(monkeypatch, tmp_
         )
         assert ok.status_code == 200, ok.text
         assert ok.json()["budget_after"]["available_risk"] == "1250"
+        url = f"/api/v1/trading-workspace/plans/{plan_id}"
+        assert "budget_entries" not in h.client.get(url).json()
+        data = h.client.get(url, params={"include_budget_entries": True}).json()
+        assert data["amount"] == "1000"
+        (entry,) = data["budget_entries"]
+        assert entry["kind"] == "reserve"
+        assert entry["risk_amount"] == entry["margin_amount"] == "250"
 
         second = h.client.post(
             "/api/v1/trading-workspace/plans",
@@ -1316,6 +1360,8 @@ def test_release_restores_budget_exactly_and_replay_does_not_double_restore(monk
         assert replay.json()["replayed"] is True
         assert replay.json()["budget_after"]["reserved_risk"] == "0"
         assert replay.json()["budget_after"]["available_risk"] == "10000"
+        rows = h.client.get(f"{PLANS_URL}/{plan_id}?include_budget_entries=true").json()
+        assert [entry["kind"] for entry in rows["budget_entries"]] == ["reserve", "release"]
         assert h.ledger_count(kind="release") == 1
 
 
@@ -2056,14 +2102,26 @@ def test_traditional_views_report_freshness_and_structure_reason(
     assert payload["structure_reason"], "unconfirmed structure must carry a reason code"
 
 
-def test_traditional_weekly_reports_series_timeframe_reason(monkeypatch):
-    """周线结构不可用的理由码必须是 ``series_timeframe_not_supported``。
+def test_traditional_weekly_capability_probe_passes_and_unconfirmed_view_falls_back(monkeypatch):
+    """B1/PD1a（2026-11-28）：1w 已是正式研究序列，能力探测必须放行。
 
-    周 K 聚合属于发布层（``series_publication``），ResearchSeries 只登记 4h/1d；
-    这是能力边界而不是数据缺失，因此必须给出稳定 reason code，让前端显示
-    「周 K 结构暂不可用」，而不是被读成「没有机会」。
+    周 K 聚合（research_horizons 口径）仍属 series_publication；摆动结构消费已登记
+    来源的原生周 K（2026-11-18 起相位已登记）。因此：
+
+    - ``history_capability`` 对 1w 身份返回 ``swing_bridge``（能力存在，不再报
+      ``series_timeframe_not_supported``）；
+    - 已发布但结构未确认的旧周线视图（``structure_source=unconfirmed``）回落到
+      通用兜底码 ``structure_capability_unavailable``——能力没问题，是这份快照
+      没有已确认结构；前端语义仍是「周 K 结构暂不可用」，不被读成「没有机会」。
     """
     from app.services.trading_workspace import publication as pub_module
+    from app.services.trading_workspace.history_assembly import history_capability
+
+    structure_source, reason = history_capability(
+        _history_identity_for_test(asset="XQQQ", interval="1w"),
+        source="okx:history-candles",
+    )
+    assert (structure_source, reason) == ("swing_bridge", None)
 
     body = _published_traditional_body("xqqq-usdt", "weekly")
     body["structure_source"] = "unconfirmed"
@@ -2085,7 +2143,20 @@ def test_traditional_weekly_reports_series_timeframe_reason(monkeypatch):
             },
         )
     assert response.status_code == 200, response.text
-    assert response.json()["structure_reason"] == "series_timeframe_not_supported"
+    assert response.json()["structure_reason"] == "structure_capability_unavailable"
+
+
+def _history_identity_for_test(*, asset: str, interval: str):
+    from app.services.trading_workspace.history_assembly import HistorySeriesIdentity
+
+    return HistorySeriesIdentity(
+        instrument_id=f"{asset.lower()}-usdt",
+        bar_interval=interval,
+        asset=asset,
+        product="spot",
+        quote_currency="USDT",
+        venue="okx",
+    )
 
 
 def test_stale_weekly_archive_is_marked_stale_not_current(monkeypatch):
@@ -2267,7 +2338,15 @@ def _sqlite_tables(h) -> set[str]:
     return asyncio.run(tables())
 
 
-def _seed_judgment(h, *, opportunity_id: str, snapshot_id: str) -> None:
+def _seed_judgment(
+    h,
+    *,
+    opportunity_id: str,
+    snapshot_id: str,
+    instrument_id: str = "btc-usdt-perp",
+    state: str = "active",
+    episode_id: str | None = None,
+) -> None:
     """补一条机会留存（``POST /plans`` 的资格预检要求留存存在）。"""
     import asyncio
 
@@ -2278,15 +2357,18 @@ def _seed_judgment(h, *, opportunity_id: str, snapshot_id: str) -> None:
             await session.execute(
                 _text(
                     "INSERT OR IGNORE INTO tw_judgment (judgment_id, snapshot_id, view_key, "
-                    "instrument_id, horizon, opportunity_id, state, trigger_json, "
+                    "instrument_id, horizon, opportunity_id, episode_id, state, trigger_json, "
                     "invalidation_json, as_of, published_at) VALUES "
-                    "(:jid, :snap, :view, 'btc-usdt-perp', 'daily', :oid, 'active', '{}', "
+                    "(:jid, :snap, :view, :iid, 'daily', :oid, :episode, :state, '{}', "
                     "'{}', '2026-11-17T00:00:00+00:00', '2026-11-17T00:00:01+00:00')"
                 ),
                 {
                     "jid": f"{snapshot_id}#{opportunity_id}",
                     "snap": snapshot_id,
-                    "view": "btc-usdt-perp|daily|crypto_daily",
+                    "view": f"{instrument_id}|daily|crypto_daily",
+                    "iid": instrument_id,
+                    "episode": episode_id,
+                    "state": state,
                     "oid": opportunity_id,
                 },
             )
@@ -2372,6 +2454,8 @@ def test_plan_list_on_uninitialized_db_is_empty_and_creates_no_table(monkeypatch
         # 再读一次同样为空：没有"第一次读把表建出来了"这类副作用。
         again = _list_plans(h)
         assert again["plans"] == [] and again["total"] == 0
+        detail = h.client.get(f"{PLANS_URL}/missing?include_budget_entries=true")
+        assert detail.status_code == 404
         tables = _sqlite_tables(h)
         assert "tw_plan" not in tables
         assert "tw_plan_ledger" not in tables
@@ -2382,7 +2466,16 @@ def test_plan_list_scope_never_crosses_instrument_or_horizon(monkeypatch, tmp_pa
     """两个标的各存一条计划 ⇒ 每个 scope 只看到自己那条，不串台。"""
     with _U2Harness(tmp_path, monkeypatch) as h:
         btc = _create_plan(h, key="k-list-btc")
-        eth = _create_plan(h, key="k-list-eth", instrument_id="eth-usdt-perp")
+        _seed_judgment(
+            h, instrument_id="eth-usdt-perp", opportunity_id="opp-eth", snapshot_id="snap-eth"
+        )
+        eth = _create_plan(
+            h,
+            key="k-list-eth",
+            instrument_id="eth-usdt-perp",
+            opportunity_id="opp-eth",
+            snapshot_id="snap-eth",
+        )
         assert btc["instrument_id"] == "btc-usdt-perp"
         assert eth["instrument_id"] == "eth-usdt-perp"
 
@@ -2473,6 +2566,13 @@ def test_plan_list_limit_and_ordering_are_newest_first_and_stable(monkeypatch, t
         # created_at 单调不增（同 created_at 时由 plan_id DESC 兜底成全序）。
         stamps = [row["created_at"] for row in newest_first["plans"]]
         assert stamps == sorted(stamps, reverse=True)
+
+        tail = _list_plans(h, limit=2, offset=2)
+        assert tail["plans"] == newest_first["plans"][2:]
+        assert tail["total"] == 3 and tail["scope"]["offset"] == 2
+        assert _list_plans(h, offset=3)["plans"] == []
+        bad = {"instrument_id": "btc-usdt-perp", "horizon": "daily", "offset": -1}
+        assert h.client.get(PLANS_URL, params=bad).status_code == 422
 
         limited = _list_plans(h, limit=2)
         assert limited["total"] == 3  # 截断不改变"作用域内有多少条"
@@ -2658,3 +2758,140 @@ def test_plan_list_degrades_on_legacy_schema_without_ddl(monkeypatch, tmp_path):
         other_market = _list_plans(h, market="traditional")
         assert other_market["plans"] == []
         assert other_market["total"] == 0
+
+
+def test_published_view_projects_only_contract_phase_rows(monkeypatch):
+    """读侧相位过滤（2026-11-29 B3 追新批读侧半边）。
+
+    归档混入另一套日界（OKX 原生 1D 的 16:00 UTC 根写进 1Dutc 系列）时，GET 命中
+    既有发布头的适配路径只投影合同相位根（日线 00:00Z）——不得把两个不同观察区间
+    的收盘混排成一条序列。与写侧降级守卫（degraded_result_preserves_previous_publication）
+    同一原则：不成立的根不能当作已收盘行情展示。
+    """
+    from app.services.trading_workspace import publication as pub_module
+
+    instrument_id, horizon = "xqqq-usdt", "daily"
+    clean_rows = _traditional_rows(instrument_id, interval="1d", count=120)
+
+    # 混入 20 根 16:00 UTC 原生日界根（模拟普通刷新污染），时间连续延伸在干净序列之后。
+    last_clean_ms = TRADITIONAL_ORIGIN_MS + 119 * DAY_MS
+    polluted_rows = list(clean_rows)
+    for index in range(20):
+        open_ms = last_clean_ms + 16 * 3_600_000 + index * DAY_MS
+        ts_open = EPOCH + timedelta(milliseconds=open_ms)
+        polluted_rows.append(
+            {
+                "instrument_id": instrument_id,
+                "timeframe": "1d",
+                "ts_open": ts_open.replace(tzinfo=None),
+                "created_at": (ts_open + timedelta(days=1, hours=1)).replace(tzinfo=None),
+                "open": Decimal("700"),
+                "high": Decimal("701"),
+                "low": Decimal("699"),
+                "close": Decimal("700"),
+                "volume": Decimal("1"),
+                "source": SOURCE_KEY,
+            }
+        )
+
+    body = _published_traditional_body(instrument_id, horizon)
+
+    async def fake_served_view(self, view_key):
+        assert view_key.startswith(f"{instrument_id}|{horizon}|traditional_")
+        return _served_view(market=body)
+
+    monkeypatch.setattr(pub_module.WorkspaceRefreshService, "served_view", fake_served_view)
+    client, _enqueued = _patched_traditional_client(
+        monkeypatch, instrument_id=instrument_id, horizon=horizon
+    )
+    # 用混相归档替换掉 harness 注入的干净行。
+    instrument = _traditional_instrument(instrument_id)
+
+    async def fake_instrument(session, market, resolved_id):
+        return instrument if market == "traditional" else None
+
+    async def fake_candles(session, resolved_id, resolved_interval, limit):
+        assert resolved_interval == "1d"
+        return list(polluted_rows)
+
+    monkeypatch.setattr(endpoint_module, "_instrument_contract", fake_instrument)
+    monkeypatch.setattr(endpoint_module, "_load_candles", fake_candles)
+
+    with client:
+        response = client.get(
+            "/api/v1/trading-workspace/opportunities",
+            params={"market": "traditional", "horizon": horizon, "instrument_id": instrument_id},
+        )
+    assert response.status_code == 200, response.text
+    observations = response.json()["observations"]
+    assert observations, "合同相位根应仍然投影（过滤不成立根，不是清空序列）"
+    phases = {
+        datetime.fromisoformat(str(item["event_time"]).replace("Z", "+00:00"))
+        .astimezone(timezone.utc)
+        .strftime("%H:%M")
+        for item in observations
+    }
+    assert phases == {"00:00"}, f"16:00 原生根不得进入 1Dutc 序列投影: {sorted(phases)}"
+    closes = [str(item["value"]) for item in observations]
+    assert "700" not in closes, "污染根的价位不得出现在序列中"
+
+
+def test_plan_review_exact_snapshot_isolates_original_tracking_and_events(monkeypatch, tmp_path):
+    import asyncio
+
+    from sqlalchemy import text
+
+    with _U2Harness(tmp_path, monkeypatch) as h:
+        stamp = "2026-11-18T00:00:00+00:00"
+
+        async def seed():
+            async with h.mgr.writer_session() as session:
+                await session.execute(
+                    text(
+                        "INSERT INTO tw_judgment (judgment_id, snapshot_id, view_key, "
+                        "instrument_id, "
+                        "horizon, opportunity_id, state, trigger_json, invalidation_json, "
+                        "as_of, published_at) "
+                        "SELECT "
+                        "'new','snap-2',view_key,instrument_id,horizon,opportunity_id,'closed', "
+                        "trigger_json,invalidation_json,:stamp,:stamp FROM tw_judgment"
+                    ),
+                    {"stamp": stamp},
+                )
+                for jid in ["snap-1#opp-1", "new"]:
+                    params = {"id": jid, "stamp": stamp}
+                    await session.execute(
+                        text(
+                            "INSERT INTO tw_judgment_tracking (judgment_id, "
+                            "opportunity_id, instrument_id, "
+                            "horizon, status, updated_at) VALUES "
+                            "(:id,'opp-1','btc-usdt-perp','daily',"
+                            "'pending',:stamp)"
+                        ),
+                        params,
+                    )
+                    await session.execute(
+                        text(
+                            "INSERT INTO tw_judgment_event (event_id,judgment_id,opportunity_id,"
+                            "instrument_id,horizon,kind,observed_at) VALUES (:id,:id,'opp-1',"
+                            "'btc-usdt-perp','daily','trigger',:stamp)"
+                        ),
+                        params,
+                    )
+
+        asyncio.run(seed())
+        url = "/api/v1/trading-workspace/opportunities/opp-1/judgments"
+        scope = {"instrument_id": "btc-usdt-perp", "horizon": "daily", "limit": 1}
+        latest = h.client.get(url, params=scope).json()
+        assert latest["judgments"][0]["snapshot_id"] == "snap-2"
+        assert list(latest["tracked"]["tracking"]) == ["new"]
+        assert [e["judgment_id"] for e in latest["tracked"]["events"]] == ["new"]
+        assert latest["tracked"]["backlog"]["unchecked_judgments"] == 1
+        result = h.client.get(url, params={**scope, "snapshot_id": "snap-1"})
+        assert result.status_code == 200
+        payload = result.json()
+        assert [row["snapshot_id"] for row in payload["judgments"]] == ["snap-1"]
+        assert payload["lifecycle"]["judgment_id"] == "snap-1#opp-1"
+        assert list(payload["tracked"]["tracking"]) == ["snap-1#opp-1"]
+        assert [e["judgment_id"] for e in payload["tracked"]["events"]] == ["snap-1#opp-1"]
+        assert h.client.get(url, params={**scope, "snapshot_id": "missing"}).status_code == 404

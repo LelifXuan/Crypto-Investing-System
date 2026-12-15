@@ -1,7 +1,7 @@
 """Browser plugin not available: exercise the reference page with owned Playwright.
 
-Flow: indicator cards -> switch BNB -> refresh -> same scoped OBV/CCI explanations.
-Fixtures prove UI semantics, not actual market direction or BNB research integration.
+Flow: retired preference -> indicator cards -> switch ETH -> refresh.
+Fixtures verify scoped OBV/CCI explanations.
 """
 
 import os
@@ -36,24 +36,39 @@ def test_obv_cci_visible_scope_switch_missing_and_extreme_readings(viewport):
 
         page.route("**/api/v1/**", api)
         errors = capture_errors(page)
-        response = page.goto(f"{BASE_URL}/indicators-page", wait_until="domcontentloaded")
+        page.add_init_script("localStorage.setItem('terminal.instrument_id', 'bnb-usdt-perp')")
+        response = page.goto(
+            f"{BASE_URL}/indicators-page?instrument=bnb-usdt-perp", wait_until="domcontentloaded"
+        )
         assert response.status == 200
         obv = page.locator('[data-workbench-id="analysis:obv"]')
         cci = page.locator('[data-workbench-id="analysis:cci"]')
         expect(obv).to_contain_text("价格上涨、OBV下降，量价分歧")
         expect(cci).to_contain_text("负向偏离较大")
         expect(cci).not_to_contain_text("超跌修复")
+        obv_viz = obv.locator(".signal-viz--obv")
+        cci_viz = cci.locator(".signal-viz--cci")
+        expect(obv_viz).to_have_attribute("data-viz-points", "24")
+        expect(obv_viz).to_have_attribute("data-viz-latest", "-239")
+        expect(obv_viz.locator("svg path.viz-line")).to_have_count(1)
+        expect(cci_viz).to_have_attribute("data-viz-points", "24")
+        expect(cci_viz).to_have_attribute("data-viz-latest", "-250")
+        expect(cci_viz.locator("svg path.viz-line")).to_have_count(1)
+        expect(cci_viz.locator("svg .viz-zero")).to_have_count(1)
         expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
-        page.locator('[data-instrument-id="bnb-usdt-perp"]').click()
+        expect(page.locator('[data-instrument-id="bnb-usdt-perp"]')).to_have_count(0)
+        assert any("btc-usdt-perp" in url for url in requests)
+        assert all("bnb-usdt-perp" not in url for url in requests)
+        page.locator('[data-instrument-id="eth-usdt-perp"]').click()
         expect(obv).to_contain_text("量价分歧")
         expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
-        assert any("bnb-usdt-perp" in url for url in requests)
+        assert any("eth-usdt-perp" in url for url in requests)
         directory = os.getenv("REFERENCE_SCREENSHOT_DIR")
         if directory:
             root = Path(directory)
             root.mkdir(parents=True, exist_ok=True)
             page.screenshot(
-                path=str(root / f"obv-cci-bnb-{viewport[0]}x{viewport[1]}.png"), full_page=True
+                path=str(root / f"obv-cci-eth-{viewport[0]}x{viewport[1]}.png"), full_page=True
             )
 
         # No generic neutral is substituted for unavailable input.
@@ -61,6 +76,8 @@ def test_obv_cci_visible_scope_switch_missing_and_extreme_readings(viewport):
         wake_reader(page)
         expect(obv.locator(".signal-number")).to_have_text("—")
         expect(cci.locator(".signal-number")).to_have_text("—")
+        expect(obv.locator(".signal-viz--obv")).to_have_count(0)
+        expect(cci.locator(".signal-viz--cci")).to_have_count(0)
         expect(page.locator("#page-root")).to_have_attribute("data-analysis-fetch-state", "idle")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         if directory:

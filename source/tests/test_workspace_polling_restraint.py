@@ -45,7 +45,7 @@ def test_reference_pending_alone_does_not_retrigger_page_reads():
 
 def test_refresh_poll_counter_is_keyed_by_job_not_ticket():
     """计数必须按任务身份记，否则每次 begin() 都会把上限归零。"""
-    assert "const attemptKey = `refresh|${loaded.payload.job_id}`;" in WORKSPACE
+    assert "const attemptKey = `refresh|${receipt.job_id}`;" in WORKSPACE
     assert "attempts > WORKSPACE_REFRESH_POLL_MAX" in WORKSPACE
     # 旧实现用 ticket.token 当键
     assert "pollAttempts.get(ticket.token)" not in WORKSPACE

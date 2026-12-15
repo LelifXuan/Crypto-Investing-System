@@ -1,9 +1,9 @@
 """交易工作区 LKG / 冷态 / 取消守卫（W2-C / P05.3）。
 
 锁定范围（docs/trading-workspace-implementation-roadmap-20261111.md §10 P05.3）：
-  1. 冷态不空白：`data-ws-phase="loading"` 时四个 `[data-region]` 必须都在，
+  1. 冷态不空白：`data-ws-phase="loading"` 时各 `[data-region]` 必须都在，
      且是区域化骨架而不是通用 loading 壳（AGENTS §十一.3）。
-  2. LKG：切换标的/级别、刷新失败时保留上一份成功载荷可见并标注旧；
+  2. LKG：切换标的/级别、刷新失败时只在内部保留上次成功载荷；
      失败分支不得清空 payload（G-S03「已有可核验 LKG 保留 100%」）。
   3. 快速切换不串标的（G-U02 / G-P03）：单调 token + AbortController，
      迟到响应与迟到失败一律丢弃；最终展示只可能来自最后一次选择。
@@ -68,18 +68,16 @@ def fixture_payload() -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_loading_phase_renders_all_four_regions(view_src: str):
+def test_loading_phase_renders_all_workspace_regions(view_src: str):
     """loading 分支必须落到区域化骨架，而不是通用 loading 壳。
 
-    断言方式：四个 data-region 标记在 renderWorkspaceShell 内、且 skeleton
+    断言方式：所有 data-region 标记在 renderWorkspaceShell 内、且 skeleton
     面板函数被 loading 分支调用；不只检查标记存在（ready 分支也有）。
     """
     shell = view_src[view_src.index("export function renderWorkspaceShell") :]
-    for region in ("left-list", "chart", "conditions", "evidence"):
+    for region in ("left-list", "readings", "conditions", "chart", "evidence"):
         assert f'data-region="{region}"' in shell, f"骨架缺少区域 {region}"
 
-    # loading 分支必须调用 renderSkeletonPanel 四次（四区各一），
-    # 并且不能退化成单一通用 loading class。
     loading_block = re.search(
         r"if \(phase === WORKSPACE_PHASES\.LOADING\) \{(.*?)\n  \} else if",
         shell,
@@ -87,7 +85,7 @@ def test_loading_phase_renders_all_four_regions(view_src: str):
     )
     assert loading_block, "未找到 loading 分支"
     body = loading_block.group(1)
-    assert body.count("renderSkeletonPanel(") == 4, "loading 必须为四个区域各渲染一块骨架"
+    assert body.count("renderSkeletonPanel(") == 5, "各区域需要独立骨架"
     assert "loadingState(" not in body, "禁止使用通用 loading 壳（AGENTS §十一.3）"
 
 
@@ -101,7 +99,7 @@ def test_skeleton_panel_is_region_scoped(view_src: str):
 
 
 # ---------------------------------------------------------------------------
-# 2. LKG：失败不清空 payload、旧结果标注可见（静态）
+# 2. LKG：失败不清空 payload、页面不展示旧结果（静态）
 # ---------------------------------------------------------------------------
 
 
@@ -132,16 +130,12 @@ def test_lkg_phase_is_derived_from_state_not_from_error(view_src: str):
     assert "if (!hasPayload)" in block, "无载荷分支必须与有载荷分支分开"
 
 
-def test_lkg_banner_exists_and_names_shown_identity(view_src: str, css_src: str):
-    assert "tws-lkg-banner" in view_src
-    assert "data-ws-lkg=" in view_src
-    assert "下列内容仍属于" in view_src, "身份漂移时必须点名旧内容属于哪个标的/级别"
-    css_block = css_src[css_src.index(".tws-lkg-banner {") :]
-    css_block = css_block[: css_block.index("\n}")]
-    assert "var(--" in css_block
-    assert "#" not in css_block, "LKG 标注不得使用 hex 颜色"
-    for size in re.findall(r"font-size:\s*(\d+(?:\.\d+)?)px", css_block):
-        assert float(size) >= 11, "字号低于可读性下限 11px"
+def test_ineligible_publications_are_withheld(view_src: str, css_src: str):
+    assert "tws-lkg-banner" not in view_src
+    assert "仅旧版" not in view_src
+    assert 'aria-busy="${phase === WORKSPACE_PHASES.LOADING}"' in view_src
+    assert "prefers-reduced-motion: no-preference" in css_src
+    assert "data-ws-enter" in css_src
 
 
 def test_fixture_fallback_disabled_when_real_lkg_exists(index_src: str):
@@ -197,7 +191,7 @@ def test_late_response_and_late_failure_are_both_discarded(index_src: str):
 def test_identity_mismatch_response_is_rejected(index_src: str):
     """响应回显与请求不一致必须丢弃，不能让旧响应覆盖新选择（G-U02）。"""
     assert "export function workspaceIdentityMismatch" in index_src
-    assert 'gate.fail(ticket, "identity_mismatch")' in index_src
+    assert 'throw workspaceFailure("identity_mismatch")' in index_src
     assert "export function workspaceSelectionKey" in index_src
 
 
@@ -294,7 +288,7 @@ def test_destroy_aborts_requests_and_stops_automatic_read(index_src: str):
 
 def test_controller_exposes_destroy_alias(index_src: str):
     """除 unmount 外必须提供显式 destroy()（宿主/离页回收可调用）。"""
-    return_block = index_src[index_src.index("  return {\n    mount: async () => {") :]
+    return_block = index_src[index_src.rindex("\n  return {") :]
     assert "unmount: async () => {" in return_block
     assert "destroy: teardown" in return_block
 
@@ -310,7 +304,7 @@ def test_automatic_read_polling_is_owned_by_shared_helper(index_src: str):
 
 
 def test_pause_resume_delegate_to_automatic_read(index_src: str):
-    return_block = index_src[index_src.index("  return {\n    mount: async () => {") :]
+    return_block = index_src[index_src.rindex("\n  return {") :]
     assert "automaticRead?.pause()" in return_block
     assert "automaticRead?.resume()" in return_block
 
@@ -337,10 +331,23 @@ function assert(cond, msg) {
   }
 }
 
-// ---- 1. 冷态：loading 相位四区齐，且不填任何占位数值 ----------------------
+// ---- 1. 冷态：loading 相位各区域齐全，且不填任何占位数值 ----------------------
+const publication = {
+  snapshot_id: "ok", availability: "ready",
+  freshness: { state: "fresh", max_age_seconds: 60, last_bar_close: "2026-12-14T00:00:00Z" },
+  published_view: { snapshot_id: "ok", system_availability: "ready" },
+};
+const cutoff = Date.parse(publication.freshness.last_bar_close) + 60000;
+assert(page.publicationReady(publication, cutoff), "last valid instant");
+assert(!page.publicationReady(publication, cutoff+1), "expiry boundary");
+for (const patch of [
+  { freshness: {state:"unknown"} }, { freshness: {state:"stale"} }, { freshness:null },
+  { refresh_job:{status:"running"} }, {refreshing:true}, {snapshot_id:"missing:foo"},
+  { snapshot_id:"mismatch" }, {availability:"missing"}, {gaps:["candle_stale"]},
+]) assert(!page.publicationReady({...publication,...patch}, cutoff), JSON.stringify(patch));
 const htmlLoading = view.renderWorkspaceShell(null, null, { phase: "loading" });
 assert(htmlLoading.includes('data-ws-phase="loading"'), "loading phase attribute");
-for (const region of ["left-list", "chart", "conditions", "evidence"]) {
+for (const region of ["left-list", "readings", "conditions", "chart", "evidence"]) {
   assert(htmlLoading.includes(`data-region="${region}"`), "loading missing region " + region);
 }
 assert(!htmlLoading.includes("tws-lkg-banner"), "loading 不得带旧快照横幅");
@@ -377,7 +384,7 @@ assert(
   "inflight wins over previous failure",
 );
 
-// ---- 3. LKG 渲染：旧载荷仍上屏，并点名它属于谁 ---------------------------
+// ---- 3. 旧数据留在内部，不得渲染到新选择 ---------------------------
 const url = view.parseWorkspaceUrlState({
   pathname: "/crypto",
   search: "?horizon=daily&instrument=btc-usdt-perp&product=linear_perp",
@@ -388,41 +395,21 @@ const htmlStale = view.renderWorkspaceShell(fixture, sel, {
   failureReason: "network",
   requested: { market: "crypto", horizon: "h4", instrument: "xaut-usdt-synth" },
 });
-assert(htmlStale.includes('data-ws-phase="stale"'), "stale phase attribute");
-assert(htmlStale.includes('data-ws-lkg="true"'), "stale declares lkg");
-assert(htmlStale.includes('data-ws-lkg="stale"'), "stale banner marker");
-assert(htmlStale.includes("41500.0"), "LKG plan values still rendered");
-assert(htmlStale.includes("网络不可达"), "failure reason is shown");
-assert(
-  htmlStale.includes("xaut-usdt-synth") && htmlStale.includes("btc-usdt-perp"),
-  "identity drift named",
-);
-assert(htmlStale.includes("data-ws-retry"), "stale offers retry");
-for (const region of ["left-list", "chart", "conditions", "evidence"]) {
-  assert(htmlStale.includes(`data-region="${region}"`), "stale missing region " + region);
-}
-// 旧载荷自己的级别仍是 active，新选择只标 pending，绝不冒充已到达
-assert(
-  /class="tws-horizon-btn is-active"[\s\S]{0,80}data-ws-horizon="daily"/.test(htmlStale),
-  "shown horizon stays active",
-);
-assert(
-  /class="tws-horizon-btn is-pending"[\s\S]{0,80}data-ws-horizon="h4"/.test(htmlStale),
-  "requested horizon marked pending",
-);
-assert(
-  !/class="tws-horizon-btn is-active[^"]*"[^>]*data-ws-horizon="h4"/.test(htmlStale),
-  "requested horizon never active early",
-);
-
-// 同一标的刷新：标语是「自动替换」而不是身份漂移
+assert(htmlStale.includes('data-ws-phase="error"'));
+assert(htmlStale.includes('恢复后将自动显示'));
+assert(htmlStale.includes('aria-busy="false"'));
+assert(!htmlStale.includes("btc-usdt-perp"));
+assert(!htmlStale.includes("data-ws-lkg"));
+assert(!htmlStale.includes("tws-skeleton-row"));
+assert(/class="tws-horizon-btn is-active"[^>]*data-ws-horizon="h4"/.test(htmlStale));
 const htmlRefresh = view.renderWorkspaceShell(fixture, sel, {
   phase: "refreshing",
   requested: { market: "crypto", horizon: "daily", instrument: "btc-usdt-perp" },
 });
-assert(htmlRefresh.includes('data-ws-lkg="refreshing"'), "refreshing banner marker");
-assert(htmlRefresh.includes("新数据到达后自动替换"), "same-identity refresh copy");
-assert(!htmlRefresh.includes("下列内容仍属于"), "no drift copy when identity matches");
+assert(htmlRefresh.includes('data-ws-phase="loading"'));
+assert(htmlRefresh.includes("tws-skeleton-row"));
+assert(!htmlRefresh.includes('data-ws-reference='));
+assert(!htmlRefresh.includes('data-ws-lkg='));
 
 // ready 相位不得残留旧快照痕迹
 const htmlReady = view.renderWorkspaceShell(fixture, sel, { phase: "ready" });
@@ -431,7 +418,7 @@ assert(!htmlReady.includes("tws-lkg-banner") && !htmlReady.includes("data-ws-lkg
 // error 相位不展示旧数据，也不伪造值
 const htmlError = view.renderWorkspaceShell(null, null, { phase: "error", failureReason: "http" });
 assert(
-  htmlError.includes('data-ws-phase="error"') && htmlError.includes("data-ws-retry"),
+  htmlError.includes('data-ws-phase="error"') && htmlError.includes("恢复后将自动显示"),
   "error retry",
 );
 assert(!htmlError.includes("tws-lkg-banner"), "error has no LKG banner");

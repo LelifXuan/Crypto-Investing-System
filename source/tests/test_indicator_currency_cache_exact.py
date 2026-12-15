@@ -18,10 +18,10 @@ from app.services import computed_dataset_cache as cache_module
 CORE_AMOUNT_SERIES = (
     "ema_12",
     "ema_20",
-    "ema_30",
+    "ema_6",
     "ema_50",
-    "ema_60",
-    "ema_90",
+    "ema_24",
+    "ema_52",
     "ema_120",
     "ema_200",
     "macd_line",

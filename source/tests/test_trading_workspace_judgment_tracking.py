@@ -6,7 +6,7 @@
    也不需要用户点保存）。
 2. **幂等**：同快照同机会只一条；重复发布/重复追踪不双记。
 3. **修订链**：跨快照的实质修订追加新行并用 ``prior_judgment_id`` 链接；条件
-   未变的重发布标 ``republished`` 且不链接。
+   未变的重发布标 ``republished`` 且保留前版链接。
 4. **冻结完整**：目标、到期（按级别 K 线根数）、规则版本、费用/数量的 unknown
    原因、证据、数据新鲜度都在留存时固化——**未知必须带原因**，不阻塞追踪，
    也不编造金额 PnL。
@@ -231,13 +231,14 @@ async def _insert_judgment(
                 "state, trigger_json, invalidation_json, as_of, published_at, "
                 "targets_json, expiry_bars, expiry_rule, rules_version, "
                 "timeline_version, projection_version, content_sha256) VALUES "
-                "(:jid, 'snap-1', 'btc-usdt-perp|daily|okx-linear-perp', 'btc-usdt-perp', "
+                "(:jid, :snapshot, 'btc-usdt-perp|daily|okx-linear-perp', 'btc-usdt-perp', "
                 "'daily', 'opp-1', 'ep-1', :direction, 'trend_pullback', :state, "
                 ":trigger, :invalidation, :as_of, :as_of, :targets, :expiry_bars, "
                 "'explicit', 'rules-v1', 'timeline-v1', 'projection-v1', 'sha')"
             ),
             {
                 "jid": judgment_id,
+                "snapshot": judgment_id.split("#")[0],
                 "direction": direction,
                 "state": state,
                 "trigger": trigger,
@@ -980,8 +981,9 @@ async def test_ensure_tracking_rows_backfills_legacy_judgments(
     assert legacy["content_sha256"] is None
 
 
+@pytest.mark.parametrize("max_bars", [1, 500])
 async def test_worker_run_once_advances_judgment_from_archived_candles(
-    database: DatabaseManager, monkeypatch: pytest.MonkeyPatch
+    database: DatabaseManager, monkeypatch: pytest.MonkeyPatch, max_bars: int
 ) -> None:
     """worker 单轮：读归档已闭合 K 线 → 推进判断 → 写事实（不改判断行）。"""
     from app.db.models.instrument import Instrument as InstrumentRow
@@ -1019,6 +1021,7 @@ async def test_worker_run_once_advances_judgment_from_archived_candles(
                     instrument_id="btc-usdt-perp",
                     timeframe="1d",
                     ts_open=ts_open,
+                    created_at=ts_open + timedelta(hours=1 if index == 0 else 25),
                     open=Decimal(close),
                     high=Decimal(high),
                     low=Decimal(low),
@@ -1032,11 +1035,29 @@ async def test_worker_run_once_advances_judgment_from_archived_candles(
     import app.workers.trading_judgment_tracker as worker_module
 
     monkeypatch.setattr(worker_module, "db_manager", database)
-    worker = TradingJudgmentTrackerWorker(tracker=JudgmentTracker(store))
+    worker = TradingJudgmentTrackerWorker(
+        tracker=JudgmentTracker(store), max_bars_per_judgment=max_bars
+    )
+    # A later confirmed target cannot pass an earlier, unconfirmed entry bar.
+    pending = await worker.run_once()
+    assert pending["events"] == pending["advanced"] == 0
+    tracking = await worker.tracker.tracking("snap-1#opp-1")
+    assert tracking["cursor_bar_open_ms"] is None
+    async with database.writer_session() as session:
+        await session.execute(
+            text(
+                "UPDATE market_candles SET closed_confirmed_at = :confirmed "
+                "WHERE date(ts_open) = '2026-11-03'"
+            ),
+            {"confirmed": datetime(2026, 11, 4, tzinfo=UTC)},
+        )
     summary = await worker.run_once()
     assert summary["judgments"] == 1
     assert summary["advanced"] == 1
-    assert summary["events"] == 2
+    emitted = summary["events"]
+    if max_bars == 1:
+        emitted += (await worker.run_once())["events"]
+    assert emitted == 2
     events = await _events(database)
     assert [event["kind"] for event in events] == [
         JUDGMENT_KIND_TRIGGERED,
@@ -1056,6 +1077,39 @@ async def test_worker_run_once_advances_judgment_from_archived_candles(
         )
     assert judgment is not None
     assert judgment["state"] == "watching"  # 留存时的状态原样保留
+
+
+def test_continuous_series_waits_for_missing_bar_before_accepting_later_prices():
+    from app.workers.trading_judgment_tracker import _confirmed_bars
+
+    cursor = datetime(2026, 11, 1, tzinfo=UTC)
+    now = cursor + timedelta(days=5)
+    rows = [
+        dict(
+            ts_open=cursor + timedelta(days=i),
+            high=Decimal("110"),
+            low=Decimal("99"),
+            close=Decimal("100"),
+            source="gateio:futures.candlesticks",
+            created_at=now,
+        )
+        for i in (1, 2, 3)
+    ]
+
+    def accepted(window, after=cursor, continuous=True):
+        return [
+            bar.open_at
+            for bar in _confirmed_bars(
+                window, interval="1d", now=now, after=after, continuous=continuous
+            )
+        ]
+
+    assert accepted([{**rows[0], "created_at": None}]) == []
+    assert accepted([{**rows[0], "created_at": now + timedelta(seconds=1)}]) == []
+    assert accepted(rows[1:]) == []
+    assert accepted([rows[0], rows[2]]) == [rows[0]["ts_open"]]
+    assert accepted(rows[1:], after=rows[0]["ts_open"]) == [row["ts_open"] for row in rows[1:]]
+    assert accepted(rows[1:], continuous=False) == [row["ts_open"] for row in rows[1:]]
 
 
 async def test_worker_skips_unclosed_candle(
@@ -1374,7 +1428,9 @@ def test_zero_manual_review_fields_are_required_from_the_user() -> None:
         if parameter.default is not inspect.Parameter.empty
         and parameter.default.__class__.__name__ == "Query"
     }
-    assert query_params == {"instrument_id", "horizon", "limit"}
+    assert query_params == {"instrument_id", "horizon", "limit", "snapshot_id"}
+    # Optional identity copied from the saved plan. No manual review input.
+    assert signature.parameters["snapshot_id"].default.default is None
 
 
 def test_tracking_vocabulary_is_stable_and_complete() -> None:
@@ -1479,3 +1535,83 @@ def test_terminal_episode_rejects_further_price_evidence():
     assert '"terminal_state_no_revival"' in guard
     # 守卫必须在推进循环之前（否则又会把终态推进成新终态）
     assert guard.index("JUDGMENT_PHASE_TERMINAL") < loop_at
+
+
+@pytest.mark.parametrize("unavailable", ["waiting", "failed"])
+async def test_worker_rotates_past_waiting_rows_without_advancing_their_cursor(
+    database, monkeypatch, unavailable
+):
+    from app.workers.trading_judgment_tracker import TradingJudgmentTrackerWorker
+
+    store = PublicationStore(database=database)
+    await store.ensure_schema()
+    await _insert_judgment(database, judgment_id="a#opp-1")
+    await _insert_judgment(database, judgment_id="b#opp-1", as_of=AS_OF + timedelta(hours=1))
+    tracker = JudgmentTracker(store)
+    worker = TradingJudgmentTrackerWorker(tracker=tracker, batch_limit=1)
+    calls = []
+
+    async def load(instrument_id, interval, after, *, now):
+        calls.append(after)
+        if after == AS_OF - timedelta(days=1):
+            if unavailable == "failed":
+                raise ValueError("test malformed record")
+            return []
+        return _bars(
+            [("2026-11-17", "101.5", "100.2", "100.8"), ("2026-11-18", "112", "104", "111")]
+        )
+
+    monkeypatch.setattr(worker, "_load_bars", load)
+    before = await tracker.tracking("a#opp-1")
+    assert (await worker.run_once())["advanced"] == 0
+    assert (await worker.run_once()) == {"judgments": 1, "advanced": 1, "events": 2}
+    assert (await worker.run_once())["advanced"] == 0
+    assert len(calls) == 3 and calls[0] == calls[2] != calls[1]
+    assert await tracker.tracking("a#opp-1") == before
+    assert (await tracker.tracking("b#opp-1"))["status"] == "terminal"
+    assert [e["kind"] for e in await _events(database, "b#opp-1")] == [
+        JUDGMENT_KIND_TRIGGERED,
+        JUDGMENT_KIND_TARGET_HIT,
+    ]
+
+
+async def test_worker_retries_partial_startup_recovery(database, monkeypatch):
+    import asyncio
+
+    from app.workers.trading_judgment_tracker import TradingJudgmentTrackerWorker
+
+    store = PublicationStore(database=database)
+    await store.ensure_schema()
+    await _insert_judgment(database)
+    async with database.writer_session() as session:
+        await session.execute(
+            text("UPDATE tw_judgment_tracking SET status='running',resume_status='idle'")
+        )
+    tracker = JudgmentTracker(store)
+    worker = TradingJudgmentTrackerWorker(tracker=tracker, poll_seconds=600)
+    monkeypatch.setattr(settings, "worker_profile", "desktop_light")
+    done = asyncio.Event()
+    attempts = 0
+
+    async def backfill():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("transient startup error")
+        return 0
+
+    async def empty(*args, **kwargs):
+        done.set()
+        return []
+
+    monkeypatch.setattr(tracker, "ensure_tracking_rows", backfill)
+    monkeypatch.setattr(worker, "_load_bars", empty)
+    try:
+        await worker.start()
+        await asyncio.wait_for(done.wait(), timeout=5)
+        await worker.run_once()
+        assert attempts == 2 and worker.stats["recovered"] == 1
+        assert worker.stats["failures"] == 1
+        assert (await tracker.tracking("snap-1#opp-1"))["status"] == "idle"
+    finally:
+        await worker.stop()

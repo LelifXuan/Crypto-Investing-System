@@ -40,7 +40,7 @@ def test_floating_surfaces_use_editorial_paper_tokens() -> None:
 
 def test_market_regime_rail_uses_shared_section_spacing() -> None:
     root_rule = (
-        'body[data-page="market-analysis"] #page-root { display: grid; gap: var(--space-section); }'
+        'body[data-page$="-analysis"] #page-root { display: grid; gap: var(--space-section); }'
     )
     assert root_rule in EDITORIAL
     assert ":is(.analysis-hero-grid, #analysis-signal-cards) { margin-bottom: 0; }" in EDITORIAL

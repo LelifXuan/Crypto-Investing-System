@@ -47,4 +47,5 @@ def test_system_card_invokes_chip_tone() -> None:
     assert "chipToneForDirection(direction)" in source
     # Classic explanations follow the screened main shape; other groups keep
     # their own direction. A legacy candidate must not colour the main shape.
-    assert "mainShape?.direction_bias : system.direction || system.bias" in source
+    assert 'mainShape?.status === "invalidated" ? "neutral" : mainShape?.direction_bias' in source
+    assert ": system.direction || system.bias" in source

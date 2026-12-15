@@ -249,7 +249,7 @@ async def test_published_read_known_time_failure_lkg_and_capture_replay(publishe
     receipt = await archive.capture(request, tenant_id="flow-test", actor_id="flow-test")
     detail = await archive.get(receipt.reading_id, "flow-test")
     assert reading_output(detail.artifact.request.inputs) == detail.artifact.request.output
-    assert saved.fact_id in receipt.fact_ids and receipt.reader_version == "research-reading-v27"
+    assert saved.fact_id in receipt.fact_ids and receipt.reader_version == "research-reading-v28"
     # Altering captured flow values fails immutable input verification.
     corrupt = request.model_dump(mode="json")
     corrupt["request_id"] = "11111111-1111-4111-8111-111111111111"

@@ -12,10 +12,10 @@ from playwright.sync_api import expect, sync_playwright
 from test_command_palette_browser_contract import fixture_api
 from test_structure_annotation_browser import assert_no_overlap
 from test_structure_channel_scales import actual_candles
+from test_structure_geometry_browser import structure_at_close
 from test_workbench_browser_contract import BASE_URL, capture_workbench
 
 from app.schemas.market import CandleRead
-from app.services.structure.snapshot_service import StructureSnapshotService
 
 
 def actual_bundle():
@@ -29,13 +29,7 @@ def actual_bundle():
         )
         for index, row in enumerate(actual_candles())
     ]
-    return (
-        StructureSnapshotService(None)
-        ._build_bundle_from_candles(
-            "btc-usdt-perp", "1d", candles, cache_state="fresh", include_geometry=True
-        )
-        .model_dump(mode="json")
-    )
+    return structure_at_close(candles)
 
 
 @pytest.mark.parametrize("width,height", [(2560, 1440), (1280, 800)])
@@ -175,5 +169,65 @@ def test_midline_requires_two_valid_matching_published_boundaries(invalid):
         # The other valid channel retains its midline; a broken pair cannot
         # synthesize a new reference from one bound or a different time.
         expect(page.locator('path[data-pattern-boundary="channel_midline"]')).to_have_count(1)
+        assert not errors
+        browser.close()
+
+
+def test_contraction_guide_preserves_triangle_with_channel_context():
+    payload = actual_bundle()
+    primary = payload["snapshot"]["classic_patterns"]["primary"]
+    primary.update(
+        status="forming",
+        direction_bias="neutral",
+        display_name="三角收敛（VCP 候选）",
+        contraction=dict(
+            leg_ranges_pct=["12.01", "8.46", "5.17"],
+            volume_state="unavailable",
+            width_ratio="0.56",
+        ),
+    )
+    primary["explanation"]["status_text"] = "形态形成中"
+    payload["target_progress"] = None
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(
+            "localStorage.setItem('terminal.instrument_id','btc-usdt-perp');"
+            "localStorage.setItem('terminal.timeframe','1d');"
+        )
+
+        def api(route):
+            if "/structure/tab/bundle" in route.request.url:
+                route.fulfill(json=payload)
+            else:
+                fixture_api(route)
+
+        page.route("**/api/v1/**", api)
+        assert page.goto(BASE_URL + "/structure-page", wait_until="domcontentloaded").status == 200
+        guide = page.locator("[data-contraction-guide]")
+        expect(guide).to_contain_text("三角收敛（VCP 候选） · 等待收盘突破")
+        expect(guide).to_contain_text("12.01%、8.46%、5.17%")
+        expect(guide).to_contain_text("同期成交量证据不足")
+        expect(guide).to_contain_text("末端宽度为初始的 56")
+        svg = page.locator(".structure-chart-svg").first
+        expect(svg.locator('polygon[data-pattern-type="symmetrical_triangle"]')).to_have_count(1)
+        expect(svg.locator('polygon[data-pattern-type="channel"]')).to_have_count(0)
+        # SVG y increases downwards. Both rays end at a narrower published cross-section.
+        for role, descending in (("upper_boundary", True), ("lower_boundary", False)):
+            boundary = svg.locator(
+                f'path[data-pattern-type="symmetrical_triangle"][data-pattern-boundary="{role}"]'
+            )
+            change = boundary.evaluate(
+                "e=>e.getPointAtLength(e.getTotalLength()).y-e.getPointAtLength(0).y"
+            )
+            assert change > 0 if descending else change < 0
+        capture_workbench(page, "contraction-price-and-volume")
+        primary["contraction"]["volume_state"] = "not_contracting"
+        primary["status"] = "breakdown_confirmed"
+        page.reload(wait_until="domcontentloaded")
+        expect(guide).to_contain_text("已收盘下破")
+        expect(guide).to_contain_text("波段均量未充分收缩")
         assert not errors
         browser.close()

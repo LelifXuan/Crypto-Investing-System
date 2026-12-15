@@ -177,15 +177,15 @@ def test_price_chart_uses_distinct_ema_colors_and_vwap_line_hierarchy() -> None:
     source = (ROOT / "app/static/pages/analysis.js").read_text(encoding="utf-8")
 
     # Each line must resolve through getSeriesColor, not a hex literal.
-    assert 'lineDataset("EMA30", analysis.ema30, getSeriesColor("EMA30")' in source
-    assert 'lineDataset("EMA60", analysis.ema60, getSeriesColor("EMA60")' in source
-    assert 'lineDataset("EMA90", analysis.ema90, getSeriesColor("EMA90")' in source
+    assert 'lineDataset("EMA6", analysis.ema6, getSeriesColor("EMA6")' in source
+    assert 'lineDataset("EMA24", analysis.ema24, getSeriesColor("EMA24")' in source
+    assert 'lineDataset("EMA52", analysis.ema52, getSeriesColor("EMA52")' in source
     assert 'lineDataset("VWAP50", analysis.vwapValues.vwap50, getSeriesColor("VWAP50")' in source
     assert 'lineDataset("VWAP100", analysis.vwapValues.vwap100, getSeriesColor("VWAP100")' in source
     # Border hierarchy (active vs stable anchor) is preserved as metadata.
-    assert "borderWidth: 1.6" in source  # EMA30 bright + thin
-    assert "borderWidth: 2.0" in source  # EMA60 mid
-    assert "borderWidth: 2.6" in source  # EMA90 long + thick
+    assert "borderWidth: 1.6" in source  # EMA6 bright + thin
+    assert "borderWidth: 2.0" in source  # EMA24 mid
+    assert "borderWidth: 2.6" in source  # EMA52 long + thick
     assert "borderDash: [2, 4]" in source  # VWAP50 short-period dotted
     assert "borderDash: [10, 5]" in source  # VWAP100 long-period dashed
 

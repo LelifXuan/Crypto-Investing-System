@@ -107,11 +107,33 @@ for(const row of VECTORS) {
       : assert.ok(Math.abs(v-Number(expected[key][i]))<1e-8,key+':'+i));
   }
 }
+const periods={ema6:6,ema12:12,ema24:24,ema52:52,vegasFastLow:144,
+  vegasFastHigh:169,vegasSlowLow:576,vegasSlowHigh:676};
+const seed=Array.from({length:677},(_,i)=>100+i);
 const original={rsiValues:Array(120).fill(0),
+  ...Object.fromEntries(Object.keys(periods).map(key=>[key,seed])),
+  boll:{upper:seed,lower:seed,middle:seed,width:seed,percentB:seed},
   macdValues:{line:Array(120).fill(1),signal:Array(120).fill(1),hist:Array(120).fill(0)},
   vwapValues:{vwap50:Array(120).fill(1),vwap100:Array(120).fill(1),
     spreadPct:Array(120).fill(0),slope10:Array(120).fill(0)}};
 const result=applyReferenceMaturity(original);
+for(const [key,n] of Object.entries(periods)){
+  assert.deepEqual(result[key].slice(0,n-1),Array(n-1).fill(null));
+  assert.deepEqual(result[key].slice(n-1),seed.slice(n-1));
+  assert.equal(original[key][0],100);
+}
+for(const series of Object.values(result.boll)){
+  assert.deepEqual(series.slice(0,19),Array(19).fill(null));
+  assert.equal(series[19],119);
+}
+const obv=(obvValues)=>applyReferenceMaturity({obvValues});
+assert.deepEqual(obv([0]).obvValues,[null]);
+assert.deepEqual(obv([0,0]).obvValues,[0,0]);
+assert.equal(obv(seed.slice(0,19)).obvBaseline,null);
+assert.equal(obv([...seed,null]).obvBaseline,null);
+assert.equal(obv(seed.slice(0,20)).obvBaseline,109.5);
+assert.equal(obv([null,...seed.slice(0,20)]).obvBaseline,109.5);
+assert.equal(obv(Array(20).fill(0)).obvBaseline,0);
 for(const [values,n] of [[result.rsiValues,15],[result.macdValues.line,26],
   [result.macdValues.hist,34],
   [result.vwapValues.vwap50,50],[result.vwapValues.vwap100,100],

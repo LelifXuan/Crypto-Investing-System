@@ -367,7 +367,7 @@ async def test_current_reader_canonically_captures_full_historical_inputs(publis
     receipt = await ReadingService(publisher, clock=lambda: cutoff).capture(
         altered, tenant_id="verification", actor_id="a"
     )
-    assert receipt.reader_version == "research-reading-v27"
+    assert receipt.reader_version == "research-reading-v28"
     assert altered.output["scenarioChanges"]["status"] in {"comparable", "partial"}
     after = await counts(publisher)
     assert after == (before[0] + 1, before[1])

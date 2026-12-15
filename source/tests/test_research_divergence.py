@@ -276,7 +276,7 @@ def test_high_precision_reference_seed_matches_existing_operation_order():
     values = [Decimal("100.1234567890123456789012345678901234567890123456789012345678901")]
     values.extend(Decimal(99 + i % 3) for i in range(700))
     observed = _ema_series(values)
-    for period in (12, 30, 60, 90, 144, 169, 576, 676):
+    for period in (6, 12, 24, 52, 144, 169, 576, 676):
         assert observed[period][-1] == Decimal(_ema(values, period)["value"])
 
 

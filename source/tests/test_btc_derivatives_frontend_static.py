@@ -171,14 +171,13 @@ def test_data_source_footer_matches_gold_governance_ledger() -> None:
 def test_filter_request_abort_is_not_reported_as_page_error() -> None:
     source = PAGE.read_text(encoding="utf-8")
 
-    # Filter failures now preserve the committed view locally; they do not
-    # use the retired manual-refresh handler or replace the whole page.
+    # Only a genuine failure may withdraw the currently displayed chart.
     controls = source.split("function mountBtcChartDropdowns()", 1)[1].split("\nfunction ", 1)[0]
     request = controls.split("loadDashboard({ swr: false, filterChange: true })", 1)[1]
     assert ".catch((error) => {" in request
     assert 'if (error?.name === "AbortError") return;' in request
-    assert request.index('error?.name === "AbortError"') < request.index("renderCurrentDashboard")
-    assert "showError(" not in controls
+    assert request.index('error?.name === "AbortError"') < request.index("showError(error)")
+    assert "snapshotRecoveryRequired = true" in controls
     # Initial loading still surfaces genuine errors while ignoring teardown.
     initial = source.split("const ready = loadDashboard().catch", 1)[1].split("});", 1)[0]
     assert 'if (error?.name !== "AbortError") showError(error);' in initial

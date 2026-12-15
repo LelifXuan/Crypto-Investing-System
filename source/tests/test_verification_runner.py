@@ -10,9 +10,32 @@ import pytest
 from scripts import run_verification as runner
 
 
+@pytest.mark.parametrize("pages", ["unknown-page", ","])
+def test_stress_cli_rejects_invalid_selection(pages):
+    script = runner.PROJECT_ROOT / "tests/stress_test.py"
+    result = subprocess.run([sys.executable, script, "--pages", pages], capture_output=True)
+    assert result.returncode == 2
+    assert result.stderr
+
+
+@pytest.mark.parametrize(("verdict", "expected"), [("FAIL", 1), ("ERROR", 1), ("WARN", 0)])
+def test_stress_cli_propagates_page_verdict(monkeypatch, capsys, verdict, expected):
+    from unittest.mock import MagicMock
+
+    import stress_test
+
+    monkeypatch.setattr(sys, "argv", ["stress_test.py", "--pages", "market-analysis"])
+    monkeypatch.setattr(stress_test, "sync_playwright", MagicMock())
+    result = {"verdict": verdict, "actions": [], "issues": []}
+    monkeypatch.setattr(stress_test, "stress_test_page", lambda *args: result)
+    assert stress_test.main() == expected
+    assert "[stress] summary:" in capsys.readouterr().out
+
+
 def test_environment_overrides_active_database_and_workers(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///active.db")
     monkeypatch.setenv("WORKER_PROFILE", "desktop_full")
+    monkeypatch.setenv("WORKSPACE_ZOOM_SCREENSHOT_DIR", "previous-run")
     monkeypatch.setenv("RESEARCH_ARCHIVE_MIN_FREE_BYTES", "2147483648")
     env = runner.verification_environment(tmp_path / "runtime", tmp_path / "report", 8002)
     assert "active.db" not in env["DATABASE_URL"]
@@ -25,6 +48,7 @@ def test_environment_overrides_active_database_and_workers(tmp_path, monkeypatch
     for key in (
         "VERIFY_SCREENSHOT_DIR",
         "WORKBENCH_SCREENSHOT_DIR",
+        "WORKSPACE_ZOOM_SCREENSHOT_DIR",
         "REFERENCE_SCREENSHOT_DIR",
         "RESEARCH_SCREENSHOT_DIR",
     ):

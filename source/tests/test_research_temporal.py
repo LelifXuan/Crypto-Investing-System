@@ -113,10 +113,13 @@ async def counts(publisher):
         )
 
 
-async def test_exact_prefix_has_current_source_clocks_and_does_not_write(publisher):
+@pytest.mark.parametrize("formula,fast_period", [("crypto-price-v2", 30), ("crypto-price-v3", 6)])
+async def test_exact_prefix_has_current_source_clocks_and_does_not_write(
+    publisher, formula, fast_period
+):
     exact = "100.1234567890123456789012345"
-    current, history = await publish(publisher, CLOSE, price=exact)
-    day, _ = await publish(publisher, CLOSE.replace(hour=0), timeframe="1d")
+    current, history = await publish(publisher, CLOSE, price=exact, formula=formula)
+    day, _ = await publish(publisher, CLOSE.replace(hour=0), timeframe="1d", formula=formula)
     before = await counts(publisher)
     result = await read(publisher, current, day)
     ctx = result.condition_context
@@ -127,9 +130,12 @@ async def test_exact_prefix_has_current_source_clocks_and_does_not_write(publish
     assert ctx.previous_four_hour.basis == "truncated_current_history"
     assert ctx.historical.status == "missing_publication"
     expected = analyze_history(
-        history.model_copy(update={"candles": history.candles[:-1]}), now=CLOSE
+        history.model_copy(update={"candles": history.candles[:-1]}),
+        now=CLOSE,
+        formula_version=formula,
     )
     assert ctx.previous_four_hour.input_hash == expected["input_hash"]
+    assert getattr(ctx.previous_four_hour, f"ema_{fast_period}") == Decimal(exact)
     assert exact in ctx.model_dump_json()
     assert await read(publisher, current, day) == result
     assert await counts(publisher) == before

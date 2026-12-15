@@ -16,6 +16,43 @@ API_JS = (ROOT / "app/static/core/api.js").read_text(encoding="utf-8")
 STYLES = (ROOT / "app/static/styles.css").read_text(encoding="utf-8")
 STATIC_JS = sorted((ROOT / "app/static").rglob("*.js"))
 
+# Include both relative paths used by pages and the sibling import in core/precompute.js.
+FACADE_PATH = r"""['"`](?:\./api|(?:\.\.?/)+core/api)\.js(?:\?[^'"`]*)?['"`]"""
+NAMED_IMPORT = re.compile(r"\bimport\s*\{([^{}]*)\}\s*from\s*" + FACADE_PATH)
+DYNAMIC_IMPORT = re.compile(r"\bimport\s*\(\s*" + FACADE_PATH + r"\s*\)")
+
+
+def facade_calls(module: str) -> set[str]:
+    """Find method calls through the project's static and lazy facade imports."""
+    bindings = set()
+    for imports in NAMED_IMPORT.findall(module):
+        for specifier in imports.split(","):
+            match = re.fullmatch(r"api(?:\s+as\s+(\w+))?", specifier.strip())
+            if match:
+                bindings.add(match[1] or "api")
+    # The lazy analysis page destructures api from the loaded module in ensureDeps().
+    if DYNAMIC_IMPORT.search(module):
+        bindings.add("api")
+    return {
+        method
+        for binding in bindings
+        for method in re.findall(rf"\b{re.escape(binding)}\s*(?:\?\.|\.)\s*(\w+)\s*\(", module)
+    }
+
+
+def test_facade_calls_recognize_the_project_import() -> None:
+    assert not facade_calls("const api = globalThis.Translator; api.create();")
+    assert not facade_calls(
+        'import { other } from "../core/api.js"; const api = other; api.create();'
+    )
+    assert facade_calls('import { api as client } from "../core/api.js"; client.request();') == {
+        "request"
+    }
+    assert facade_calls('import { api } from "./api.js"; api?.request();') == {"request"}
+    assert facade_calls("const { api } = await import(`../core/api.js`); api.request();") == {
+        "request"
+    }
+
 
 def test_events_page_has_no_freeze_write_flow_or_undefined_facade() -> None:
     """News reading has no per-event management operations."""
@@ -39,14 +76,15 @@ def test_no_page_module_calls_undefined_api_member() -> None:
     ``api.<name>(`` 调用点并与 api.js 的导出面比对。``api.request`` 曾经是
     未定义成员（2026-10-02 冻结按钮回归），此守卫禁止任何此类误用回潮。
     """
-    api_block = API_JS.split("export const api = {", 1)[1]
-    defined = set(re.findall(r"^\s{2,4}(?:async\s+)?(\w+)\s*\(", api_block, re.MULTILINE))
-    defined.discard("return")  # body lines like "return requestJson(" are not members
+    api_block = API_JS.split("export const api = {", 1)[1].split("\n};", 1)[0]
+    defined = set(
+        re.findall(r"^ {2,4}(?:async\s+)?(\w+)\s*\([^\n]*\)\s*\{", api_block, re.MULTILINE)
+    )
     assert defined, "api facade method extraction produced an empty set"
     broken: list[str] = []
     for fpath in STATIC_JS:
         text = fpath.read_text(encoding="utf-8")
-        for method in re.findall(r"\bapi\.(\w+)\s*\(", text):
+        for method in sorted(facade_calls(text)):
             if method not in defined:
-                broken.append(f"{fpath.name}: api.{method}()")
+                broken.append(f"{fpath.relative_to(ROOT)}: api.{method}()")
     assert not broken, f"page modules call API facade methods that do not exist: {broken}"

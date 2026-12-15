@@ -140,7 +140,7 @@ def test_identity_fact_wins_over_url_guess(view_src: str):
 
 
 def test_layout_regions_present(view_src: str):
-    for region in ("left-list", "chart", "conditions", "evidence"):
+    for region in ("left-list", "readings", "conditions", "chart", "evidence"):
         assert f'data-region="{region}"' in view_src, f"缺少布局区域标记 {region}"
 
 
@@ -148,7 +148,7 @@ def test_three_phases_share_one_skeleton(view_src: str):
     assert "data-ws-phase=" in view_src
     for phase in ('"loading"', '"ready"', '"error"'):
         assert phase in view_src, f"缺少相位 {phase}"
-    assert "data-ws-retry" in view_src, "错误相位必须提供重试入口"
+    assert "恢复后将自动显示" in view_src, "失败时说明自动恢复"
 
 
 def test_layout_sections_match_frozen_wording(view_src: str):
@@ -162,11 +162,10 @@ def test_chart_panel_title_does_not_promise_levels_it_cannot_show(view_src: str)
 
     该行为下 ``structureReading`` 返回 ``primary=null``，因此不会渲染任何关键位。
     标题若仍写"结构与关键位"，读者会以为价位应当在下方，而事实是系统尚未确认形态。
-    两种标题由同一函数按 ``primary`` 选择，空态另附原因说明。
+    已失效形态仍保留历史名称；标题以实际可展示的关键位选择，空态另附原因说明。
     """
-    assert "const hasConfirmedStructure = Boolean(reading.primary);" in view_src
     assert "主图 · 收盘与结构几何" in view_src
-    assert 'hasConfirmedStructure ? "主图 · 结构与关键位"' in view_src
+    assert 'reading.levels.length ? "主图 · 结构与关键位"' in view_src
     assert "data-ws-no-primary-structure" in view_src
     assert "暂无已确认形态" in view_src
 
@@ -220,6 +219,18 @@ def test_fixture_field_vocabulary_consumed(view_src: str, fixture_payload: dict)
     raw = _read(FIXTURE)
     for field in FIXTURE_FIELD_VOCABULARY:
         assert field in raw, f"fixture 缺少合同字段 {field}（合同漂移需主控升版）"
+        if field == "blocked_reasons":
+            # Only the eligibility module groups duplicate reasons. Verify the
+            # call and actual field access instead of requiring a second reader.
+            assert 'from "./plan_controls.js"' in view_src
+            assert "const eligibility = describePlanEligibility(selection)" in view_src
+            assert "renderPlanWorkspace(selection, eligibility)" in view_src
+            controls = _read(SHELL_DIR / "plan_controls.js")
+            eligibility = controls.split("export function describePlanEligibility(")[1].split(
+                "\n}", 1
+            )[0]
+            assert "opportunity.blocked_reasons" in eligibility
+            continue
         assert field in view_src, f"view.js 未消费合同字段 {field}"
 
 
@@ -412,16 +423,15 @@ assert(
   "published view linked",
 );
 
-// ready 渲染：四区域 + fixture 值上屏 + 无伪造 0 值
+// The DOM reading order follows the visual layout on both desktop and mobile.
 const html = view.renderWorkspaceShell(fixture, sel, { phase: "ready" });
-for (const marker of [
-  'data-region="left-list"',
-  'data-region="chart"',
-  'data-region="conditions"',
-  'data-region="evidence"',
-]) {
-  assert(html.includes(marker), "missing marker " + marker);
+let lastRegion = -1;
+for (const region of ["left-list", "readings", "conditions", "chart", "evidence"]) {
+  const position = html.indexOf(`data-region="${region}"`);
+  assert(position > lastRegion, "missing or out-of-order workspace region " + region);
+  lastRegion = position;
 }
+assert(!html.includes("data-ws-chart-canvas"), "expensive price detail rendered before expansion");
 assert(html.includes("41500.0") && !html.includes("42000.5 quote"),
   "plan values preserved without raw observation cards");
 assert(!html.includes("0.00"), "no fake zero");
@@ -450,6 +460,47 @@ const htmlT = view.renderWorkspaceShell(fixture, selT, { phase: "ready" });
 assert(htmlT.includes("尚未接入"), "honest empty state");
 assert(!htmlT.includes('data-ws-horizon="h4"'), "no fake 4h entry in traditional");
 
+// The instrument bar must remain usable even when only one product has a snapshot.
+const gold = { instrument_id: "xaut-usdt", market: "commodity", asset: "XAUT", product: "spot" };
+const catalog = ["xaut-usdt", "xqqq-usdt"];
+const goldPayload = { instruments: [gold] };
+const goldSelection = view.resolveWorkspaceSelection(goldPayload, s);
+for (const phase of ["ready", "refreshing", "error", "loading"]) {
+  const hasGold = phase === "ready" || phase === "refreshing";
+  const screen = view.renderWorkspaceShell(hasGold ? goldPayload : null,
+    hasGold ? goldSelection : view.selectionFromUrlState(s),
+    { phase, instrumentOptions: catalog, requested: { instrument: "xqqq-usdt" } });
+  assert(screen.includes('data-ws-instrument="xaut-usdt"'), "gold is selectable");
+  assert(screen.includes('data-ws-instrument="xqqq-usdt"'), "QQQ is selectable");
+  const qqqActive = /data-ws-instrument="xqqq-usdt"[^>]*aria-current="true"/.test(screen);
+  assert(qqqActive === (phase !== "ready"), "pending selection has no borrowed snapshot");
+}
+
+// A current VIX reference stays independent of the opportunity or chart snapshot.
+const vix = { state: "ready", row: {
+  indicator_key: "vix", source_ref: "fred:VIXCLS", observation_ts: "2026-10-01", value_num: "18.7",
+} };
+for (const horizon of ["daily", "weekly"]) {
+  const requested = { market: "traditional", instrument: "xqqq-usdt", horizon };
+  const shell = (r, v) => view.renderWorkspaceShell(null, null, {
+    phase: "error", requested: r, vix: v,
+  });
+  assert(shell(requested, vix).includes("18.7 点"), "XQQQ shows dated VIX without a snapshot");
+  assert(shell(requested, vix).includes("2026-10-01"), "archive observation date visible");
+  assert(!shell({ ...requested, instrument: "xaut-usdt" }, vix).includes("data-ws-vix"), "scope");
+}
+assert(view.renderVixReading({ state: "failed" }) === "暂无可用报价", "failed read");
+assert(view.renderVixReading({ state: "ready" }) === "暂无可核验报价或日收盘观测", "empty read");
+assert(!view.renderVixReading({ ...vix, state: "failed" }).includes("18.7"), "stale read");
+const observed = "2026-11-23T21:15:01Z";
+const deadline = Date.parse(observed) + 12 * 3600000;
+const tick = { source: "yahoo:^VIX", state: "fresh", value: "26.62",
+  observed_at: observed, valid_until: new Date(deadline).toISOString() };
+assert(view.renderVixReading({ quote: tick }, deadline).includes("12 小时内报价"), "at boundary");
+assert(!view.renderVixReading({ quote: tick }, deadline + 1).includes("26.62"), "expired");
+const proxy = { ...vix.row, source_ref: "gateio_rwa:VIX_USDT" };
+assert(!view.renderVixReading({ state: "ready", row: proxy }).includes("18.7"), "proxy excluded");
+
 // 空 payload：缺字段降级为待评估
 const htmlE = view.renderWorkspaceShell(
   {},
@@ -462,7 +513,7 @@ assert(htmlE.includes("待评估") || htmlE.includes("尚未接入"), "empty pay
 const htmlLoading = view.renderWorkspaceShell(null, null, { phase: "loading" });
 assert(htmlLoading.includes('data-ws-phase="loading"'), "loading phase");
 const htmlError = view.renderWorkspaceShell(null, null, { phase: "error" });
-assert(htmlError.includes("data-ws-retry"), "error retry");
+assert(htmlError.includes("恢复后将自动显示"), "automatic recovery");
 
 console.log("shell behavior ok");
 """

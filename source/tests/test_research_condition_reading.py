@@ -98,7 +98,7 @@ async def condition_request(publisher, *, late=False):
 async def test_transition_is_canonically_captured_and_its_dependencies_are_protected(publisher):
     request, old, cutoff = await condition_request(publisher)
     delta = request.output["conditionChanges"]
-    assert request.output["version"] == "research-reading-v27"
+    assert request.output["version"] == "research-reading-v28"
     assert delta["status"] == "comparable" and delta["currentHistory"]["change"] == "advanced"
     assert delta["knownInputs"]["change"] == "advanced"
     assert "分析截止" in request.output["evidenceClock"]

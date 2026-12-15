@@ -1,0 +1,840 @@
+{
+  "crypto.blockworks.feed": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 15,
+          "code": 308,
+          "sha256": "7c040f8633b8823d72ed63da9b3b2dfe9846e912c66a64c9433ec9c4815d76c2"
+        },
+        {
+          "bytes": 56063,
+          "code": 200,
+          "sha256": "60aec8f0c7eccdc260be5fbe04acad5611c67f95a2a936c4a78e11fb28304b0c"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-2c2feb12c59321b2aa527794",
+          "feed-4c9a2379f91a5cb85e7a9235",
+          "feed-3cb6731d927b47445fa2d26a",
+          "feed-43be895b022fea69426d99af",
+          "feed-91fcd2e31b288b48c29d2a28",
+          "feed-6ddebcd06bb6fb11e98c3008",
+          "feed-157aaea30360a62a1ba41fef",
+          "feed-20f2feb564bfb134c28037b0",
+          "feed-96ac081d53e94b987de11c8b",
+          "feed-8ee7fd929fc38d567edd82c7",
+          "feed-5904448a9cd7ee1a46fe1a48",
+          "feed-68e5c95c760c564505a9fc85"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-2c2feb12c59321b2aa527794",
+          "feed-4c9a2379f91a5cb85e7a9235",
+          "feed-3cb6731d927b47445fa2d26a",
+          "feed-43be895b022fea69426d99af",
+          "feed-91fcd2e31b288b48c29d2a28",
+          "feed-6ddebcd06bb6fb11e98c3008",
+          "feed-157aaea30360a62a1ba41fef",
+          "feed-20f2feb564bfb134c28037b0",
+          "feed-96ac081d53e94b987de11c8b",
+          "feed-8ee7fd929fc38d567edd82c7",
+          "feed-5904448a9cd7ee1a46fe1a48",
+          "feed-68e5c95c760c564505a9fc85"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.blockworks.feed",
+      "utc": "2026-12-12T19:06:34.048580+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 15,
+          "code": 308,
+          "sha256": "7c040f8633b8823d72ed63da9b3b2dfe9846e912c66a64c9433ec9c4815d76c2"
+        },
+        {
+          "bytes": 56063,
+          "code": 200,
+          "sha256": "9ecc9a99eeef0b3af6f430c15368b98f26628f2e6b73a651c738264ee02931bb"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-2c2feb12c59321b2aa527794",
+          "feed-4c9a2379f91a5cb85e7a9235",
+          "feed-3cb6731d927b47445fa2d26a",
+          "feed-43be895b022fea69426d99af",
+          "feed-91fcd2e31b288b48c29d2a28",
+          "feed-6ddebcd06bb6fb11e98c3008",
+          "feed-157aaea30360a62a1ba41fef",
+          "feed-20f2feb564bfb134c28037b0",
+          "feed-96ac081d53e94b987de11c8b",
+          "feed-8ee7fd929fc38d567edd82c7",
+          "feed-5904448a9cd7ee1a46fe1a48",
+          "feed-68e5c95c760c564505a9fc85"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-2c2feb12c59321b2aa527794",
+          "feed-4c9a2379f91a5cb85e7a9235",
+          "feed-3cb6731d927b47445fa2d26a",
+          "feed-43be895b022fea69426d99af",
+          "feed-91fcd2e31b288b48c29d2a28",
+          "feed-6ddebcd06bb6fb11e98c3008",
+          "feed-157aaea30360a62a1ba41fef",
+          "feed-20f2feb564bfb134c28037b0",
+          "feed-96ac081d53e94b987de11c8b",
+          "feed-8ee7fd929fc38d567edd82c7",
+          "feed-5904448a9cd7ee1a46fe1a48",
+          "feed-68e5c95c760c564505a9fc85"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.blockworks.feed",
+      "utc": "2026-12-12T19:06:35.863124+00:00",
+      "worker_saved": 20
+    }
+  },
+  "crypto.cointelegraph.markets": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 53956,
+          "code": 200,
+          "sha256": "0de85aa4e124ecd1c57c2afd56a263a1cfff65574bc6724c4d37b2f1f8221b50"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-deeddc7790d3936d4a4e21cb",
+          "feed-d1d591c2d1bcd91aa4413bec",
+          "feed-beacfecf972464a7b5a228b3",
+          "feed-fcd6a5050b70c63ac446577b",
+          "feed-3503d13f70355d5380e21c9d",
+          "feed-e5873c6f7ef254c2db1e0a48",
+          "feed-6de0aa72ab7269cac40f26c5",
+          "feed-5eb12bb44f16654f837d236c",
+          "feed-a097a648227ab2c7f14668c9",
+          "feed-12e775f6fd851f501e17da41",
+          "feed-8c0d045640b66f3f2173d936",
+          "feed-76fb35c1ef4d746f014b1a60"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-deeddc7790d3936d4a4e21cb",
+          "feed-d1d591c2d1bcd91aa4413bec",
+          "feed-beacfecf972464a7b5a228b3",
+          "feed-fcd6a5050b70c63ac446577b",
+          "feed-3503d13f70355d5380e21c9d",
+          "feed-e5873c6f7ef254c2db1e0a48",
+          "feed-6de0aa72ab7269cac40f26c5",
+          "feed-5eb12bb44f16654f837d236c",
+          "feed-a097a648227ab2c7f14668c9",
+          "feed-12e775f6fd851f501e17da41",
+          "feed-8c0d045640b66f3f2173d936",
+          "feed-76fb35c1ef4d746f014b1a60"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.cointelegraph.markets",
+      "utc": "2026-12-12T19:06:04.780748+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 53956,
+          "code": 200,
+          "sha256": "3962cb8b8ee03b5a3fc49876af7e78da49af5d0a06cc694e41412b3333c62adf"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-deeddc7790d3936d4a4e21cb",
+          "feed-d1d591c2d1bcd91aa4413bec",
+          "feed-beacfecf972464a7b5a228b3",
+          "feed-fcd6a5050b70c63ac446577b",
+          "feed-3503d13f70355d5380e21c9d",
+          "feed-e5873c6f7ef254c2db1e0a48",
+          "feed-6de0aa72ab7269cac40f26c5",
+          "feed-5eb12bb44f16654f837d236c",
+          "feed-a097a648227ab2c7f14668c9",
+          "feed-12e775f6fd851f501e17da41",
+          "feed-8c0d045640b66f3f2173d936",
+          "feed-76fb35c1ef4d746f014b1a60"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-deeddc7790d3936d4a4e21cb",
+          "feed-d1d591c2d1bcd91aa4413bec",
+          "feed-beacfecf972464a7b5a228b3",
+          "feed-fcd6a5050b70c63ac446577b",
+          "feed-3503d13f70355d5380e21c9d",
+          "feed-e5873c6f7ef254c2db1e0a48",
+          "feed-6de0aa72ab7269cac40f26c5",
+          "feed-5eb12bb44f16654f837d236c",
+          "feed-a097a648227ab2c7f14668c9",
+          "feed-12e775f6fd851f501e17da41",
+          "feed-8c0d045640b66f3f2173d936",
+          "feed-76fb35c1ef4d746f014b1a60"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.cointelegraph.markets",
+      "utc": "2026-12-12T19:06:04.781292+00:00",
+      "worker_saved": 20
+    }
+  },
+  "crypto.decrypt.feed": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 42059,
+          "code": 200,
+          "sha256": "bea922e0ad99c7866d37fcc50f482746755f2db4b7044e02c6deb5d28fea0086"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-4e91ed8c4be7ba07ae8ca240",
+          "feed-109e18c026633a0861908a53",
+          "feed-21adb34c552c340f50631767",
+          "feed-3e644087034fc824ff7b9671",
+          "feed-8e3f796142b6f573c712ef93",
+          "feed-0688332310aca09bafe6a249",
+          "feed-f4320e2163e82011463a9f70",
+          "feed-1f3c0ac875ddc87b9d893d52",
+          "feed-3b97cfe3655dafa974e0d0e4",
+          "feed-0f87dd381644bc7dcc32a918",
+          "feed-4f36a8a3d1ccfc9ce9cb114b",
+          "feed-016ba1b0cfaf3befc57e488f"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-4e91ed8c4be7ba07ae8ca240",
+          "feed-109e18c026633a0861908a53",
+          "feed-21adb34c552c340f50631767",
+          "feed-3e644087034fc824ff7b9671",
+          "feed-8e3f796142b6f573c712ef93",
+          "feed-0688332310aca09bafe6a249",
+          "feed-f4320e2163e82011463a9f70",
+          "feed-1f3c0ac875ddc87b9d893d52",
+          "feed-3b97cfe3655dafa974e0d0e4",
+          "feed-0f87dd381644bc7dcc32a918",
+          "feed-4f36a8a3d1ccfc9ce9cb114b",
+          "feed-016ba1b0cfaf3befc57e488f"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.decrypt.feed",
+      "utc": "2026-12-12T19:06:20.681602+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 42059,
+          "code": 200,
+          "sha256": "bea922e0ad99c7866d37fcc50f482746755f2db4b7044e02c6deb5d28fea0086"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-4e91ed8c4be7ba07ae8ca240",
+          "feed-109e18c026633a0861908a53",
+          "feed-21adb34c552c340f50631767",
+          "feed-3e644087034fc824ff7b9671",
+          "feed-8e3f796142b6f573c712ef93",
+          "feed-0688332310aca09bafe6a249",
+          "feed-f4320e2163e82011463a9f70",
+          "feed-1f3c0ac875ddc87b9d893d52",
+          "feed-3b97cfe3655dafa974e0d0e4",
+          "feed-0f87dd381644bc7dcc32a918",
+          "feed-4f36a8a3d1ccfc9ce9cb114b",
+          "feed-016ba1b0cfaf3befc57e488f"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-4e91ed8c4be7ba07ae8ca240",
+          "feed-109e18c026633a0861908a53",
+          "feed-21adb34c552c340f50631767",
+          "feed-3e644087034fc824ff7b9671",
+          "feed-8e3f796142b6f573c712ef93",
+          "feed-0688332310aca09bafe6a249",
+          "feed-f4320e2163e82011463a9f70",
+          "feed-1f3c0ac875ddc87b9d893d52",
+          "feed-3b97cfe3655dafa974e0d0e4",
+          "feed-0f87dd381644bc7dcc32a918",
+          "feed-4f36a8a3d1ccfc9ce9cb114b",
+          "feed-016ba1b0cfaf3befc57e488f"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.decrypt.feed",
+      "utc": "2026-12-12T19:06:20.852702+00:00",
+      "worker_saved": 20
+    }
+  },
+  "crypto.newsbtc.rss": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 184338,
+          "code": 200,
+          "sha256": "c288c0c427b821e83962f36bde2476bae8b1c9d01172fb003ab05a2e4bf525c3"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 10,
+        "errors": [],
+        "ids": [
+          "feed-a774fc223367e711929a0c52",
+          "feed-a451cc93f7fa3574bdb54ca5",
+          "feed-bd25407063a4f92b50c2f6a4",
+          "feed-a4016cc49bab0a717e2a83f2",
+          "feed-e0661f094ede3a756380a5bd",
+          "feed-2179d0df8260f3c10ac264c5",
+          "feed-72486c716928c87afc5d2003",
+          "feed-94502a4400e81a29e5f279a5",
+          "feed-d22a75c57c243c1a7a1eeeec",
+          "feed-643266f2fa91a740334bd61b"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 10,
+      "retained": {
+        "context": 200,
+        "count": 10,
+        "errors": [],
+        "ids": [
+          "feed-a774fc223367e711929a0c52",
+          "feed-a451cc93f7fa3574bdb54ca5",
+          "feed-bd25407063a4f92b50c2f6a4",
+          "feed-a4016cc49bab0a717e2a83f2",
+          "feed-e0661f094ede3a756380a5bd",
+          "feed-2179d0df8260f3c10ac264c5",
+          "feed-72486c716928c87afc5d2003",
+          "feed-94502a4400e81a29e5f279a5",
+          "feed-d22a75c57c243c1a7a1eeeec",
+          "feed-643266f2fa91a740334bd61b"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.newsbtc.rss",
+      "utc": "2026-12-12T19:06:36.352481+00:00",
+      "worker_saved": 10
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 184338,
+          "code": 200,
+          "sha256": "c288c0c427b821e83962f36bde2476bae8b1c9d01172fb003ab05a2e4bf525c3"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 10,
+        "errors": [],
+        "ids": [
+          "feed-a774fc223367e711929a0c52",
+          "feed-a451cc93f7fa3574bdb54ca5",
+          "feed-bd25407063a4f92b50c2f6a4",
+          "feed-a4016cc49bab0a717e2a83f2",
+          "feed-e0661f094ede3a756380a5bd",
+          "feed-2179d0df8260f3c10ac264c5",
+          "feed-72486c716928c87afc5d2003",
+          "feed-94502a4400e81a29e5f279a5",
+          "feed-d22a75c57c243c1a7a1eeeec",
+          "feed-643266f2fa91a740334bd61b"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 10,
+      "retained": {
+        "context": 200,
+        "count": 10,
+        "errors": [],
+        "ids": [
+          "feed-a774fc223367e711929a0c52",
+          "feed-a451cc93f7fa3574bdb54ca5",
+          "feed-bd25407063a4f92b50c2f6a4",
+          "feed-a4016cc49bab0a717e2a83f2",
+          "feed-e0661f094ede3a756380a5bd",
+          "feed-2179d0df8260f3c10ac264c5",
+          "feed-72486c716928c87afc5d2003",
+          "feed-94502a4400e81a29e5f279a5",
+          "feed-d22a75c57c243c1a7a1eeeec",
+          "feed-643266f2fa91a740334bd61b"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.newsbtc.rss",
+      "utc": "2026-12-12T19:06:37.708517+00:00",
+      "worker_saved": 10
+    }
+  },
+  "crypto.theblock.rss": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 33885,
+          "code": 200,
+          "sha256": "a6ffb70a64551941e387c028bb6b3c6c549a934798ec2621f921a8aaefadf3fa"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-ebed28204e6324980776371c",
+          "feed-3a8a069cdbe1d1f1130ca271",
+          "feed-b1e8cac9f4528d6bc2f7557e",
+          "feed-fd618b4b85d2563369801c90",
+          "feed-d99007165879581892d2b7c1",
+          "feed-1f9a8e83353d5151576dd339",
+          "feed-215330ee6a9ed04a920076b6",
+          "feed-3d64ca346d7e9b364abe840e",
+          "feed-cad6e64cd5014699ea1ddbf5",
+          "feed-582d02f6a6e1c6a52f29fceb",
+          "feed-99b8840c209ed6cdda1063a8",
+          "feed-e087d735306c7dbd5bf42052"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-ebed28204e6324980776371c",
+          "feed-3a8a069cdbe1d1f1130ca271",
+          "feed-b1e8cac9f4528d6bc2f7557e",
+          "feed-fd618b4b85d2563369801c90",
+          "feed-d99007165879581892d2b7c1",
+          "feed-1f9a8e83353d5151576dd339",
+          "feed-215330ee6a9ed04a920076b6",
+          "feed-3d64ca346d7e9b364abe840e",
+          "feed-cad6e64cd5014699ea1ddbf5",
+          "feed-582d02f6a6e1c6a52f29fceb",
+          "feed-99b8840c209ed6cdda1063a8",
+          "feed-e087d735306c7dbd5bf42052"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.theblock.rss",
+      "utc": "2026-12-12T19:06:04.780791+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 33885,
+          "code": 200,
+          "sha256": "a6ffb70a64551941e387c028bb6b3c6c549a934798ec2621f921a8aaefadf3fa"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-ebed28204e6324980776371c",
+          "feed-3a8a069cdbe1d1f1130ca271",
+          "feed-b1e8cac9f4528d6bc2f7557e",
+          "feed-fd618b4b85d2563369801c90",
+          "feed-d99007165879581892d2b7c1",
+          "feed-1f9a8e83353d5151576dd339",
+          "feed-215330ee6a9ed04a920076b6",
+          "feed-3d64ca346d7e9b364abe840e",
+          "feed-cad6e64cd5014699ea1ddbf5",
+          "feed-582d02f6a6e1c6a52f29fceb",
+          "feed-99b8840c209ed6cdda1063a8",
+          "feed-e087d735306c7dbd5bf42052"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-ebed28204e6324980776371c",
+          "feed-3a8a069cdbe1d1f1130ca271",
+          "feed-b1e8cac9f4528d6bc2f7557e",
+          "feed-fd618b4b85d2563369801c90",
+          "feed-d99007165879581892d2b7c1",
+          "feed-1f9a8e83353d5151576dd339",
+          "feed-215330ee6a9ed04a920076b6",
+          "feed-3d64ca346d7e9b364abe840e",
+          "feed-cad6e64cd5014699ea1ddbf5",
+          "feed-582d02f6a6e1c6a52f29fceb",
+          "feed-99b8840c209ed6cdda1063a8",
+          "feed-e087d735306c7dbd5bf42052"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.theblock.rss",
+      "utc": "2026-12-12T19:06:04.781100+00:00",
+      "worker_saved": 20
+    }
+  },
+  "crypto.utoday.rss": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 338,
+          "code": 301,
+          "sha256": "6ce64e123ed23018ad11fb6d209e9806c424ef4240d37e52e5401000b5b60c09"
+        },
+        {
+          "bytes": 55331,
+          "code": 200,
+          "sha256": "24451d09bc47d21f0f21b00746ffa609f3d22e0d682c9a3fe7fd50665b0d4718"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-41b2d21c2e57b7b11ab30c67",
+          "feed-ee60f9a00433dd95df3d36f5",
+          "feed-c3184daac115b9aa331852f2",
+          "feed-28553f554609084ffeb82f08",
+          "feed-12cd044401d20fed7b43094b",
+          "feed-cf0ab9616baeab5506205248",
+          "feed-b83f8bf090a71de7e96a65cd",
+          "feed-daee5d4ab5ded8137a60f12c",
+          "feed-f3958e80b011053494f06578",
+          "feed-c75e34aa414bfd76ad10e59c",
+          "feed-a5557d935670974eea1c9f06",
+          "feed-4cc86d4035a2c6c90418699a"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-41b2d21c2e57b7b11ab30c67",
+          "feed-ee60f9a00433dd95df3d36f5",
+          "feed-c3184daac115b9aa331852f2",
+          "feed-28553f554609084ffeb82f08",
+          "feed-12cd044401d20fed7b43094b",
+          "feed-cf0ab9616baeab5506205248",
+          "feed-b83f8bf090a71de7e96a65cd",
+          "feed-daee5d4ab5ded8137a60f12c",
+          "feed-f3958e80b011053494f06578",
+          "feed-c75e34aa414bfd76ad10e59c",
+          "feed-a5557d935670974eea1c9f06",
+          "feed-4cc86d4035a2c6c90418699a"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "crypto.utoday.rss",
+      "utc": "2026-12-12T19:06:46.940847+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 338,
+          "code": 301,
+          "sha256": "6ce64e123ed23018ad11fb6d209e9806c424ef4240d37e52e5401000b5b60c09"
+        },
+        {
+          "bytes": 55331,
+          "code": 200,
+          "sha256": "24451d09bc47d21f0f21b00746ffa609f3d22e0d682c9a3fe7fd50665b0d4718"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-41b2d21c2e57b7b11ab30c67",
+          "feed-ee60f9a00433dd95df3d36f5",
+          "feed-c3184daac115b9aa331852f2",
+          "feed-28553f554609084ffeb82f08",
+          "feed-12cd044401d20fed7b43094b",
+          "feed-cf0ab9616baeab5506205248",
+          "feed-b83f8bf090a71de7e96a65cd",
+          "feed-daee5d4ab5ded8137a60f12c",
+          "feed-f3958e80b011053494f06578",
+          "feed-c75e34aa414bfd76ad10e59c",
+          "feed-a5557d935670974eea1c9f06",
+          "feed-4cc86d4035a2c6c90418699a"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-41b2d21c2e57b7b11ab30c67",
+          "feed-ee60f9a00433dd95df3d36f5",
+          "feed-c3184daac115b9aa331852f2",
+          "feed-28553f554609084ffeb82f08",
+          "feed-12cd044401d20fed7b43094b",
+          "feed-cf0ab9616baeab5506205248",
+          "feed-b83f8bf090a71de7e96a65cd",
+          "feed-daee5d4ab5ded8137a60f12c",
+          "feed-f3958e80b011053494f06578",
+          "feed-c75e34aa414bfd76ad10e59c",
+          "feed-a5557d935670974eea1c9f06",
+          "feed-4cc86d4035a2c6c90418699a"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "crypto.utoday.rss",
+      "utc": "2026-12-12T19:06:49.520600+00:00",
+      "worker_saved": 20
+    }
+  },
+  "macro.federalreserve.press": {
+    "direct": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 14517,
+          "code": 200,
+          "sha256": "542076575293f16977f10e32de2ee14679b312c20cf47f5faa8eb8d9405056da"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-3f3b48208d78f88ebfcd5796",
+          "feed-28d2da1014dc1c21fdcfbf5d",
+          "feed-9f755aaf36f7f9797e5ef693",
+          "feed-f37dcfab7d988efe8802f301",
+          "feed-74a208cc1c3c2b3bc7015be4",
+          "feed-07abaaca7d7e7700b827045d",
+          "feed-758513658820185580f27c2d",
+          "feed-5d1569dc643d7144470047b7",
+          "feed-1335ea705cba3fd53ca04c35",
+          "feed-039bd90410a3e93f0caaaa79",
+          "feed-9e47146c91074f42d6b47e1e",
+          "feed-bb71ea9a8b4b9c12cd93c3b7"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-3f3b48208d78f88ebfcd5796",
+          "feed-28d2da1014dc1c21fdcfbf5d",
+          "feed-9f755aaf36f7f9797e5ef693",
+          "feed-f37dcfab7d988efe8802f301",
+          "feed-74a208cc1c3c2b3bc7015be4",
+          "feed-07abaaca7d7e7700b827045d",
+          "feed-758513658820185580f27c2d",
+          "feed-5d1569dc643d7144470047b7",
+          "feed-1335ea705cba3fd53ca04c35",
+          "feed-039bd90410a3e93f0caaaa79",
+          "feed-9e47146c91074f42d6b47e1e",
+          "feed-bb71ea9a8b4b9c12cd93c3b7"
+        ],
+        "status": 200
+      },
+      "route": "direct",
+      "source": "macro.federalreserve.press",
+      "utc": "2026-12-12T19:06:22.485591+00:00",
+      "worker_saved": 20
+    },
+    "proxy": {
+      "failure_logged": true,
+      "http": [
+        {
+          "bytes": 14517,
+          "code": 200,
+          "sha256": "542076575293f16977f10e32de2ee14679b312c20cf47f5faa8eb8d9405056da"
+        }
+      ],
+      "injected_failures": 1,
+      "live": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-3f3b48208d78f88ebfcd5796",
+          "feed-28d2da1014dc1c21fdcfbf5d",
+          "feed-9f755aaf36f7f9797e5ef693",
+          "feed-f37dcfab7d988efe8802f301",
+          "feed-74a208cc1c3c2b3bc7015be4",
+          "feed-07abaaca7d7e7700b827045d",
+          "feed-758513658820185580f27c2d",
+          "feed-5d1569dc643d7144470047b7",
+          "feed-1335ea705cba3fd53ca04c35",
+          "feed-039bd90410a3e93f0caaaa79",
+          "feed-9e47146c91074f42d6b47e1e",
+          "feed-bb71ea9a8b4b9c12cd93c3b7"
+        ],
+        "status": 200
+      },
+      "offline_saved": 0,
+      "passed": true,
+      "readback": 20,
+      "retained": {
+        "context": 200,
+        "count": 12,
+        "errors": [],
+        "ids": [
+          "feed-3f3b48208d78f88ebfcd5796",
+          "feed-28d2da1014dc1c21fdcfbf5d",
+          "feed-9f755aaf36f7f9797e5ef693",
+          "feed-f37dcfab7d988efe8802f301",
+          "feed-74a208cc1c3c2b3bc7015be4",
+          "feed-07abaaca7d7e7700b827045d",
+          "feed-758513658820185580f27c2d",
+          "feed-5d1569dc643d7144470047b7",
+          "feed-1335ea705cba3fd53ca04c35",
+          "feed-039bd90410a3e93f0caaaa79",
+          "feed-9e47146c91074f42d6b47e1e",
+          "feed-bb71ea9a8b4b9c12cd93c3b7"
+        ],
+        "status": 200
+      },
+      "route": "proxy",
+      "source": "macro.federalreserve.press",
+      "utc": "2026-12-12T19:06:22.532138+00:00",
+      "worker_saved": 20
+    }
+  }
+}

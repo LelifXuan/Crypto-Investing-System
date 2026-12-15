@@ -120,7 +120,7 @@ async def test_complete_flow_freezes_inputs_and_does_not_change_price_conditions
     request, before = await with_flow(publisher, withdrawals)
     _, state = withdrawals
     assert (
-        request.output["version"] == "research-reading-v27"
+        request.output["version"] == "research-reading-v28"
         and "0.000000006 ETH" in request.output["ethWithdrawalTakeaway"]
     )
     for key in ["regime", "title", "tone", "next", "scenarios", "availability"]:

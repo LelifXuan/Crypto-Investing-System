@@ -16,7 +16,9 @@ from app.core.db import DatabaseManager
 from app.db.models.instrument import Instrument
 from app.db.models.market import MarketCandle
 from app.integrations.gateio import GateIOPublicClient, GateMarketCandle
+from app.integrations.okx_research import ResearchSourceError
 from app.main import create_app
+from app.services import market
 
 IID = "btc-usdt-perp"
 OPENED = datetime(2026, 10, 30, tzinfo=UTC)
@@ -94,6 +96,87 @@ async def seed(manager, close):
                 source=remote.source,
             )
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/v1/market-prices/candles", "/api/v1/marketdata/candles"])
+async def test_okx_native_history_is_used_for_live_archive_and_outage(owned_api, monkeypatch, path):
+    manager, app = owned_api
+    iid = "xqqq-usdt"
+    source = "okx:history-candles"
+    opened = OPENED.replace(hour=16)
+
+    def daily(ts, candle_source):
+        return MarketCandle(
+            instrument_id=iid,
+            timeframe="1d",
+            ts_open=ts,
+            source=candle_source,
+            open=Decimal("20"),
+            high=Decimal("22"),
+            low=Decimal("19"),
+            close=Decimal("21"),
+            volume=Decimal("5"),
+        )
+
+    async with manager.writer_session() as session:
+        session.add(
+            Instrument(
+                instrument_id=iid,
+                venue="OKX",
+                symbol="XQQQ-USDT",
+                asset_class="SPOT",
+                base_ccy="XQQQ",
+                quote_ccy="USDT",
+                settle_ccy="USDT",
+                tick_size=Decimal("0.01"),
+                lot_size=Decimal("0.001"),
+                contract_multiplier=Decimal("1"),
+                margin_model="NONE",
+                metadata_json={"okx": {"instId": "XQQQ-USDT", "product_type": "spot"}},
+            )
+        )
+        await session.flush()
+        session.add_all([daily(OPENED, source), daily(opened, "gateio:spot.candlesticks")])
+
+    calls = []
+
+    async def native(instrument, timeframe, limit, **bounds):
+        calls.append((instrument.symbol, timeframe, bounds))
+        if len(calls) > 1:
+            raise ResearchSourceError("offline")
+        return [daily(opened, source)]
+
+    monkeypatch.setattr(market, "fetch_okx_spot_candles", native)
+    params = {"instrument_id": iid, "timeframe": "1d"}
+    expected_bounds = {}
+    if path.endswith("marketdata/candles"):
+        lower, upper = int(OPENED.timestamp()), int(opened.timestamp())
+        params.update({"from": lower, "to": upper})
+        expected_bounds = {"from_ts": lower, "to_ts": upper}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for params_extra, status in [
+            ({"prefer_live": True}, "fresh"),
+            ({}, None),
+            ({"prefer_live": True}, "stale"),
+        ]:
+            result = await client.get(path, params={**params, **params_extra})
+            assert result.status_code == 200, result.text
+            assert result.headers.get("x-market-data-status") == status
+            payload = result.json()
+            rows = payload["candles"] if isinstance(payload, dict) else payload
+            assert [
+                (row["source"], datetime.fromisoformat(row["ts_open"]).hour) for row in rows
+            ] == [(source, 16)]
+        assert calls == [("XQQQ-USDT", "1d", expected_bounds)] * 2
+        for prefer_live in [True, False]:
+            invalid = await client.get(
+                path, params={**params, "prefer_live": prefer_live, "price_kind": "mark"}
+            )
+            assert invalid.status_code == 400
+            assert invalid.json()["detail"] == "okx_spot_requires_last_price"
 
 
 @pytest.mark.asyncio

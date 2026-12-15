@@ -7,7 +7,7 @@ import pytest
 from app.services.refresh_jobs import RefreshJobService
 from app.services.strategy_unified import scan_refresh
 
-ASSETS = ("btc", "eth", "hype", "bnb", "okb")
+ASSETS = ("btc", "eth", "hype", "okb")
 
 
 def partial_scan():
@@ -35,7 +35,7 @@ def jobs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_four_missing_assets_build_once_serially_and_publish_incrementally(monkeypatch, jobs):
+async def test_missing_assets_build_once_serially_and_publish_incrementally(monkeypatch, jobs):
     calls = []
     active = 0
     maximum = 0
@@ -74,7 +74,7 @@ async def test_four_missing_assets_build_once_serially_and_publish_incrementally
     assert final.status == "success"
     assert set(calls) == {f"{asset}-usdt-perp" for asset in ASSETS if asset != "btc"}
     assert maximum == 1
-    assert publications == [1, 2, 3, 4]
+    assert publications == [1, 2, 3]
     assert final.progress == 100
 
 
@@ -104,11 +104,11 @@ async def test_failure_does_not_starve_other_assets_or_retry_on_each_poll(monkey
     job_id = result["cache_meta"]["refresh_job"]["job_id"]
     final = await jobs.wait(job_id, timeout_seconds=3)
     assert final.status == "failed"
-    assert len(calls) == 4
+    assert len(calls) == 3
     assert "eth-usdt-perp" in final.error
     again = scan_refresh.ensure_scan_refresh(partial_scan())
     assert again["cache_meta"]["refresh_job"]["job_id"] == job_id
-    assert len(calls) == 4
+    assert len(calls) == 3
     retried = scan_refresh.ensure_scan_refresh(partial_scan(), force=True)
     assert retried["cache_meta"]["refresh_job"]["job_id"] != job_id
     await jobs.shutdown()
@@ -159,21 +159,24 @@ async def test_job_cancellation_is_terminal_and_does_not_requeue_on_poll(monkeyp
     assert again["cache_meta"]["refresh_job"]["job_id"] == job_id
 
 
-def test_scan_scope_matches_the_five_visible_assets(jobs):
+def test_scan_scope_excludes_retired_assets_from_cached_matrix_and_ranked(jobs):
     import re
     from pathlib import Path
 
     state = (Path(__file__).parents[1] / "app/static/core/state.js").read_text("utf-8")
     visible = set(re.findall(r'id: "([a-z]+-usdt-perp)"', state))
-    assert visible == scan_refresh.SCAN_INSTRUMENT_IDS
+    assert visible == scan_refresh.SCAN_INSTRUMENT_IDS == {f"{a}-usdt-perp" for a in ASSETS}
     data = partial_scan()
     for cell in data["matrix"]:
         cell["cache_state"] = "fresh"
-    data["instruments"].append("xaut-usdt-perp")
-    data["matrix"].append({"instrument_id": "xaut-usdt-perp", "cache_state": "missing"})
+    data["ranked"] = [{"instrument_id": "bnb-usdt-perp"}]
+    for removed in ("xaut-usdt-perp", "bnb-usdt-perp"):
+        data["instruments"].append(removed)
+        data["matrix"].append({"instrument_id": removed, "cache_state": "missing"})
     filtered = scan_refresh.ensure_scan_refresh(data)
-    assert len(filtered["instruments"]) == 5
-    assert len(filtered["matrix"]) == 15
+    assert set(filtered["instruments"]) == visible
+    assert len(filtered["matrix"]) == 12
+    assert filtered["ranked"] == []
     assert not jobs._jobs
 
 
@@ -193,7 +196,8 @@ def test_cold_scan_enqueues_for_catalog_assets_without_synchronous_build(monkeyp
     app = _app(
         monkeypatch,
         instruments=[
-            SimpleNamespace(instrument_id=f"{asset}-usdt-perp") for asset in (*ASSETS, "xaut")
+            SimpleNamespace(instrument_id=f"{asset}-usdt-perp")
+            for asset in (*ASSETS, "bnb", "xaut")
         ],
     )
     with TestClient(app) as client:

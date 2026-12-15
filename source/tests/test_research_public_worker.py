@@ -180,6 +180,8 @@ async def test_cold_legacy_warmup_does_not_delay_public_collection(monkeypatch):
         await release.wait()
 
     monkeypatch.setattr(main, "db_manager", database)
+    ensure_stocks = AsyncMock()
+    monkeypatch.setattr(main, "ensure_us_stock_references", ensure_stocks)
     monkeypatch.setattr(main, "MarketRepository", lambda _: repository)
     monkeypatch.setattr(main, "bootstrap_runtime_environment", lambda: None)
     monkeypatch.setattr(main, "init_network", lambda: None)
@@ -197,6 +199,7 @@ async def test_cold_legacy_warmup_does_not_delay_public_collection(monkeypatch):
     }.items():
         monkeypatch.setattr(settings, key, value)
     async with main.lifespan(FastAPI()):
+        ensure_stocks.assert_awaited_once_with(database)
         assert started == ["research_public"]
         await asyncio.wait_for(entered.wait(), 1)
         assert started == ["research_public"]

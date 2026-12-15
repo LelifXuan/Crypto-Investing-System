@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.integrations import gateio
+from app.services.network.gate_history import gate_history_connections, gate_history_reader
 
 
 def response(status=200):
@@ -158,3 +159,108 @@ async def test_rotating_proxy_does_not_close_an_inflight_route(routes, monkeypat
     assert not clients[1].is_closed
     await client.aclose()
     assert all(item.is_closed for item in clients)
+
+
+@pytest.mark.asyncio
+async def test_history_worker_reuses_transport_but_each_read_hits_gate(routes):
+    clients, outcomes = routes
+    outcomes["direct"].extend(response() for _ in range(4))
+    async with gate_history_connections():
+        for _ in range(2):
+            async with gate_history_reader() as reader:
+                await reader.get_server_time()
+        assert len(clients) == 1 and clients[0].calls == 2
+        assert not clients[0].is_closed
+    assert clients[0].is_closed
+    # A workspace/request outside the worker keeps single-use ownership.
+    for _ in range(2):
+        async with gate_history_reader() as reader:
+            await reader.get_server_time()
+        assert clients[-1].is_closed
+    assert len(clients) == 3
+
+
+@pytest.mark.asyncio
+async def test_history_concurrent_reads_are_exclusive_and_park_only_one(routes):
+    clients, outcomes = routes
+    outcomes["direct"].extend(response() for _ in range(3))
+    async with gate_history_connections():
+        async with gate_history_reader() as background:
+            await background.get_server_time()
+            async with gate_history_reader() as foreground:
+                await foreground.get_server_time()
+                assert foreground is not background
+            assert not any(c.is_closed for c in clients)
+        assert clients[0].is_closed and not clients[1].is_closed
+        async with gate_history_reader() as another:
+            assert another is foreground
+            await another.get_server_time()
+    assert len(clients) == 2 and all(c.is_closed for c in clients)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["proxy", "cancel", "http"])
+async def test_history_never_reuses_failed_cancelled_or_proxy_client(routes, failure):
+    clients, outcomes = routes
+    outcomes["direct"].append(response())
+    async with gate_history_connections():
+        async with gate_history_reader() as first:
+            await first.get_server_time()
+        if failure == "proxy":
+            outcomes["direct"].append(httpx.ConnectError("direct failed"))
+            outcomes["proxy"].append(response())
+            async with gate_history_reader() as reader:
+                await reader.get_server_time()
+            assert len(clients) == 2
+        else:
+            cancelled = failure == "cancel"
+            outcomes["direct"].append(asyncio.CancelledError() if cancelled else response(429))
+            with pytest.raises(asyncio.CancelledError if cancelled else httpx.HTTPStatusError):
+                async with gate_history_reader() as reader:
+                    await reader.get_server_time()
+            assert len(clients) == 1
+        assert all(c.is_closed for c in clients)
+        outcomes["direct"].append(response())
+        async with gate_history_reader() as recovered:
+            assert recovered is not first
+            await recovered.get_server_time()
+        assert "proxy" not in clients[-1].kwargs
+    assert all(c.is_closed for c in clients)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["gateio_timeout_seconds", "gateio_base_url"])
+async def test_history_replaces_client_when_source_settings_change(routes, monkeypatch, setting):
+    clients, outcomes = routes
+    outcomes["direct"].extend([response(), response()])
+    async with gate_history_connections():
+        async with gate_history_reader() as original:
+            await original.get_server_time()
+        new = original.timeout_seconds + 1 if "timeout" in setting else "https://changed.test"
+        monkeypatch.setattr(gateio.settings, setting, new)
+        async with gate_history_reader() as changed:
+            assert changed is not original and clients[0].is_closed
+            await changed.get_server_time()
+    assert all(c.is_closed for c in clients)
+
+
+@pytest.mark.asyncio
+async def test_history_late_child_does_not_restore_connection_after_shutdown(routes):
+    clients, outcomes = routes
+    outcomes["direct"].append(response())
+    acquired = asyncio.Event()
+    release = asyncio.Event()
+
+    async def child():
+        async with gate_history_reader() as reader:
+            await reader.get_server_time()
+            acquired.set()
+            await release.wait()
+
+    async with gate_history_connections():
+        task = asyncio.create_task(child())
+        await asyncio.wait_for(acquired.wait(), timeout=2)
+    assert not clients[0].is_closed
+    release.set()
+    await task
+    assert clients[0].is_closed

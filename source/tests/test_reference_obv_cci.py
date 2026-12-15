@@ -18,7 +18,8 @@ def run(script):
             "-e",
             "import assert from 'node:assert/strict';"
             f"import {{describeReferenceObv as obv,describeReferenceCci as cci}} from '{MODULE}';"
-            f"import {{classifyDirectionalBias}} from '{ANALYSIS_MODULE}';" + script,
+            f"import {{classifyDirectionalBias,readAnalysisEvidence}} from '{ANALYSIS_MODULE}';"
+            + script,
         ],
         capture_output=True,
         text=True,
@@ -94,3 +95,34 @@ def test_reference_aggregate_does_not_relabel_obv_as_fund_flows(value, expected)
         f"assert.ok(result.summary.includes('OBV{expected}20根均值'));"
         "assert.doesNotMatch(result.summary,/流入|流出|资金|吸筹/);"
     )
+
+
+def test_direction_does_not_rank_missing_ema_or_directional_index_as_zero():
+    run("""
+      const bias = input => classifyDirectionalBias({rsi:60,...input});
+      assert.equal(bias({ema6:10,ema24:9,ema52:null}).score,0.5);
+      assert.equal(bias({ema6:null,ema24:9,ema52:10}).score,0.5);
+      assert.equal(bias({adx:30,plusDi:20,minusDi:null}).score,0.5);
+      assert.equal(bias({adx:30,plusDi:20,minusDi:0}).score,2);
+      assert.equal(bias({ema6:10,ema24:9,ema52:8}).score,2.5);
+    """)
+
+
+def test_volume_evidence_keeps_zero_bars_and_rejects_incomplete_windows():
+    run("""
+      const read=volumes=>readAnalysisEvidence({
+        timeframe:'1d',candles:volumes.map((volume,i)=>({
+          open:100+i,low:99+i,high:103+i,close:101+i,volume
+        }))
+      },{includeCharts:true}).find(row=>row.key==='volume');
+      const base=[...Array(20).fill(100),400,100,100,100,100];
+      assert.match(read([...base,0]).text,/本根成交量为零/);
+      for (const v of [null,-1,undefined]) {
+        assert.match(read([...base,v]).text,/不完整/);
+      }
+      assert.doesNotMatch(read([...base.slice(0,-1),0,100]).text,/放大/);
+      assert.match(read([...base,400]).text,/明显放量/);
+      assert.match(read([...Array(20).fill(0),1,2,3,4,5]).text,/基准期没有/);
+      assert.match(read(Array(9).fill(100)).text,/样本不足/);
+      assert.doesNotMatch(read(Array(10).fill(100)).text,/样本不足/);
+    """)

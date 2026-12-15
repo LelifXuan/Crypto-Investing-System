@@ -83,7 +83,8 @@ def test_two_families_are_required_for_ready_confirmation(direction):
     assert not short.confirmed and short.vegas_maturity == "immature"
     assert short.combined_direction == "unavailable"
     warming = trend_systems(
-        snapshot(history(rows[:1000])).analysis, version="ema-vegas-confirmation-v2"
+        snapshot(history(rows[:1000]), formula_version="crypto-price-v2").analysis,
+        version="ema-vegas-confirmation-v2",
     )
     assert not warming.confirmed and warming.vegas_maturity == "warming"
 

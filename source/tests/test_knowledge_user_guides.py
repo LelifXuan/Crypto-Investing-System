@@ -21,6 +21,28 @@ def reveal_navigation(page):
         opener.click()
 
 
+def test_guide_held_space_toggles_once_and_accepts_the_next_input(base_url):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 2560, "height": 1440})
+        install_strategy_fixture(page)
+        page.goto(f"{base_url}/btc-derivatives-page")
+        fab = page.locator(".page-guide-fab")
+        fab.focus()
+        page.keyboard.down("Space")
+        page.keyboard.down("Space")  # OS key repeat within the same gesture.
+        page.keyboard.up("Space")
+        expect(fab).to_have_attribute("aria-expanded", "true")
+        page.keyboard.press("Enter")
+        expect(fab).to_have_attribute("aria-expanded", "false")
+        page.keyboard.press("Space")
+        fab.click()
+        expect(fab).to_have_attribute("aria-expanded", "false")
+        page.reload()
+        expect(fab).to_have_attribute("aria-expanded", "false")
+        browser.close()
+
+
 def navigate_with_sidebar(page, label):
     reveal_navigation(page)
     link = page.get_by_role("link", name=label, exact=True)

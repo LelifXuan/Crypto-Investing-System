@@ -3,21 +3,15 @@
 from copy import deepcopy
 
 import pytest
+from research_ema_rule_archive import archived_rules
 from test_research_indicator_context_capture import indicator_request
 from test_research_momentum_inputs import legacy_output
 from test_research_publication import publisher as publisher
 from test_research_readings import reading_output
 from test_research_temporal import counts
 
-from app.schemas.research_reading import ReadingRules
 from app.services.research_classic_models import ResearchClassicModelService
 from app.services.research_reading_inputs import ReadingError
-from app.services.research_reading_rules import (
-    HORIZON_RULE_FILES,
-    content_hash,
-    current_rules,
-    validate_rules,
-)
 from app.services.research_readings import ReadingService
 
 
@@ -139,12 +133,7 @@ async def test_original_v19_fourteen_module_capture_remains_exact(publisher, mon
         state.pop(key, None)
     state.pop("classicModels")
     state.pop("classicModelsErrors")
-    files = {name: current_rules().files[name] for name in HORIZON_RULE_FILES}
-    old = validate_rules(
-        ReadingRules(
-            reader_version="research-reading-v19", files=files, rule_digest=content_hash(files)
-        )
-    )
+    old = archived_rules("research-reading-v19")
     output = legacy_output(state, old, tmp_path)
     assert output["version"] == "research-reading-v19" and "modelChanges" not in output
     monkeypatch.setattr(research_readings, "current_rules", lambda: old)

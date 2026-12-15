@@ -8,21 +8,18 @@ real-user experience of switching instruments, timeframes, and refreshing data.
 Usage:
     python tests/stress_test.py --pages market-structure
     python tests/stress_test.py --pages market-analysis
-    python tests/stress_test.py --pages ai-strategy
+    python tests/stress_test.py --pages btc-derivatives
     python tests/stress_test.py  # all stress-testable pages
 
 Known issues (2026-08-11):
     - market-structure: rapid instrument/tf switching → blank chart (canvas=0, loading=0)
     - market-analysis: rapid symbol button clicks → loading stuck (loading>0 after 5s)
-    - ai-strategy: cold start shows empty workbench, requires manual generate clicks
-
-Regression flow (2026-08-13): while /strategy/scan is still pending, clicking
-another SPA page must navigate immediately instead of waiting for the scan.
 """
 
 import argparse
 import sys
 import time
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 try:
@@ -100,6 +97,19 @@ STRESS_PAGES = {
 }
 
 
+for _group, _path, _title in (
+    ("stock", "stocks", "美股"),
+    ("traditional", "traditional", "指数与黄金"),
+):
+    for _kind, _subpath in (("analysis", "indicators"), ("structure", "structure")):
+        _base = STRESS_PAGES[f"market-{_kind}"]
+        STRESS_PAGES[f"{_group}-{_kind}"] = {
+            **_base,
+            "route": f"/{_path}/{_subpath}",
+            "description": _title + " · " + _base["description"],
+        }
+
+
 def _btc_stress_fixture(route):
     """Provide enough dated observations to exercise actual window switching."""
     from test_workbench_browser_contract import _btc_payload, _json
@@ -140,7 +150,12 @@ def stress_test_page(
     ctx = browser.new_context(viewport=VIEWPORT)
     page = ctx.new_page()
 
-    if fixtures and page_id == "market-analysis":
+    if fixtures and page_id.startswith(("stock-", "traditional-")):
+        from reference_fixtures import install_spot_fixtures
+
+        install_spot_fixtures(page)
+        result["data_mode"] = "deterministic-api-fixture"
+    elif fixtures and page_id == "market-analysis":
         from test_analysis_workbench import install_fixture
 
         install_fixture(page, {})
@@ -203,7 +218,7 @@ def stress_test_page(
         # fixed eight-second sleep. Wait for the bounded page state machine to
         # leave transitioning; a timeout still falls through to the existing
         # LOADING_STUCK / CHART_VANISHED assertions below.
-        if page_id == "market-analysis":
+        if page_id.endswith("-analysis"):
             try:
                 _wait_for_analysis_settle(page)
             except PWTimeout:
@@ -741,7 +756,7 @@ def main():
     parser.add_argument(
         "--fixtures",
         action="store_true",
-        help="Use deterministic six-page Workbench and Strategy fixtures (workers disabled)",
+        help="Use deterministic API responses for the selected pages (workers disabled)",
     )
     parser.add_argument(
         "--viewport",
@@ -753,6 +768,8 @@ def main():
     args = parser.parse_args()
 
     page_ids = [s.strip() for s in args.pages.split(",") if s.strip()]
+    if not page_ids:
+        parser.error("--pages requires at least one page")
     for pid in page_ids:
         if pid not in STRESS_PAGES:
             print(
@@ -770,12 +787,7 @@ def main():
         return 2
     VIEWPORT = viewport
 
-    report = {
-        "viewport": viewport,
-        "rapid_clicks": args.rapid_clicks,
-        "per_page": [],
-        "summary": {},
-    }
+    verdicts = Counter()
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -798,4 +810,14 @@ def main():
             for issue in result["issues"]:
                 print(f"  !! {issue}")
 
-            report["per_page"].append(result)
+            verdicts[tag] += 1
+
+        browser.close()
+
+    failures = len(page_ids) - verdicts["PASS"] - verdicts["WARN"]
+    print(f"\n[stress] summary: {verdicts['PASS']} PASS, {verdicts['WARN']} WARN, {failures} FAIL")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

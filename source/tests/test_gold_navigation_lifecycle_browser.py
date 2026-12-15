@@ -82,7 +82,9 @@ def test_gold_pending_request_is_cancelled_when_navigating_away(base_url, tmp_pa
             # A late response must not paint into the page the user is now on.
             page.evaluate("window.goldRequests[0].finish()")
             page.wait_for_timeout(300)
-            expect(page.locator("#btc-direction-title")).to_be_visible()
+            # 衍生品页根类由模块渲染、warming 态（精简库无快照）同样存在；
+            # #btc-direction-title 只在有数据时出现，不能作为“新页已渲染”的判据。
+            expect(page.locator(".btc-derivatives-page")).to_be_visible()
             assert page.locator(".gold-workbench-grid").count() == 0
 
             # A second mount must own a fresh controller, request and signal.
@@ -96,7 +98,7 @@ def test_gold_pending_request_is_cancelled_when_navigating_away(base_url, tmp_pa
             page.wait_for_function("window.goldRequests[1].aborted", timeout=5000)
             page.evaluate("window.goldRequests[1].finish()")
             page.wait_for_timeout(300)
-            expect(page.locator("#btc-direction-title")).to_be_visible()
+            expect(page.locator(".btc-derivatives-page")).to_be_visible()
             assert page.locator(".gold-workbench-grid").count() == 0
 
             assert not errors
