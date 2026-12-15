@@ -48,6 +48,7 @@ def verification_environment(runtime: Path, output: Path, port: int) -> dict[str
         "BASE_URL": f"http://127.0.0.1:{port}",
         "VERIFY_SCREENSHOT_DIR": str(output / "screenshots"),
         "WORKBENCH_SCREENSHOT_DIR": str(output / "workbench"),
+        "WORKSPACE_ZOOM_SCREENSHOT_DIR": str(output / "workspace-zoom"),
         "REFERENCE_SCREENSHOT_DIR": str(output / "reference-screenshots"),
         "RESEARCH_SCREENSHOT_DIR": str(output / "research-screenshots"),
     }
@@ -195,14 +196,18 @@ def run_verification(gate: str, output: Path, source_db: Path | None, port: int)
             env = verification_environment(runtime, output, port)
             seed_verification_cache(runtime)
             try:
-                if source_db is not None:
+                if source_db is not None or gate in {"browser", "all"}:
+                    inputs = (
+                        ["--source", str(source_db.resolve())]
+                        if source_db is not None
+                        else ["--fixture-catalog"]
+                    )
                     run_gate(
                         "compact-database",
                         [
                             sys.executable,
                             "scripts/create_verification_db.py",
-                            "--source",
-                            str(source_db.resolve()),
+                            *inputs,
                             "--output",
                             str(runtime / "data" / "trading_system.db"),
                         ],

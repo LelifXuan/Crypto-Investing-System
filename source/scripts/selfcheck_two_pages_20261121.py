@@ -134,12 +134,12 @@ def main() -> int:
                 if page.query_selector("[data-ws-reference=analysis]")
                 else ""
             )
-            # 图例行（"收盘 | EMA30 | EMA60 | SMA50 | SMA200"）才是"是否画了 SMA"；
+            # 图例行（"收盘 | EMA6 | EMA24 | SMA50 | SMA200"）才是"是否画了 SMA"；
             # 单纯搜 "SMA50" 会被缺口说明句本身命中（"不提供 SMA50/200" 含该串），
             # 那样断言永远为真、等于没测。
             legend = ""
             for line in analysis_text.splitlines():
-                if "EMA30" in line and "EMA60" in line:
+                if "EMA6" in line and "EMA24" in line:
                     legend = line
                     break
             entry["analysis_legend"] = legend

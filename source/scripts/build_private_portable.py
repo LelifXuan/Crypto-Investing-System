@@ -23,10 +23,15 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from zipfile import ZIP_DEFLATED, ZipFile
+
+# Direct CLI execution puts scripts/, but not its sibling app/, on sys.path.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core import migration_hash
 
@@ -34,6 +39,7 @@ PREFIX = "CIS-Workbench-UI2/"
 PORTABLE_BUNDLE_GLOB = "CIS-*.zip"
 EXCLUDED_DIRS = {
     ".git",
+    "audit-artifacts",
     ".zcode",
     ".agents",
     ".venv",
@@ -189,6 +195,8 @@ def run_secret_gate(names, read_text, allowed_names=None) -> None:
 
 def include_source(name: str) -> bool:
     path = PurePosixPath(name)
+    if path.parts[:2] == ("source", "rt"):
+        return False
     if EXCLUDED_DIRS.intersection(path.parts) or path.name.lower() in {"nul", ".coverage"}:
         return False
     if path.name.endswith(EXCLUDED_SUFFIXES):
@@ -210,9 +218,10 @@ app/cache 是业务源码，已保留。
 启动器将运行目录与数据库限定在当前解压目录。没有历史数据时显示构建中或降级状态。
 source/.env 按所有者要求原样内嵌，接收方无需另行填写密钥。
 本包不代表外部数据源可用性认证。
-主入口为研究工作台：日线背景、4H主线、证据矛盾、多空条件和下一次核验。
-技术指标、形态、衍生品等原页面保留在参考工具中。
-研究与兼容 Workbench 页面：{workbench_pages}；不代表旧页面全部完成P2迁移。
+从 /crypto 打开加密工作区，从 /traditional 打开传统市场工作区。
+美股单股的技术指标和形态结构分别位于 /stocks/indicators 和 /stocks/structure。
+指数与黄金独立显示。使用说明与升级步骤见 README.md 和 CHANGELOG.md。
+主要页面包括{workbench_pages}。
 完整解释历史回放、未覆盖数据源和真实成交对照仍以执行记录为准。
 旧版本首次升级后请 Ctrl+Shift+R 一次；之后 HTML 与子模块自动协商缓存更新。
 """
@@ -233,7 +242,7 @@ def package_notes(manifest: dict) -> str:
 
 def research_metadata(root: Path) -> dict:
     """Identify the shipped reader from its source, without importing app settings."""
-    source = root / "source/app/static/pages/research/reading_v27.js"
+    source = root / "source/app/static/pages/research/reading_v28.js"
     versions = re.findall(
         r'^export const REASONING_VERSION = "(research-reading-v[0-9]+)";',
         source.read_text(encoding="utf-8"),
@@ -521,7 +530,7 @@ if not exist ".env" (
   pause
   exit /b 1
 )
-echo PORTABLE PACKAGE V3.0 - CONFIGURATION EMBEDDED
+echo PORTABLE PACKAGE V3.1 - CONFIGURATION EMBEDDED
 echo Open http://127.0.0.1:8002/crypto
 """
     r"""
@@ -621,19 +630,19 @@ def build(root: Path, destination: Path, *, keep: int = 1) -> dict:
         "embeds_local_env": True,
         "secret_gate": "fail-closed scan before and after archive write",
         "encrypted": False,
-        "delivery": "V3.0 / Daily and 4H Crypto Research Workbench",
+        "delivery": "V3.1 / Crypto Research Terminal",
         "application_version": tomllib.loads(
             (root / "source/pyproject.toml").read_text(encoding="utf-8")
         )["project"]["version"],
-        "ui_release": "V3.0",
+        "ui_release": "V3.1",
         "workbench_pages": [
-            "Research",
-            "Monitoring",
-            "BTC",
-            "Events",
-            "Macro",
-            "Analysis",
-            "Structure",
+            "加密工作区",
+            "传统市场工作区",
+            "环境与事件",
+            "技术指标",
+            "形态结构",
+            "BTC 衍生品",
+            "知识百科",
         ],
         "landing_path": "/crypto",
         "research": research_metadata(root),

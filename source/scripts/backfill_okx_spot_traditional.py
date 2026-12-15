@@ -1,19 +1,11 @@
-"""回填 OKX 现货 XQQQ-USDT / XAUT-USDT 的 1d + 4h 归档 K 线（C71/P08 传统首批）。
+"""回填注册的 OKX 现货标的已收盘 K 线，默认覆盖交易所返回的全部历史。
 
-来源：OKX 公开接口 /api/v5/market/history-candles（无需 Key），经
-app.services.network.http_client_factory 自动走 direct/proxy（本机 direct
-不通、proxy 通，已实测）。
-
-写入：market_candles（source=okx:history-candles，与 assembly 登记一致；
-instrument 必须已在 instruments 目录，即 xqqq-usdt/xaut-usdt，由 bootstrap
-DEFAULT_OKX_SPOT_INSTRUMENTS 播种）。幂等：UNIQUE(instrument,timeframe,ts_open,source)。
-
-同时补目录 metadata.trading_workspace.valid_from（最早 K 线开盘时间 = 覆盖起点；
-C71：覆盖起点 ≠ 上市/身份生效证明，回放不得倒填 known_at）。
+1d 同时回填 OKX 原生日线与工作区 UTC 日线，两种相位保留独立的开盘时间。
+1w 使用 OKX 原生周线，30d 使用 UTC 自然月。目录中的身份时间由目录维护。
 
 用法：
-    python scripts/backfill_okx_spot_traditional.py --bars 500
-    python scripts/backfill_okx_spot_traditional.py --symbols XAUT-USDT --timeframes 1d
+    python scripts/backfill_okx_spot_traditional.py --symbols XQQQ-USDT
+    python scripts/backfill_okx_spot_traditional.py --timeframes 1h,4h --bars 500 --dry-run
 """
 
 from __future__ import annotations
@@ -21,161 +13,130 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.db import db_manager
-from app.db.models.instrument import Instrument
-from app.db.models.market import MarketCandle
-from app.integrations.okx_research import OKXResearchClient
-from app.repositories.market_repository import MarketRepository
-from app.schemas.research import ResearchSeries
-
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backfill_okx_spot")
 
-SOURCE_KEY = "okx:history-candles"
 SYMBOLS = ("XQQQ-USDT", "XAUT-USDT")
-TIMEFRAME_BARS = {"1d": "1Dutc", "4h": "4H"}
+TIMEFRAMES = ("1h", "4h", "1d", "1w", "30d")
+FETCH_BATCH = 1200
+# 11 SQL bind parameters per insert row. Stay below SQLite's legacy 999-variable ceiling.
+WRITE_BATCH = 80
 
 
-def _series(symbol: str, timeframe: str) -> ResearchSeries:
-    asset = symbol.split("-")[0]
-    return ResearchSeries(provider="okx", asset=asset, product="SPOT", timeframe=timeframe)  # type: ignore[arg-type]
+async def _archive_batch(database, instrument, rows):
+    from app.db.models.instrument import Instrument
+    from app.repositories.market_repository import MarketRepository, candle_is_verified_close
+    from app.services.closed_candles import utc
+    from app.services.okx_market_candles import okx_spot_reference
+
+    stored = 0
+    async with database.writer_session() as session:
+        current = await session.get(Instrument, instrument.instrument_id)
+        if current is None or okx_spot_reference(current) != okx_spot_reference(instrument):
+            raise ValueError("instrument_mapping_changed")
+        repository = MarketRepository(session)
+        now = datetime.now(UTC)
+        for start in range(0, len(rows), WRITE_BATCH):
+            chunk = rows[start : start + WRITE_BATCH]
+            keys = [(r.instrument_id, r.timeframe, r.ts_open, r.source) for r in chunk]
+            protected = set()
+            for old in await repository._fetch_candles_by_keys(keys):
+                if candle_is_verified_close(
+                    timeframe=old.timeframe,
+                    ts_open=old.ts_open,
+                    created_at=old.created_at,
+                    closed_confirmed_at=old.closed_confirmed_at,
+                    source=old.source,
+                    now=now,
+                ):
+                    protected.add(utc(old.ts_open))
+            writable = [row for row in chunk if row.ts_open not in protected]
+            await repository.upsert_candles(writable)
+            stored += len(writable)
+    return stored
 
 
-async def _weekly_history(symbol: str, bars: int):
-    """OKX 周线（bar=1W）裸抓：ResearchSeries 无 1w 时间框，走原始分页。"""
-    from app.schemas.research import ResearchCandle
+async def backfill_symbol(database, instrument, timeframe, *, bars, utc_daily, dry_run):
+    from app.services.okx_market_candles import fetch_okx_spot_candles
 
-    client = OKXResearchClient()
-    rows: dict[int, ResearchCandle] = {}
-    after: int | None = None
-    for _page in range((bars + 99) // 100 + 2):
-        params = {"instId": symbol, "bar": "1W", "limit": "100"}
-        if after is not None:
-            params["after"] = str(after)
-        from app.integrations.okx_research import HISTORY_PATH
-
-        payload = await client._get(HISTORY_PATH, params)
-        data = payload.get("data") or []
-        if not data:
+    fetched = stored = 0
+    before = None
+    while bars is None or fetched < bars:
+        count = min(FETCH_BATCH, bars - fetched) if bars is not None else FETCH_BATCH
+        rows = await fetch_okx_spot_candles(
+            instrument, timeframe, count, utc_daily=utc_daily, to_ts=before
+        )
+        if rows:
+            oldest = int(rows[0].ts_open.timestamp())
+            if before is not None and oldest > before:
+                raise ValueError("okx_pagination_no_progress")
+            if not dry_run:
+                stored += await _archive_batch(database, instrument, rows)
+            fetched += len(rows)
+            # The adapter returns ascending opens and takes an inclusive upper bound in seconds.
+            before = oldest - 1
+        if len(rows) < count:
             break
-        for raw in data:
-            candle = ResearchCandle(
-                ts_open=int(raw[0]),
-                open=raw[1],
-                high=raw[2],
-                low=raw[3],
-                close=raw[4],
-                volume=raw[5],
-                quote_volume=raw[7],
-                closed=raw[8] == "1",
-            )
-            rows[candle.ts_open] = candle
-        after = min(rows) if rows else None
-        if len(data) < 100:
-            break
-    ordered = [rows[k] for k in sorted(rows)][:bars]
-    # 周线归档行不走 ResearchSeries（schema 无 1w 时间框）：返回裸 candle 列表，
-    # main 写 market_candles(timeframe=1w) 行；周线消费走 series_publication 聚合/直读。
-    from types import SimpleNamespace
-
-    return SimpleNamespace(candles=ordered, formula_version="okx-history-v1")
-
-
-async def backfill_symbol(symbol: str, timeframe: str, bars: int) -> dict:
-    if timeframe == "1w":
-        # 周线归档行：OKX 1W 原生周 K（Monday 00:00 UTC），不经日线聚合。
-        history = await _weekly_history(symbol, bars)
-        return {
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "candles": len(history.candles),
-            "history": history,
-        }
-    series = _series(symbol, timeframe)
-    # OKX instId 即 XQQQ-USDT（现货），series.instrument 拼出 XQQQ-USDT（SPOT 无后缀）。
-    assert series.instrument == symbol, f"{series.instrument} != {symbol}"
-    client = OKXResearchClient()
-    history = await client.history(series, max_bars=bars)
-    return {
-        "symbol": symbol,
-        "timeframe": timeframe,
-        "candles": len(history.candles),
-        "history": history,
-    }
+    logger.info(
+        "%s %s%s: fetched=%d archived=%d dry_run=%s",
+        instrument.symbol,
+        timeframe,
+        " UTC" if utc_daily else "",
+        fetched,
+        stored,
+        dry_run,
+    )
+    return fetched, stored
 
 
 async def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--bars", type=int, default=500)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bars", type=int, help="每标的、每周期和相位最多回填的根数")
     parser.add_argument("--symbols", default=",".join(SYMBOLS))
-    parser.add_argument("--timeframes", default="1d,4h")
-    parser.add_argument("--database-url", default=None)
+    parser.add_argument("--timeframes", default=",".join(TIMEFRAMES))
+    parser.add_argument("--database-url")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    symbols = tuple(dict.fromkeys(s.strip().upper() for s in args.symbols.split(",") if s.strip()))
+    timeframes = tuple(dict.fromkeys(t.strip() for t in args.timeframes.split(",") if t.strip()))
+    if args.bars is not None and args.bars < 1:
+        parser.error("--bars must be positive")
+    if not symbols or not timeframes or set(timeframes) - set(TIMEFRAMES):
+        parser.error(f"provide symbols and supported timeframes ({','.join(TIMEFRAMES)})")
 
-    symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
-    timeframes = [t.strip() for t in args.timeframes.split(",") if t.strip()]
+    # Settings and the manager are initialized by the first app import in this CLI process.
     if args.database_url:
-        import os
-
         os.environ["DATABASE_URL"] = args.database_url
+    from app.core.db import db_manager
+    from app.db.models.instrument import Instrument
 
     await db_manager.connect()
     try:
         for symbol in symbols:
-            instrument_id = symbol.lower()
+            async with db_manager.session() as session:
+                instrument = await session.get(Instrument, symbol.lower())
+            if instrument is None:
+                raise ValueError(f"instrument_not_registered: {symbol}")
             for timeframe in timeframes:
-                result = await backfill_symbol(symbol, timeframe, args.bars)
-                history = result["history"]
-                logger.info(
-                    "%s %s: %d bars, formula=%s",
-                    symbol,
-                    timeframe,
-                    len(history.candles),
-                    history.formula_version,
-                )
-                if args.dry_run:
-                    continue
-                async with db_manager.writer_session() as session:
-                    repo = MarketRepository(session)
-                    rows = [
-                        MarketCandle(
-                            instrument_id=instrument_id,
-                            timeframe=timeframe,
-                            ts_open=datetime.fromtimestamp(c.ts_open / 1000, tz=UTC),
-                            open=c.open,
-                            high=c.high,
-                            low=c.low,
-                            close=c.close,
-                            volume=c.volume,
-                            source=SOURCE_KEY,
-                            created_at=datetime.now(UTC),
-                        )
-                        for c in history.candles
-                    ]
-                    await repo.upsert_candles(rows)
-                    # 补目录 valid_from = 最早 K 线（覆盖起点；非上市证明）。
-                    inst = await session.get(Instrument, instrument_id)
-                    if inst is not None:
-                        meta = dict(inst.metadata_json or {})
-                        tw = dict(meta.get("trading_workspace") or {})
-                        earliest = min(c.ts_open for c in history.candles)
-                        earliest_iso = datetime.fromtimestamp(earliest / 1000, tz=UTC).isoformat()
-                        if not tw.get("valid_from"):
-                            tw["valid_from"] = earliest_iso
-                            meta["trading_workspace"] = tw
-                            inst.metadata_json = meta
-                            logger.info("%s valid_from=%s", instrument_id, earliest_iso)
-                logger.info("%s %s: wrote %d rows", symbol, timeframe, len(history.candles))
+                for utc_daily in (False, True) if timeframe == "1d" else (False,):
+                    await backfill_symbol(
+                        db_manager,
+                        instrument,
+                        timeframe,
+                        bars=args.bars,
+                        utc_daily=utc_daily,
+                        dry_run=args.dry_run,
+                    )
     finally:
         await db_manager.disconnect()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     asyncio.run(main())

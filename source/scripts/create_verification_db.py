@@ -10,6 +10,7 @@ needed by the AI strategy page.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
@@ -117,17 +118,69 @@ def create_verification_database(source_path: Path, output_path: Path) -> dict[s
     return copied
 
 
+async def create_browser_fixture_database(output_path: Path) -> None:
+    """Bootstrap an isolated catalog and give the context-page fixture a known identity."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.db.models.instrument import Instrument
+    from app.repositories.auth_repository import AuthRepository
+    from app.repositories.bootstrap_repository import BootstrapRepository
+    from app.repositories.market_repository import MarketRepository
+    from app.services.bootstrap import seed_local_defaults
+
+    output_path = output_path.resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.touch(exist_ok=False)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{output_path.as_posix()}")
+    seeded = False
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with async_sessionmaker(engine).begin() as session:
+            await seed_local_defaults(
+                BootstrapRepository(session), MarketRepository(session), AuthRepository(session)
+            )
+            btc = await session.get(Instrument, "btc-usdt-perp")
+            if btc is None:
+                raise RuntimeError("Bootstrap did not create the BTC verification instrument")
+            btc.metadata_json = {
+                **btc.metadata_json,
+                "trading_workspace": {
+                    "market": "crypto",
+                    "product": "linear_perp",
+                    "calendar_id": "crypto-24x7",
+                    "valid_from": "2026-01-01T00:00:00Z",
+                    "source": "browser-verification-fixture",
+                },
+            }
+        seeded = True
+    finally:
+        await engine.dispose()
+        if not seeded:
+            output_path.unlink(missing_ok=True)
+
+
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Create a compact AI-strategy verification database."
+        description="Create a disposable browser verification database."
     )
-    parser.add_argument("--source", type=Path, required=True)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument(
+        "--source", type=Path, help="Copy instruments and selected published snapshots"
+    )
+    inputs.add_argument(
+        "--fixture-catalog", action="store_true", help="Seed offline test identities"
+    )
     parser.add_argument("--output", type=Path, required=True)
     return parser.parse_args()
 
 
 def main() -> int:
     args = _parse_args()
+    if args.fixture_catalog:
+        asyncio.run(create_browser_fixture_database(args.output))
+        print("Created offline browser fixture catalog with synthetic BTC identity")
+        return 0
     copied = create_verification_database(args.source, args.output)
     size_mb = args.output.stat().st_size / (1024 * 1024)
     print(f"Created {args.output.resolve()} ({size_mb:.2f} MiB)")

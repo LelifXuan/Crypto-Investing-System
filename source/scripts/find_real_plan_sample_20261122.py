@@ -1,18 +1,7 @@
-"""Find a **real, certified historical** point-in-time where the workspace
-publishes an opportunity carrying a verifiable structure target.
+"""Scan real archived candles for plan candidates at recorded receipt cutoffs.
 
-Why this exists: CONTRACTS C56/G14 forbids inventing targets. The one production
-``tw_judgment`` (btc daily, 2026-11-21) has ``trigger.target = null`` and
-``blocked_reasons`` = ``no_verifiable_target`` — the page correctly refuses to
-open the plan form. To exercise the plan/budget chain the allowed way the
-contract names is a **certified historical** sample: replay real archived
-closed candles only.
-
-This script is read-only. It walks the archived daily bars of BTC from the
-production database (opened ``mode=ro``), rebuilds the workspace through the
-same point-in-time chain the API uses (``assemble_archive_history`` →
-``build_workspace_from_history``), and reports the cutoffs whose published
-opportunity has a non-null target and no geometry blockers.
+The current archive can reconstruct an opportunity. Certifying its historical
+inputs requires the original publication or immutable source bytes.
 
 Usage::
 
@@ -23,9 +12,12 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
+import sys
+from collections import Counter
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +48,7 @@ def load_closed_rows(database: Path, instrument_id: str, interval: str) -> list[
     does not have it. Selecting it unconditionally made an earlier version of this
     script crash against production — the column list is read first.
     """
-    with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro", uri=True)) as connection:
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
         available = {str(row[1]) for row in connection.execute("PRAGMA table_info(market_candles)")}
         optional = [name for name in ("created_at", "closed_confirmed_at") if name in available]
@@ -91,6 +83,24 @@ def load_closed_rows(database: Path, instrument_id: str, interval: str) -> list[
     return loaded
 
 
+def _known_window(raw: list[dict[str, Any]], cursor: datetime) -> list[dict[str, Any]]:
+    # The API selects its latest 240 archive rows before applying closed-bar
+    # checks. A later confirmation must never leak into an earlier window.
+    window = []
+    for row in raw:
+        created = row.get("created_at")
+        if created is None or created > cursor:
+            continue
+        confirmed = row.get("closed_confirmed_at")
+        window.append(
+            {
+                **row,
+                "closed_confirmed_at": confirmed if confirmed and confirmed <= cursor else None,
+            }
+        )
+    return window[-240:]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
@@ -98,134 +108,114 @@ def main() -> int:
     parser.add_argument("--horizon", default="daily", choices=sorted(INTERVAL_BY_HORIZON))
     args = parser.parse_args()
 
-    import sys
-
     sys.path.insert(0, str(ROOT))
 
-    from app.schemas.trading_workspace import Instrument, Market
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.api.v1.endpoints.trading_workspace import _structure_input
+    from app.db.models.instrument import Instrument
     from app.services.trading_workspace.history_assembly import (
         INTEGRITY_REASON_CODES,
         HistoryAssemblyError,
-        HistorySeriesIdentity,
-        assemble_archive_history,
-        build_workspace_from_history,
         closed_rows_for_workspace,
     )
-    from app.services.trading_workspace.profiles import get_profile
+    from app.services.trading_workspace.profiles import get_profile, map_catalog_instrument
     from app.services.trading_workspace.service import ServiceInputError, evaluate_workspace
 
+    database = args.source.resolve()
+    engine = create_engine(
+        "sqlite://", creator=lambda: sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    )
+    try:
+        with Session(engine) as session:
+            row = session.get(Instrument, args.instrument)
+            if row is None:
+                parser.error("instrument missing from source catalog")
+            instrument = map_catalog_instrument(row).instrument
+            if instrument is None or instrument.market.value != "crypto":
+                parser.error("complete crypto instrument identity required")
+    finally:
+        engine.dispose()
+
     interval = INTERVAL_BY_HORIZON[args.horizon]
-    profile_id = {"daily": "crypto_daily", "weekly": "crypto_weekly", "h4": "crypto_h4"}[
-        args.horizon
-    ]
-    profile = get_profile(profile_id)
-
-    raw = load_closed_rows(args.source, args.instrument, interval)
-    print(f"archived {interval} rows: {len(raw)}")
-
-    identity = HistorySeriesIdentity(
-        instrument_id=args.instrument,
-        bar_interval=interval,
-        asset="BTC",
-        product="linear_perp",
-        quote_currency="USDT",
-        venue="GATEIO",
-    )
-    instrument = Instrument(
-        instrument_id=args.instrument,
-        market=Market.CRYPTO,
-        asset="BTC",
-        venue="GATEIO",
-        product="linear_perp",
-        quote_currency="USDT",
-        settle_currency="USDT",
-        multiplier=1,
-        tick_size="0.1",
-        lot_size="0.001",
-        calendar_id="crypto-24x7",
-        valid_from=datetime(2020, 1, 1, tzinfo=UTC),
-    )
-
-    duration = timedelta(days=1) if interval == "1d" else timedelta(hours=4)
-    # Walk forward over **receive** time, not bar-close time.
-    #
-    # 2026-11-22 measured: the whole archive was back-filled in batches (1000 daily
-    # bars created on 2026-08-24), so ``created_at`` is far later than the bar's
-    # close. Using the close as the point-in-time cutoff makes the assembler raise
-    # ``history_received_at_in_future`` for every early bar — which is correct
-    # behaviour, and means the only honest cutoffs are the real receive moments.
-    receive_points = sorted({row["created_at"] for row in raw if row.get("created_at")})
-    hits: list[dict[str, Any]] = []
-    scanned = 0
-    for cursor in receive_points:
-        scanned += 1
-        # Only bars that were both closed *and* already archived at this instant.
-        window = [
-            row
+    profile = get_profile(f"crypto_{args.horizon}")
+    raw = load_closed_rows(database, args.instrument, interval)
+    now = datetime.now(UTC)
+    cutoffs = sorted(
+        {
+            stamp
             for row in raw
-            if row["ts_open"] + duration <= cursor and row["created_at"] <= cursor
-        ]
-        if len(window) >= 60:
-            # Mirror the production publish chain exactly (see
-            # ``_structure_input`` in the endpoint): try the structural bridge
-            # first; if it is rejected, fall back to ``evaluate_workspace`` over the
-            # verified closed rows. Scanning only the first path reports "0
-            # opportunities" for every cutoff — which is what happened on the first
-            # run and would have been the wrong conclusion.
-            opportunities: list[Any] = []
+            for key in ("created_at", "closed_confirmed_at")
+            if (stamp := row.get(key)) is not None and stamp <= now
+        }
+    )
+    counts = Counter()
+    blocks = Counter()
+    hits = []
+    capability_limits = Counter()
+    structure_sources = Counter()
+    for cursor in cutoffs:
+        # Current rows are a reconstruction; authenticating a hit also requires
+        # the original publication or the immutable bytes known at this cutoff.
+        window = _known_window(raw, cursor)
+        if not window or instrument.valid_from > cursor:
+            counts["unavailable:history_or_identity"] += 1
+            continue
+        try:
+            result, _ = _structure_input(
+                instrument=instrument, profile=profile, interval=interval, rows=window, now=cursor
+            )
+        except HistoryAssemblyError as exc:
+            if exc.code in INTEGRITY_REASON_CODES:
+                counts["unavailable:" + exc.code] += 1
+                continue
+            capability_limits[exc.code] += 1
             try:
-                assembly = assemble_archive_history(window, identity=identity, now=cursor)
-                outcome = build_workspace_from_history(
-                    assembly.history,
+                result = evaluate_workspace(
                     instrument=instrument,
                     profile=profile,
-                    source_refs=[f"{args.instrument}:{interval}"],
-                    assembly=assembly,
+                    as_of=cursor,
+                    candles=closed_rows_for_workspace(window, bar_interval=interval, now=cursor),
+                    source_refs=[f"{instrument.instrument_id}:{interval}"],
                 )
-                opportunities = list(outcome.opportunities)
-            except HistoryAssemblyError as error:
-                if error.code in INTEGRITY_REASON_CODES:
-                    continue
-                try:
-                    fallback = evaluate_workspace(
-                        instrument=instrument,
-                        profile=profile,
-                        as_of=cursor,
-                        candles=closed_rows_for_workspace(
-                            window, bar_interval=interval, now=cursor
-                        ),
-                        source_refs=[f"{args.instrument}:{interval}"],
-                    )
-                except (HistoryAssemblyError, ServiceInputError):
-                    continue
-                opportunities = list(fallback.opportunities)
-            except Exception:  # noqa: BLE001 — 其他装配失败：该时点无可用样本
+            except (HistoryAssemblyError, ServiceInputError) as failure:
+                counts["unavailable:" + str(getattr(failure, "code", type(failure).__name__))] += 1
                 continue
-            for opportunity in opportunities:
-                trigger = getattr(opportunity, "trigger", None) or {}
-                target = (
-                    trigger.get("target")
-                    if isinstance(trigger, dict)
-                    else getattr(trigger, "target", None)
+        structure_sources[result.structure_source] += 1
+        counts[
+            "evaluated_with_opportunities"
+            if result.opportunities
+            else "evaluated_without_opportunities"
+        ] += 1
+        for opportunity in result.opportunities:
+            blocks.update(opportunity.blocked_reasons)
+            if opportunity.trigger.get("target") is not None and not opportunity.blocked_reasons:
+                hits.append(
+                    {
+                        "cutoff": cursor.isoformat(),
+                        "opportunity": opportunity.model_dump(mode="json"),
+                    }
                 )
-                blocked = list(getattr(opportunity, "blocked_reasons", ()) or ())
-                if target is not None and not blocked:
-                    hits.append(
-                        {
-                            "cutoff": cursor.isoformat(),
-                            "opportunity_id": getattr(opportunity, "opportunity_id", None),
-                            "direction": str(getattr(opportunity, "direction", "")),
-                            "target": str(target),
-                            "entry_low": str(trigger.get("entry_zone_low")),
-                            "entry_high": str(trigger.get("entry_zone_high")),
-                        }
-                    )
 
-    print(f"receive cutoffs scanned: {scanned}, usable samples: {len(hits)}")
-    for hit in hits[:20]:
-        print(hit)
-    if not hits:
-        print("NO cutoff in the archive publishes an opportunity with a verifiable target.")
+    print(
+        json.dumps(
+            {
+                "instrument": args.instrument,
+                "horizon": args.horizon,
+                "archive_rows": len(raw),
+                "first_cutoff": cutoffs[0].isoformat() if cutoffs else None,
+                "last_cutoff": cutoffs[-1].isoformat() if cutoffs else None,
+                "cutoffs": len(cutoffs),
+                "outcomes": counts,
+                "blocked_reasons": blocks,
+                "structure_sources": structure_sources,
+                "capability_limits": capability_limits,
+                "candidates_requiring_certification": hits,
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

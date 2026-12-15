@@ -26,6 +26,8 @@ from verify_portable_package import PREFIX, verify
 
 def package_environment(source: Path, output: Path, port: int) -> dict[str, str]:
     env = verification_environment(source / "runtime", output, port)
+    # The application version must come from the extracted package, never the shell.
+    env.pop("APP_VERSION", None)
     env.update(
         PYTHONHOME="",
         PYTHONPATH="",
@@ -85,6 +87,49 @@ def embedded_backend(source: Path, env: dict[str, str], output: Path, port: int)
             stop_process(process)
 
 
+def check_workspaces(browser, base_url: str, output: Path) -> list[dict]:
+    """Use the launcher URL. A bare slash opens the separate environment page."""
+    from playwright.sync_api import expect
+
+    page = browser.new_page(viewport={"width": 2560, "height": 1440})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda res: errors.append(res.status) if res.status >= 400 else None)
+    checks = []
+    for market, assets in (
+        ("crypto", {"btc-usdt-perp", "eth-usdt-perp", "hype-usdt-perp", "okb-usdt-perp"}),
+        ("traditional", {"xaut-usdt", "xqqq-usdt"}),
+    ):
+        response = page.goto(f"{base_url}/{market}", wait_until="domcontentloaded")
+        assert response.status == 200 and "Market Research Terminal" in page.title()
+        empty = page.locator('#page-root .tws-empty[role="status"]')
+        expect(empty).to_contain_text("暂时没有可展示的行情")
+        options = page.locator(".tws-instrument-item")
+        expect(options).to_have_count(len(assets))
+        assert set(options.evaluate_all("els => els.map(e => e.dataset.wsInstrument)")) == assets
+        for link in ("/stocks/indicators", "/stocks/structure"):
+            expect(page.locator(f'.app-sidebar a[href="{link}"]')).to_be_visible()
+        daily = page.locator('[data-ws-horizon="daily"]')
+        daily.click()
+        expect(daily).to_have_attribute("aria-pressed", "true")
+        expect(empty).to_be_visible()
+        assert not page.evaluate("document.documentElement.scrollWidth > innerWidth")
+        page.screenshot(path=output / f"cold-{market}-2560x1440.png", full_page=True)
+        assert not errors, errors
+        checks.append(
+            {
+                "viewport": "2560x1440",
+                "market": market,
+                "assets": sorted(assets),
+                "status": "passed",
+                "interactions": "offline cold state, stock navigation, daily horizon",
+            }
+        )
+    page.close()
+    return checks
+
+
 def check_ui(
     base_url: str, output: Path, version: str, landing_path: str = "/research-page"
 ) -> list[dict]:
@@ -95,6 +140,9 @@ def check_ui(
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
+            if landing_path == "/crypto":
+                return check_workspaces(browser, base_url, output)
+            # Older bundles still expose the historical research reader.
             for width, height in ((2560, 1440), (2560, 1600), (390, 844)):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 errors = []
@@ -193,6 +241,8 @@ def run(archive: Path, output: Path, port: int) -> dict:
                     "origins={n:importlib.import_module(n).__file__ for n in names}; "
                     "origins['Crypto.Hash._keccak']=importlib.util.find_spec('Crypto.Hash._keccak')"
                     ".origin; print(json.dumps({'origins':origins,"
+                    "'app_version':sys.modules['app'].__version__,"
+                    "'api_version':sys.modules['app.main'].app.version,"
                     "'version_info':list(sys.version_info[:3]),"
                     "'pointer_bits':struct.calcsize('P')*8}))",
                 ],
@@ -206,6 +256,12 @@ def run(archive: Path, output: Path, port: int) -> dict:
                 (output / "import.log").write_text(probe.stderr, encoding="utf-8")
                 raise RuntimeError("portable_import_failed")
             runtime_probe = json.loads(probe.stdout)
+            declared_version = manifest.get("application_version")
+            if declared_version and any(
+                runtime_probe[key] != declared_version for key in ("app_version", "api_version")
+            ):
+                raise ValueError("portable_application_version_mismatch")
+            result["application_version"] = runtime_probe["api_version"]
             declared_runtime = manifest.get("runtime", {})
             for key in ("version_info", "pointer_bits"):
                 if key in declared_runtime and declared_runtime[key] != runtime_probe[key]:

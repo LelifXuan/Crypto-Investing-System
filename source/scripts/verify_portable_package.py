@@ -28,6 +28,10 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
+# Direct CLI execution puts scripts/, but not its sibling app/, on sys.path.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from app.core import migration_hash
 
 sys.dont_write_bytecode = True
@@ -105,7 +109,9 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
         if not isinstance(research, dict) or research.get("home_path") != "/research-page":
             return "research_entrypoint_invalid"
         reader = "source/app/static/pages/research/" + (
-            "reading_v27.js"
+            "reading_v28.js"
+            if research.get("reader_version") == "research-reading-v28"
+            else "reading_v27.js"
             if research.get("reader_version") == "research-reading-v27"
             else "reading_v26.js"
             if research.get("reader_version") == "research-reading-v26"
@@ -156,6 +162,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                 "research-reading-v25",
                 "research-reading-v26",
                 "research-reading-v27",
+                "research-reading-v28",
             }
             else set()
         )
@@ -169,6 +176,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/static/pages/research/" + name
@@ -183,6 +191,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/static/pages/research/" + name
@@ -196,6 +205,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/static/pages/research/" + name
@@ -208,6 +218,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/static/pages/research/" + name
@@ -219,6 +230,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/static/pages/research/" + name
@@ -245,6 +257,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/" + name
@@ -272,6 +285,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
             "research-reading-v25",
             "research-reading-v26",
             "research-reading-v27",
+            "research-reading-v28",
         }:
             primary_resources.update(
                 "source/app/" + name
@@ -296,7 +310,11 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                     "api/v1/endpoints/research_compression_episodes.py",
                 )
             )
-        if research.get("reader_version") in {"research-reading-v26", "research-reading-v27"}:
+        if research.get("reader_version") in {
+            "research-reading-v26",
+            "research-reading-v27",
+            "research-reading-v28",
+        }:
             primary_resources.update(
                 "source/app/" + name
                 for name in (
@@ -322,7 +340,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                     "integrations/coinglass_participation.py",
                 )
             )
-        if research.get("reader_version") == "research-reading-v27":
+        if research.get("reader_version") in {"research-reading-v27", "research-reading-v28"}:
             primary_resources.update(
                 "source/app/" + name
                 for name in (
@@ -368,6 +386,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                 "research-reading-v25",
                 "research-reading-v26",
                 "research-reading-v27",
+                "research-reading-v28",
             }:
                 required.update(
                     "source/app/" + name
@@ -393,6 +412,7 @@ def verify_integrity(archive: zipfile.ZipFile, manifest: dict) -> str | None:
                 "research-reading-v25",
                 "research-reading-v26",
                 "research-reading-v27",
+                "research-reading-v28",
             }:
                 required.update(
                     "source/app/" + name

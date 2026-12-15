@@ -1,0 +1,31 @@
+# Keep local data out of Git even when source/ is copied on its own.
+/runtime/
+/runtime_dev/
+/runtime_python/
+/rt/
+/reports/
+/tests/screenshots/
+/.venv/
+/.env
+/.env.*
+!/.env.example
+!/.env.template
+!/.env.sample
+
+# SQLite files and transaction sidecars can also be created outside runtime/.
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.log
