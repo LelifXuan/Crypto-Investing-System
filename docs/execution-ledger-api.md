@@ -177,6 +177,63 @@ python scripts/migrate_execution_basis.py --database <数据库绝对路径> --a
 不改原基线或历史事实。此命令只支持SQLite，本session未对用户数据库执行迁移。
 私人便携包尚未重建；包清单新增扩展版本与资源校验，不代表已经部署。
 
+## 离线核查账户输入
+
+使用源码工具 `source/scripts/inspect_execution_inputs.py` 查看本地 SQLite 账本的准备情况。命令仅以
+`mode=ro` 和 `query_only` 打开已有库，保留 WAL 可见性。它不会启动应用、创建表、迁移、导入、
+向交易所请求数据或发布报告。只在有目标数据库读取权限的本机运行。
+
+```powershell
+python source/scripts/inspect_execution_inputs.py --database "<现有数据库>"
+python source/scripts/inspect_execution_inputs.py --database "<现有数据库>" --request "<本地私有引用文件.json>"
+```
+
+第一条检查成交、现金、期初、账单、报告输入和净值报告六组结构。若固定边界读取所需结构缺失，
+返回 `storage_unavailable`，`first_unavailable` 指出第一项未就绪的依赖。单独的账单和净值报告
+扩展各自显示状态。只有 `storage_only` 表示已核查读取所需结构而未指定读取计划。账户列表可读
+不保证任一账本扩展可用。部署仍按各节的离线迁移流程独立处理。
+
+第二条使用已有 `ReconstructionReadPlan`。私有文件只放本地引用，勿写 API 密钥、原始账单或金额。
+以下引用均为示例，实际必须与所选账户已登记的事实相符。请求文件不要提交到仓库。
+
+```json
+{
+  "tenant_id": "example-tenant",
+  "instrument_id": "btc-usdt-perp",
+  "reporting_currency": "USD",
+  "plan": {
+    "account_id": "example-account",
+    "period_start": "2026-12-13T00:00:00Z",
+    "period_end": "2026-12-14T00:00:00Z",
+    "known_as_of": "2026-12-14T00:00:00Z",
+    "declaration_fact_id": "example-v2-declaration",
+    "selection_fact_ids": [],
+    "additional_position_fact_ids": [],
+    "coverage_fact_ids": ["example-fill-coverage", "example-cash-coverage"],
+    "valuation_fact_ids": ["example-mark", "example-fx"]
+  },
+  "fill_sources": {"example-spec": ["example-source"]},
+  "cash_sources": {"USDT": ["example-source"]}
+}
+```
+
+- 账户声明必须为 V2。账户的成交和资金按服务端固定序列边界读取，核对整次读取的完整性。
+  `sealed_rows` 包含从先前的期初时点重放的行。期间计数只含 `(period_start, period_end]`，
+  使用 UTC，按 `known_as_of` 限制当时可知记录。计数为零仅说明本次读取未见该类记录。
+- `product` 按所选品种统计。费用和资金费的品种标签计数只认显式标签。未标注的账户流水
+  不自动归给该标的。`account` 包含整个账户，内部、外部、去向未知的划转分开统计。
+- `fill_sources` 按所选品种合约规格编号列出预期来源，`cash_sources` 按账户原币列出来源。
+  只检查明确选中的覆盖声明。未指定范围记为 `unassessed_scopes`。
+  `requested_scopes` 按输入文件的键顺序排列，每项 `gap_counts_by_source` 按该键的来源顺序
+  列各自缺口段数。来源之间不互相补缺。结果只反映所选声明对期间的覆盖，不含期前重放段。
+- `endpoint_quotes` 只数恰好在期初、期末的已选标记价和直兑报告币的报价。重复、缺失的
+  规格和币种分别计数，不判断是否实际需要该报价。成交滑点基准未包含在此次捕获中。
+- `inspected` 表示完成了所选库内记录的核对。输出不含账户和来源名称、金额、价格、原始回执。
+  输出保留期间、计数及声明状态，仍须按本地私有资料保管。交易所覆盖未认证，
+  `source_coverage_verified` 保持 false，`financial_result` 保持 not_computed。
+  `storage_only` 和 `inspected` 退出码为 0。输入无效、无法读取、结构未就绪、引用或完整性
+  核验失败、预算超限返回 2，不输出部分捕获。
+
 ## REST合同
 
 下列路由在`/api/v1/execution`下，具体字段见运行应用的`/openapi.json`：

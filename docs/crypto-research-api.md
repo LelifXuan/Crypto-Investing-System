@@ -1,5 +1,22 @@
 # Crypto 研究 API
 
+## 当前 EMA 计算和解读（2026-11-30）
+
+新价格快照采用 `crypto-price-v3`。每个周期独立使用连续已收盘 K 线和首个收盘价作为 EMA 种子。
+`ema-vegas-arrangement-v4` 在至少 52 根时判断主均线排列：EMA6 > EMA24 > EMA52 为多头，
+反向严格排列为空头，其他顺序为混合。现价相对 EMA6 的位置单列在 `price_vs_ema6`，
+条件帧的快线数值是 `ema_6`。VEGAS 仍使用 EMA12、144/169 和 576/676，完整排列需要 676 根。
+周线视图 `complete-utc-week-ema-v2` 按完整 UTC 周计算；日线、4 小时各用本周期收盘数据。
+
+`GET /api/v1/analysis/bundle` 的 `ema_profile_version` 标识实际发布的主均线。
+`ema-price-decimal-v3` 使用 6/24/52。可核验的历史 `ema-price-decimal-v2` 保留
+30/60/90 原值和原发布 ID，返回 `cache_state=stale`、`decision_state=pending`。
+仅有行情或尚无可核验指标时，此字段为 null。
+
+`/api/v1/research/reading-rules` 现返回 `research-reading-v28`。归档读取根据原价格公式选择
+均线和价格位置字段，已保存的解读以归档规则重放。公式切换前后的方向差异不能当成相邻 K 线的市场反转。
+下列带日期的小节记录相应版本发布时的行为。
+
 ## 策略影子验证合同 v3（2026-10-30）
 
 `GET /api/v1/strategy/shadow-validation` 与
@@ -402,7 +419,7 @@ price_window_input_revised；相同截止不允许掩盖不同价格输入。
 
 `complete-utc-week-ema-v1`只读固定日线快照归档，在日线与4H共同闭合截止前取UTC周一
 00:00起连续七根日线；首尾不完整周排除，缺口保留，禁止把间断压缩成连续周期。采用
-原始十进制OHLCV与首价EMA种子，90周后可给EMA30/60/90排列，676周后才可给完整
+原始十进制OHLCV与首价EMA种子，历史 v1 在 90 周后可给 EMA30/60/90 排列，676周后才可给完整
 EMA12、144/169、576/676的VEGAS排列；种子残余权重单列。结构取已确认周线2+2
 分形，时间/数量/源日线快照/输入哈希均留存，不写入市场事实或触发任何采集任务。
 历史输入同样只读当时已知日线发布，不能使用当前周线填补此前背景。
